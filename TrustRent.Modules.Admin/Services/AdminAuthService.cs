@@ -112,7 +112,7 @@ public class AdminAuthService : IAdminAuthService
     public Task<AdminUser?> GetByIdAsync(Guid adminUserId, CancellationToken ct = default)
         => _db.AdminUsers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == adminUserId && x.DeletedAt == null, ct);
 
-    public async Task ChangePasswordAsync(Guid adminUserId, string currentPassword, string newPassword, CancellationToken ct = default)
+    public async Task<AdminLoginResult> ChangePasswordAsync(Guid adminUserId, string currentPassword, string newPassword, string? ip = null, string? userAgent = null, string? csrfToken = null, CancellationToken ct = default)
     {
         var admin = await _db.AdminUsers.FirstOrDefaultAsync(x => x.Id == adminUserId, ct)
             ?? throw new InvalidOperationException("Admin não encontrado.");
@@ -126,6 +126,30 @@ public class AdminAuthService : IAdminAuthService
         admin.MustChangePassword = false;
         admin.SecurityStamp = Guid.NewGuid();
         await _db.SaveChangesAsync(ct);
+
+        // A rotação da SecurityStamp invalida o JWT atual (que traz o stamp antigo).
+        // Reemitimos um JWT fresco com o novo stamp para o cookie trustrent_admin_auth,
+        // mantendo o csrf atual para não quebrar o backoffice a meio do fluxo.
+        var jti = Guid.NewGuid().ToString("N");
+        var expiryHours = int.TryParse(_config["AdminJwtSettings:ExpiryHours"], out var hh) ? hh : 336;
+        var expiresAt = DateTime.UtcNow.AddHours(expiryHours);
+        var csrf = csrfToken ?? Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var token = GenerateJwtToken(admin, jti, expiresAt, csrf);
+
+        _db.Sessions.Add(new AdminSession
+        {
+            Id = Guid.NewGuid(),
+            AdminUserId = admin.Id,
+            TokenId = jti,
+            CreatedAt = DateTime.UtcNow,
+            ExpiresAt = expiresAt,
+            Ip = ip,
+            UserAgent = UserAgentHelper.Simplify(userAgent)
+        });
+        await _db.SaveChangesAsync(ct);
+
+        var perms = await _permissions.GetEffectivePermissionsAsync(admin.Id, ct);
+        return new AdminLoginResult(admin, token, jti, expiresAt, perms, csrf, MfaRequired: false);
     }
 
     private string GenerateJwtToken(AdminUser admin, string jti, DateTime expiresAt, string csrfToken)

@@ -165,6 +165,7 @@ public static class PropertyMappers
         return new PropertySearchDto(
             p.Id,
             p.Title,
+            p.District,
             p.Municipality,
             p.Parish,
             p.Price, p.PropertyType, p.Typology,

@@ -161,6 +161,7 @@ public class IncomeValidationService : IIncomeValidationService
 
         application.IncomeRangeId = range.Id;
         application.IncomeValidatedAt = DateTime.UtcNow;
+        application.IsIncomeValidationRequested = false; // validação concluída: deixa de estar "aguardar documentos"
         application.EmploymentType = submission.EmploymentType;
         application.IncomeValidationMethod = method;
         application.PayslipsProvidedCount = payslipsCount;
@@ -507,6 +508,7 @@ public class IncomeValidationService : IIncomeValidationService
 
         application.IncomeRangeId = range.Id;
         application.IncomeValidatedAt = DateTime.UtcNow;
+        application.IsIncomeValidationRequested = false; // validação concluída: deixa de estar "aguardar documentos"
         application.EmploymentType = empType;
         application.IncomeValidationMethod = method;
         application.PayslipsProvidedCount = payslipsCount;

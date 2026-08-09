@@ -721,10 +721,12 @@ app.UseWhen(ctx => !ctx.Request.Path.StartsWithSegments("/api/admin"),
     branch => branch.UseCors("AllowViteFrontend"));
 app.UseResponseCompression();
 app.UseRequestBodySizeLimiter();
+// Authentication MUST run before rate limiting: the per-user policies
+// (guarantorInvites, cotenantInvites, incomeValidation, admin global limiter)
+// partition by the authenticated user id, falling back to IP only when anonymous.
+app.UseAuthentication();
 app.UseRateLimiter();
 app.UseStagingAccessRequestGuard();
-
-app.UseAuthentication();
 app.Use(async (context, next) =>
 {
     var method = context.Request.Method;

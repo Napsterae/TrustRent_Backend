@@ -480,6 +480,82 @@ public class IncomeValidationServiceTests
     }
 
     [Fact]
+    public async Task ValidateAsync_LandlordRequested_ClearsIsIncomeValidationRequested()
+    {
+        var (service, ctx) = CreateService();
+        var landlord = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var property = CreateProperty(landlord);
+        var app = CreateApplication(property, tenant, ApplicationStatus.IncomeValidationRequested);
+        app.IsIncomeValidationRequested = true;
+        app.IncomeValidationRequestedAt = DateTime.UtcNow;
+        ctx.Properties.Add(property);
+        ctx.Applications.Add(app);
+        ctx.SalaryRanges.AddRange(DefaultRanges());
+        await ctx.SaveChangesAsync();
+
+        _userServiceMock.Setup(u => u.GetProfileAsync(tenant))
+            .ReturnsAsync(new User { Id = tenant, Name = "Joao Silva", Email = "j@x.pt", Nif = "123456789" });
+
+        var now = DateTime.UtcNow;
+        var months = new[] { now.AddMonths(-1), now.AddMonths(-2), now.AddMonths(-3) }
+            .Select(d => d.ToString("MM/yyyy")).ToArray();
+        var amounts = new[] { 1400m, 1500m, 1600m };
+        var callCount = 0;
+        _geminiMock.Setup(g => g.ExtractDocumentAsync<ReciboVencimentoResponse>(
+                It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(() =>
+            {
+                var i = callCount++;
+                return new ReciboVencimentoResponse
+                {
+                    IsAuthentic = true, ImageQuality = "good", AllFieldsExtracted = true,
+                    EmployeeName = "Joao Silva", EmployeeNif = "123456789",
+                    EmployerName = "Acme Lda", EmployerNif = "500111222",
+                    NetSalary = amounts[i], GrossSalary = amounts[i] + 200m,
+                    ReferenceMonth = months[i]
+                };
+            });
+
+        var submission = new IncomeValidationSubmissionDto(
+            EmploymentType.Employee,
+            new List<(Stream, string)> { Fake("r1.pdf"), Fake("r2.pdf"), Fake("r3.pdf") },
+            null, null);
+
+        await service.ValidateAsync(app.Id, tenant, submission);
+
+        var updated = await ctx.Applications.FindAsync(app.Id);
+        Assert.Equal(ApplicationStatus.InterestConfirmed, updated!.Status);
+        Assert.False(updated.IsIncomeValidationRequested);
+        Assert.NotNull(updated.IncomeValidatedAt);
+        ctx.Dispose();
+    }
+
+    [Fact]
+    public async Task SimulateValidationAsync_LandlordRequested_ClearsIsIncomeValidationRequested()
+    {
+        var (service, ctx) = CreateService();
+        var landlord = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var property = CreateProperty(landlord);
+        var app = CreateApplication(property, tenant, ApplicationStatus.IncomeValidationRequested);
+        app.IsIncomeValidationRequested = true;
+        app.IncomeValidationRequestedAt = DateTime.UtcNow;
+        ctx.Properties.Add(property);
+        ctx.Applications.Add(app);
+        ctx.SalaryRanges.AddRange(DefaultRanges());
+        await ctx.SaveChangesAsync();
+
+        await service.SimulateValidationAsync(app.Id, tenant);
+
+        var updated = await ctx.Applications.FindAsync(app.Id);
+        Assert.Equal(ApplicationStatus.InterestConfirmed, updated!.Status);
+        Assert.False(updated.IsIncomeValidationRequested);
+        Assert.NotNull(updated.IncomeValidatedAt);
+        ctx.Dispose();
+    }
+
+    [Fact]
     public async Task RequestValidationAsync_RevalidationAfterCooldown_Succeeds()
     {
         var (service, ctx) = CreateService();
