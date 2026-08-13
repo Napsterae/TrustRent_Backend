@@ -158,7 +158,7 @@ public class CoTenantInviteService : ICoTenantInviteService
             .FirstOrDefaultAsync(i => i.Id == inviteId)
             ?? throw new KeyNotFoundException("Convite não encontrado.");
 
-        ValidateRecipient(invite, acceptingUserId);
+        await ValidateInviteeAsync(invite, acceptingUserId);
         EnsurePending(invite);
 
         var app = invite.Application!;
@@ -201,7 +201,7 @@ public class CoTenantInviteService : ICoTenantInviteService
             .FirstOrDefaultAsync(i => i.Id == inviteId)
             ?? throw new KeyNotFoundException("Convite não encontrado.");
 
-        ValidateRecipient(invite, decliningUserId);
+        await ValidateInviteeAsync(invite, decliningUserId);
         EnsurePending(invite);
 
         invite.Status = CoTenantInviteStatus.Declined;
@@ -281,10 +281,15 @@ public class CoTenantInviteService : ICoTenantInviteService
             .FirstOrDefaultAsync(a => a.Id == applicationId)
             ?? throw new KeyNotFoundException("Candidatura não encontrada.");
 
+        // Audit (security): only the principal tenant and the landlord may read
+        // the invite list for an application. Co-tenants and pending invitees
+        // previously also qualified — wider than necessary: the invite state
+        // they legitimately see is already embedded in the application detail
+        // DTO (CoTenantInvites/PendingCoTenantInvite), and exposing the full
+        // invite list (incl. invitee emails) to a pending invitee or co-tenant
+        // is not required. No client currently calls this endpoint.
         var isParticipant = application.TenantId == requesterId
-                            || application.CoTenantUserId == requesterId
-                            || application.Property!.LandlordId == requesterId
-                            || application.CoTenantInvites.Any(i => i.InviteeUserId == requesterId && i.Status == CoTenantInviteStatus.Pending);
+                            || application.Property!.LandlordId == requesterId;
 
         if (!isParticipant)
             throw new UnauthorizedAccessException("Sem permissão para ver convites desta candidatura.");
@@ -303,10 +308,40 @@ public class CoTenantInviteService : ICoTenantInviteService
             throw new InvalidOperationException("Este convite expirou.");
     }
 
-    private static void ValidateRecipient(ApplicationCoTenantInvite invite, Guid userId)
+    /// <summary>
+    /// Authorization for invitee-only actions (accept/decline): the acting user
+    /// must be the resolved invitee when the invite targets an existing account
+    /// AND must own the invited email. The email check closes a hole where an
+    /// invite created for an UNREGISTERED email (InviteeUserId null at submit)
+    /// could be accepted or declined by any signed-in user who knows the invite
+    /// id, gaining read access to someone else's application data. The platform
+    /// logs in by email OTP, so the session email proves ownership.
+    ///
+    /// Emails are compared after the platform's canonical normalization
+    /// (EmailHelper.TryNormalizeEmail: trim + strip diacritics + lowercase) —
+    /// the same form in which user emails are stored at registration/OTP
+    /// provisioning. The invite stores the creation-time Trim+ToLowerInvariant
+    /// value, so both sides are re-normalized before comparing; a registered
+    /// invitee (InviteeUserId resolved at submit) always matches by
+    /// construction and keeps working.
+    /// </summary>
+    private async Task ValidateInviteeAsync(ApplicationCoTenantInvite invite, Guid userId)
     {
         if (invite.InviteeUserId.HasValue && invite.InviteeUserId.Value != userId)
             throw new UnauthorizedAccessException("Este convite não é para ti.");
+
+        var user = await _userRepository.GetByIdAsync(userId)
+            ?? throw new InvalidOperationException("Utilizador não encontrado.");
+
+        if (!EmailsMatch(user.Email, invite.InviteeEmail))
+            throw new UnauthorizedAccessException("Este convite não é para ti.");
+    }
+
+    private static bool EmailsMatch(string? left, string? right)
+    {
+        if (!EmailHelper.TryNormalizeEmail(left, out var normalizedLeft)) return false;
+        if (!EmailHelper.TryNormalizeEmail(right, out var normalizedRight)) return false;
+        return string.Equals(normalizedLeft, normalizedRight, StringComparison.Ordinal);
     }
 
     private async Task<CoTenantInviteDto> BuildDtoAsync(ApplicationCoTenantInvite invite, Property? property)

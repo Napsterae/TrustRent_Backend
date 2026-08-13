@@ -137,8 +137,12 @@ public class GuarantorService : IGuarantorService
                 throw new InvalidOperationException("Não podes convidar o co-candidato como fiador.");
         }
 
-        // Não pode haver fiador ativo
-        if (application.Guarantors.Any(g => g.InviteStatus is GuarantorInviteStatus.Pending or GuarantorInviteStatus.Accepted))
+        // Não pode haver fiador ativo: um convite pendente bloqueia sempre; um
+        // convite aceite só bloqueia enquanto o requisito não tiver sido rejeitado
+        // (um fiador rejeitado não é ativo — o candidato pode convidar outro).
+        if (application.Guarantors.Any(g => g.InviteStatus == GuarantorInviteStatus.Pending
+                || (g.InviteStatus == GuarantorInviteStatus.Accepted
+                    && application.GuarantorRequirementStatus != GuarantorRequirementStatus.Rejected)))
             throw new InvalidOperationException("Já existe um fiador ativo para esta candidatura.");
 
         var existingUser = await _userRepository.GetByEmailAsync(email);
@@ -411,6 +415,15 @@ public class GuarantorService : IGuarantorService
             throw new ArgumentException("É obrigatório indicar a razão da rejeição.");
 
         guarantor.RejectionReason = dto.Reason.Trim();
+        // Terminal state: a rejected guarantor is no longer an "active" guarantor.
+        // Without this, InviteGuarantorAsync's active-guarantor guard would keep
+        // blocking a replacement with "Já existe um fiador ativo para esta candidatura."
+        guarantor.InviteStatus = GuarantorInviteStatus.Rejected;
+        // Revoke the guest token immediately — a rejected guarantor must not keep
+        // accessing the guest area. The column is NOT NULL under the UNIQUE index
+        // IX_Guarantors_GuestAccessToken, so we store a per-row revocation sentinel
+        // (never the empty string, which would collide on the second rejection).
+        guarantor.GuestAccessToken = BuildRevokedToken(guarantor.Id);
         app.GuarantorRequirementStatus = GuarantorRequirementStatus.Rejected;
         app.Status = ApplicationStatus.InterestConfirmed;
         app.GuarantorId = null; // candidato terá de propor outro
@@ -621,6 +634,23 @@ public class GuarantorService : IGuarantorService
     {
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))).ToLowerInvariant();
     }
+
+    /// <summary>
+    /// Per-row guest-token revocation sentinel. catalog.Guarantors.GuestAccessToken
+    /// is VARCHAR(128) NOT NULL under the UNIQUE index IX_Guarantors_GuestAccessToken,
+    /// so a bare empty string would collide on the second revocation in the DB's
+    /// lifetime (SaveChanges would throw on the unique index). A SHA-256 hex
+    /// sentinel is:
+    ///  - per-row unique: the preimage embeds the row's Guid (N = 32 hex chars),
+    ///    so two rows always produce different sentinels and re-runs are idempotent;
+    ///  - unmatchable by a real lookup: GetByGuestTokenAsync compares the stored
+    ///    value against SHA-256 of a raw guest token (a base64url string from
+    ///    GenerateGuestToken). Matching a sentinel would require a SHA-256 preimage
+    ///    of "{id:N}::revoked" — computationally infeasible — and no generated token
+    ///    (base64url charset) has that preimage either.
+    /// </summary>
+    internal static string BuildRevokedToken(Guid guarantorId)
+        => HashToken($"{guarantorId:N}::revoked");
 
     private static string? FormatAddress(Property? property)
     {

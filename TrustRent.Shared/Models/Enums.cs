@@ -54,7 +54,14 @@ public enum GuarantorInviteStatus
     Accepted = 1,
     Declined = 2,
     Cancelled = 3,
-    Expired = 4
+    Expired = 4,
+    /// <summary>
+    /// Terminal state set when the landlord rejects a guarantor after review.
+    /// A rejected guarantor is never an "active" guarantor: the tenant can
+    /// re-invite a replacement and a rejected invite no longer participates in
+    /// the application/lease flow. Stored as int (no schema change).
+    /// </summary>
+    Rejected = 5
 }
 
 public enum GuarantorRequirementStatus

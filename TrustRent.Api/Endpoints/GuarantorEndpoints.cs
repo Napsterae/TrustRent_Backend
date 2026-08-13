@@ -1,5 +1,8 @@
 using System.Security.Claims;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
+using TrustRent.Api.Services;
+using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Catalog.Contracts.DTOs;
 using TrustRent.Modules.Catalog.Contracts.Interfaces;
 using TrustRent.Shared.Contracts.Interfaces;
@@ -144,6 +147,42 @@ public static class GuarantorEndpoints
             catch (ArgumentException e) { return Results.BadRequest(new { error = e.Message }); }
         });
 
+        // ── Simulação (Dev/Staging) — extração de documentos sem chamada à IA ──
+        // Same payload shape as the real extraction endpoints so the guarantor
+        // onboarding UI proceeds identically (fields filled + "extracted" state).
+        // Outside Development/Staging these return 404, matching every other
+        // /simulate endpoint in the platform.
+
+        group.MapPost("/guarantors/{guarantorId:guid}/identity/extract/simulate",
+            async (Guid guarantorId, IGuarantorService svc, ClaimsPrincipal user, IWebHostEnvironment env, IStagingAccessService stagingAccessService) =>
+        {
+            if (!await StagingSimulationPolicy.IsEnabledAsync(env, stagingAccessService))
+                return Results.NotFound();
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            try
+            {
+                await svc.GetByIdForUserAsync(guarantorId, userId);
+                return Results.Ok(BuildSimulatedIdentityExtraction());
+            }
+            catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        });
+
+        group.MapPost("/guarantors/{guarantorId:guid}/address-proof/extract/simulate",
+            async (Guid guarantorId, IGuarantorService svc, ClaimsPrincipal user, IWebHostEnvironment env, IStagingAccessService stagingAccessService) =>
+        {
+            if (!await StagingSimulationPolicy.IsEnabledAsync(env, stagingAccessService))
+                return Results.NotFound();
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            try
+            {
+                await svc.GetByIdForUserAsync(guarantorId, userId);
+                return Results.Ok(BuildSimulatedAddressProofExtraction());
+            }
+            catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        });
+
         // Senhorio: aprovar / rejeitar
         group.MapPost("/guarantors/{guarantorId:guid}/approve",
             async (Guid guarantorId, IGuarantorService svc, ClaimsPrincipal user) =>
@@ -222,6 +261,30 @@ public static class GuarantorEndpoints
             catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
             catch (ArgumentException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+
+        guest.MapPost("/{token}/identity/extract/simulate", async (string token, IGuarantorService svc, IWebHostEnvironment env, IStagingAccessService stagingAccessService) =>
+        {
+            if (!await StagingSimulationPolicy.IsEnabledAsync(env, stagingAccessService))
+                return Results.NotFound();
+            try
+            {
+                await svc.GetByGuestTokenAsync(token);
+                return Results.Ok(BuildSimulatedIdentityExtraction());
+            }
+            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+        });
+
+        guest.MapPost("/{token}/address-proof/extract/simulate", async (string token, IGuarantorService svc, IWebHostEnvironment env, IStagingAccessService stagingAccessService) =>
+        {
+            if (!await StagingSimulationPolicy.IsEnabledAsync(env, stagingAccessService))
+                return Results.NotFound();
+            try
+            {
+                await svc.GetByGuestTokenAsync(token);
+                return Results.Ok(BuildSimulatedAddressProofExtraction());
+            }
+            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
         });
     }
 
@@ -379,6 +442,29 @@ public static class GuarantorEndpoints
         if (digits.Length != 7) return value.Trim();
         return $"{digits[..4]}-{digits[4..]}";
     }
+
+    // ===== Simulated extraction payloads (Dev/Staging only) =====
+    // Mirror the exact field shape of the real Gemini-backed extraction so the
+    // onboarding UI reaches the same state (fields populated + "extracted").
+
+    private static object BuildSimulatedIdentityExtraction() => new
+    {
+        fullName = "Fiador QA Simulado",
+        taxNumber = "234567890",
+        idDocumentNumber = "12345678 9 ZZ4",
+        expiryDate = DateTime.UtcNow.AddYears(5).ToString("yyyy-MM-dd")
+    };
+
+    private static object BuildSimulatedAddressProofExtraction() => new
+    {
+        address = "Rua das Flores, 123",
+        postalCode = "1200-192",
+        holderName = "Fiador QA Simulado",
+        taxNumber = "234567890",
+        documentType = "Fatura",
+        issuerName = "EDP Comercial",
+        issueDate = DateTime.UtcNow.AddMonths(-1).ToString("yyyy-MM-dd")
+    };
 
     private static bool TryGetUserId(ClaimsPrincipal user, out Guid userId)
         => Guid.TryParse(user.FindFirst(ClaimTypes.NameIdentifier)?.Value, out userId);
