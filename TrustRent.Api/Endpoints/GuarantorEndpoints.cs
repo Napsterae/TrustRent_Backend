@@ -39,6 +39,28 @@ public static class GuarantorEndpoints
             catch (ArgumentException e) { return Results.BadRequest(new { error = e.Message }); }
         });
 
+        // Inquilino: aceitar o requisito obrigatório de fiador
+        group.MapPost("/applications/{applicationId:guid}/guarantor/requirement/accept",
+            async (Guid applicationId, IGuarantorService svc, ClaimsPrincipal user) =>
+        {
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            try { return Results.Ok(await svc.AcceptGuarantorRequirementAsync(applicationId, userId)); }
+            catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+
+        // Inquilino: recusar o requisito obrigatório de fiador (decisão volta ao senhorio)
+        group.MapPost("/applications/{applicationId:guid}/guarantor/requirement/refuse",
+            async (Guid applicationId, IGuarantorService svc, ClaimsPrincipal user) =>
+        {
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            try { return Results.Ok(await svc.RefuseGuarantorRequirementAsync(applicationId, userId)); }
+            catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        });
+
         // Candidato: convidar fiador
         group.MapPost("/applications/{applicationId:guid}/guarantor/invite",
             async (Guid applicationId, [FromBody] CreateGuarantorInviteDto dto, IGuarantorService svc, HttpContext http, ClaimsPrincipal user) =>

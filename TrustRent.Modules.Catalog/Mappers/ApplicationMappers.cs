@@ -117,6 +117,8 @@ public static class ApplicationMappers
             GuarantorRequestedAt = application.GuarantorRequestedAt,
             GuarantorRequestNote = application.GuarantorRequestNote,
             GuarantorRequirementStatus = application.GuarantorRequirementStatus.ToString(),
+            GuarantorRequirementResponse = application.GuarantorRequirementResponse.ToString(),
+            GuarantorRequirementRespondedAt = application.GuarantorRequirementRespondedAt,
             GuarantorId = application.GuarantorId,
             Guarantors = application.Guarantors?
                 .OrderByDescending(g => g.CreatedAt)

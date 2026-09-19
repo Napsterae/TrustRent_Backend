@@ -140,6 +140,7 @@ public class CatalogDbContext : DbContext
             builder.Property(a => a.CoTenantEmployerNif).HasMaxLength(9);
 
             builder.Property(a => a.GuarantorRequirementStatus).HasConversion<int>();
+            builder.Property(a => a.GuarantorRequirementResponse).HasConversion<int>();
             builder.Property(a => a.GuarantorRequestNote).HasMaxLength(500);
 
             builder.HasMany(a => a.CoTenantInvites)

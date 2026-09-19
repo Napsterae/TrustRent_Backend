@@ -275,6 +275,12 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<DateTime?>("GuarantorRequestedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("GuarantorRequirementRespondedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("GuarantorRequirementResponse")
+                        .HasColumnType("integer");
+
                     b.Property<int>("GuarantorRequirementStatus")
                         .HasColumnType("integer");
 
@@ -310,6 +316,9 @@ namespace TrustRent.Modules.Catalog.Migrations
                         .HasColumnType("text");
 
                     b.Property<int?>("PayslipsProvidedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("PreGuarantorRequestStatus")
                         .HasColumnType("integer");
 
                     b.Property<Guid>("PropertyId")

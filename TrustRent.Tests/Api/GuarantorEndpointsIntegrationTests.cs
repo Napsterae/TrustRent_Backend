@@ -119,6 +119,77 @@ public class GuarantorEndpointsIntegrationTests
         harness.GuarantorService.Verify(s => s.GetByGuestTokenAsync(It.IsAny<string>()), Times.Never);
     }
 
+    // ===== Guest summary contract (parte 2): fields consumed by the frontend guest page =====
+
+    private static GuarantorSummaryDto BuildContextSummaryDto() => new()
+    {
+        Id = Guid.NewGuid(),
+        ApplicationId = Guid.NewGuid(),
+        GuestEmail = "guarantor@test.pt",
+        TenantNames = new[] { "Tenant Name", "Co Tenant Name" },
+        LandlordName = "Landlord Name",
+        ApplicationStatusLabel = "Fiador em análise",
+        DurationMonths = 24,
+        MonthlyRent = 800m,
+        PropertyMunicipality = "Lisboa",
+        RequestedByLandlord = true,
+        InviteStatus = "Pending"
+    };
+
+    private static void AssertContextContractFields(JsonElement payload)
+    {
+        // tenantNames é string[] — principal primeiro, co-candidato depois.
+        var tenantNames = payload.GetProperty("tenantNames").EnumerateArray()
+            .Select(e => e.GetString())
+            .ToArray();
+        Assert.Equal(new[] { "Tenant Name", "Co Tenant Name" }, tenantNames);
+        Assert.Equal("Landlord Name", payload.GetProperty("landlordName").GetString());
+        Assert.Equal("Fiador em análise", payload.GetProperty("applicationStatusLabel").GetString());
+        Assert.Equal(24, payload.GetProperty("durationMonths").GetInt32());
+        Assert.Equal(800m, payload.GetProperty("monthlyRent").GetDecimal());
+        Assert.Equal("Lisboa", payload.GetProperty("propertyMunicipality").GetString());
+        Assert.True(payload.GetProperty("requestedByLandlord").GetBoolean());
+    }
+
+    [Fact]
+    public async Task GuestGet_ReturnsContextContractFields()
+    {
+        await using var harness = await GuarantorEndpointHarness.CreateAsync();
+        var dto = BuildContextSummaryDto();
+        harness.GuarantorService
+            .Setup(s => s.GetByGuestTokenAsync("token-abc"))
+            .ReturnsAsync(dto);
+
+        var response = await harness.Client.GetAsync("/api/guarantor-guest/token-abc");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+        AssertContextContractFields(payload);
+        harness.GuarantorService.Verify(s => s.GetByGuestTokenAsync("token-abc"), Times.Once);
+    }
+
+    [Fact]
+    public async Task SignedInGuarantorGet_ReturnsSameContextContractFields()
+    {
+        // GET /api/guarantors/{id} partilha o mesmo DTO do endpoint de convidado —
+        // o contrato da guest page tem de ser idêntico em ambos os lados.
+        var userId = Guid.NewGuid();
+        var guarantorId = Guid.NewGuid();
+        await using var harness = await GuarantorEndpointHarness.CreateAsync(userId);
+        var dto = BuildContextSummaryDto();
+        dto.Id = guarantorId;
+        harness.GuarantorService
+            .Setup(s => s.GetByIdForUserAsync(guarantorId, userId))
+            .ReturnsAsync(dto);
+
+        var response = await harness.Client.GetAsync($"/api/guarantors/{guarantorId}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+        AssertContextContractFields(payload);
+        harness.GuarantorService.Verify(s => s.GetByIdForUserAsync(guarantorId, userId), Times.Once);
+    }
+
     private sealed class GuarantorEndpointHarness : IAsyncDisposable
     {
         private readonly WebApplication _app;

@@ -75,6 +75,18 @@ public enum GuarantorRequirementStatus
     Waived = 6
 }
 
+/// <summary>
+/// Resposta do inquilino ao requisito OBRIGATÓRIO de fiador imposto pelo senhorio.
+/// Pending até o inquilino responder; Refused entrega a decisão ao senhorio
+/// (dispensar o fiador ou rejeitar a candidatura).
+/// </summary>
+public enum GuarantorRequirementResponse
+{
+    Pending = 0,
+    Accepted = 1,
+    Refused = 2
+}
+
 public enum LeaseSignatoryRole
 {
     Landlord = 0,

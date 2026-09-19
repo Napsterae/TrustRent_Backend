@@ -108,12 +108,18 @@ public static class CommunicationCatalog
         new("InviterName", "Nome do convidador", "Utilizador que iniciou o convite.", "applications", false, null, "Ana Ferreira", [CommunicationEmailTemplateKeys.ApplicationCoTenantInvite, CommunicationEmailTemplateKeys.ApplicationGuarantorInvite]),
         new("PropertyTitle", "Título do imóvel", "Título comercial do imóvel associado ao fluxo.", "applications", false, null, "T2 renovado no Chiado", [CommunicationEmailTemplateKeys.ApplicationSubmitted, CommunicationEmailTemplateKeys.ApplicationUpdated, CommunicationEmailTemplateKeys.ApplicationNewMessage, CommunicationEmailTemplateKeys.ApplicationCoTenantInvite, CommunicationEmailTemplateKeys.ApplicationGuarantorInvite, CommunicationEmailTemplateKeys.LeaseSignaturePending, CommunicationEmailTemplateKeys.PaymentInitialRequired, CommunicationEmailTemplateKeys.PaymentSucceeded, CommunicationEmailTemplateKeys.PaymentFailed, CommunicationEmailTemplateKeys.PaymentDepositRefunded]),
         new("ApplicationMessage", "Mensagem da candidatura", "Mensagem inicial deixada pelo candidato ao submeter a candidatura.", "applications", false, null, "Procuro entrada já no próximo mês e tenho documentação pronta.", [CommunicationEmailTemplateKeys.ApplicationSubmitted]),
-        new("ApplicationStatusLabel", "Estado da candidatura", "Estado legível da candidatura após uma atualização.", "applications", false, null, "Visita aceite", [CommunicationEmailTemplateKeys.ApplicationUpdated]),
+        new("ApplicationStatusLabel", "Estado da candidatura", "Estado legível da candidatura após uma atualização.", "applications", false, null, "Visita aceite", [CommunicationEmailTemplateKeys.ApplicationUpdated, CommunicationEmailTemplateKeys.ApplicationGuarantorInvite]),
         new("UpdateMessage", "Resumo da atualização", "Resumo textual da alteração mais recente na candidatura.", "applications", false, null, "O senhorio aceitou a tua data de visita.", [CommunicationEmailTemplateKeys.ApplicationUpdated]),
         new("ApplicationUrl", "URL da candidatura", "Link autenticado para abrir a candidatura no frontend web.", "applications", false, null, "https://app.wekaza.pt/applications/123456", [CommunicationEmailTemplateKeys.ApplicationSubmitted, CommunicationEmailTemplateKeys.ApplicationUpdated, CommunicationEmailTemplateKeys.ApplicationNewMessage]),
         new("SenderName", "Nome do remetente", "Utilizador que enviou a mensagem na candidatura.", "applications", false, null, "João Costa", [CommunicationEmailTemplateKeys.ApplicationNewMessage]),
         new("MessagePreview", "Pré-visualização da mensagem", "Excerto da mensagem enviada na conversa da candidatura.", "applications", false, null, "Olá, consigo fazer a visita amanhã ao final do dia.", [CommunicationEmailTemplateKeys.ApplicationNewMessage]),
         new("GuestAccessUrl", "URL segura do convidado", "Link com token para área segura do convidado/fiador.", "applications", false, null, "https://app.wekaza.pt/guarantor/guest/token", [CommunicationEmailTemplateKeys.ApplicationGuarantorInvite, CommunicationEmailTemplateKeys.ApplicationGuarantorApproved, CommunicationEmailTemplateKeys.ApplicationGuarantorRejected, CommunicationEmailTemplateKeys.LeaseGuarantorContractStarted, CommunicationEmailTemplateKeys.LeaseGuarantorContractUpdated, CommunicationEmailTemplateKeys.LeaseGuarantorSignaturePending]),
+        new("LandlordName", "Nome do senhorio", "Nome do senhorio associado à candidatura.", "applications", false, null, "Manuel Silva", [CommunicationEmailTemplateKeys.ApplicationGuarantorInvite]),
+        new("TenantNames", "Nome(s) do(s) inquilino(s)", "Nome(s) do candidato principal e, se existir, do co-candidato.", "applications", false, null, "Ana Ferreira e Rui Costa", [CommunicationEmailTemplateKeys.ApplicationGuarantorInvite]),
+        new("PropertyMunicipality", "Concelho do imóvel", "Concelho onde o imóvel se localiza.", "applications", false, null, "Lisboa", [CommunicationEmailTemplateKeys.ApplicationGuarantorInvite]),
+        new("MonthlyRent", "Renda mensal", "Renda mensal do imóvel associado à candidatura.", "applications", false, null, "800,00 €", [CommunicationEmailTemplateKeys.ApplicationGuarantorInvite]),
+        new("InviteReason", "Motivo do convite", "Razão pela qual o destinatário foi indicado como fiador (exigido pelo senhorio ou convite voluntário do candidato).", "applications", false, null, "O senhorio exigiu um fiador para esta candidatura.", [CommunicationEmailTemplateKeys.ApplicationGuarantorInvite]),
+        new("GuarantorDataDisclosure", "Divulgação de dados exigidos", "Declaração de que aceitar o convite implica partilhar identificação, morada e rendimentos.", "applications", false, null, "Ao aceitares o convite, terás de partilhar a tua identificação, um comprovativo de morada e documentos de rendimento.", [CommunicationEmailTemplateKeys.ApplicationGuarantorInvite]),
         new("CounterpartyName", "Nome da contraparte", "Pessoa que deve ser avaliada no fluxo pendente.", "reviews", false, null, "Rita Almeida", [CommunicationEmailTemplateKeys.ReviewPending]),
         new("ReviewContextLabel", "Contexto da avaliação", "Tipo de fluxo a que a avaliação diz respeito.", "reviews", false, null, "arrendamento", [CommunicationEmailTemplateKeys.ReviewPending]),
         new("ReviewDeadline", "Prazo da avaliação", "Data limite para submeter a avaliação.", "reviews", false, null, "25/05/2026", [CommunicationEmailTemplateKeys.ReviewPending]),
@@ -282,17 +288,25 @@ public static class CommunicationCatalog
             "Convite de fiador",
             "Candidaturas",
             "Convite enviado a um fiador com acesso seguro por token.",
-            "1.0.0",
+            "1.0.1",
             "Default 2026",
             $"Convite para fiador — {Token("AppName")}",
             $"""
-            <p style="margin:0 0 16px;font-size:16px;line-height:1.7;color:#334155">{Token("InviterName")} indicou-te como fiador para a candidatura ao imóvel <strong>{Token("PropertyTitle")}</strong>.</p>
-            {AccentPanel("Próximo passo", "Acede de forma segura, confirma os dados da candidatura e submete a tua informação e documentos.")}
+            <p style="margin:0 0 16px;font-size:16px;line-height:1.7;color:#334155">{Token("InviterName")} indicou-te como fiador da candidatura ao imóvel <strong>{Token("PropertyTitle")}</strong>.</p>
+            {AccentPanel("Estado da candidatura", Token("ApplicationStatusLabel"))}
+            {DetailPanelHtml("Detalhes da candidatura",
+                ("Senhorio", "LandlordName"),
+                ("Imóvel", "PropertyTitle"),
+                ("Localização", "PropertyMunicipality"),
+                ("Renda mensal", "MonthlyRent"),
+                ("Inquilino(s)", "TenantNames"))}
+            {AccentPanel("Porque estás a receber este email", Token("InviteReason"))}
+            {AccentPanel("O que precisas de saber", Token("GuarantorDataDisclosure"))}
             {ActionButton("GuestAccessUrl", "Abrir convite")}
             {FallbackLink("GuestAccessUrl")}
             """,
-            $"{Token("InviterName")} convidou-te como fiador para {Token("PropertyTitle")}. Abre {Token("GuestAccessUrl")}.",
-            ["AppName", "InviterName", "PropertyTitle", "GuestAccessUrl"]),
+            $"{Token("InviterName")} indicou-te como fiador da candidatura ao imóvel {Token("PropertyTitle")}. Estado da candidatura: {Token("ApplicationStatusLabel")}. Senhorio: {Token("LandlordName")}. Localização: {Token("PropertyMunicipality")}. Renda mensal: {Token("MonthlyRent")}. Inquilino(s): {Token("TenantNames")}. {Token("InviteReason")} {Token("GuarantorDataDisclosure")} Abre o convite em {Token("GuestAccessUrl")}.",
+            ["AppName", "InviterName", "PropertyTitle", "GuestAccessUrl", "ApplicationStatusLabel", "LandlordName", "TenantNames", "PropertyMunicipality", "MonthlyRent", "InviteReason", "GuarantorDataDisclosure"]),
         new(
             CommunicationEmailTemplateKeys.ApplicationGuarantorApproved,
             "Fiador aprovado",
@@ -758,6 +772,33 @@ public static class CommunicationCatalog
                    </tr>
                </table>
                <p style="margin:0;font-size:13px;line-height:1.7;color:#64748b">{legalNote}</p>
+               """;
+    }
+
+    private static string DetailPanelHtml(string title, params (string Label, string VariableKey)[] rows)
+    {
+        var rowBuilder = new StringBuilder();
+        foreach (var row in rows)
+        {
+            rowBuilder.Append($"""
+                <tr>
+                    <td style="padding:0 14px 10px 0;font-size:12px;line-height:1.5;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#1e6b66;vertical-align:top;white-space:nowrap">{row.Label}</td>
+                    <td style="padding:0 0 10px;font-size:14px;line-height:1.7;color:#334155">{Token(row.VariableKey)}</td>
+                </tr>
+                """);
+        }
+
+        return $"""
+               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;margin:0 0 22px;mso-table-lspace:0pt;mso-table-rspace:0pt">
+                   <tr>
+                       <td style="padding:18px 20px;background-color:#f7f3ee;background-image:linear-gradient(90deg,#fff7ef 0%,#f3fbf9 100%);border:1px solid #e5d6c6;border-radius:20px">
+                           <p style="margin:0 0 12px;font-size:12px;line-height:1.4;letter-spacing:1.6px;text-transform:uppercase;font-weight:700;color:#a65710">{title}</p>
+                           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;mso-table-lspace:0pt;mso-table-rspace:0pt">
+                               {rowBuilder}
+                           </table>
+                       </td>
+                   </tr>
+               </table>
                """;
     }
 

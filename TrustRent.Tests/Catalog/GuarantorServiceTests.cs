@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Moq;
@@ -20,6 +23,10 @@ public class GuarantorServiceTests
     private readonly Mock<INotificationService> _notificationMock = new();
     private readonly Mock<ICommunicationContentService> _communicationContentMock = new();
     private readonly Mock<IEmailService> _emailMock = new();
+
+    // Captured by the RenderEmailTemplateAsync mock so tests can assert the exact
+    // variables the send site (InviteGuarantorAsync) resolves into the template.
+    private IReadOnlyDictionary<string, string?>? _lastEmailVariables;
 
     private (GuarantorService Service, CatalogDbContext Db, Application App, Property Prop) Setup(bool acceptsGuarantor = true, bool officialContract = true)
     {
@@ -61,8 +68,17 @@ public class GuarantorServiceTests
                 It.IsAny<IReadOnlyDictionary<string, string?>>(),
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string key, IReadOnlyDictionary<string, string?> _, string _, CancellationToken _) =>
-                new RenderedEmailTemplateContent(key, key, "v1", "subject", "body", "body", false, new Dictionary<string, string>()));
+            .ReturnsAsync((string key, IReadOnlyDictionary<string, string?> variables, string _, CancellationToken _) =>
+            {
+                _lastEmailVariables = variables;
+                return new RenderedEmailTemplateContent(key, key, "v1", "subject", "body", "body", false, new Dictionary<string, string>());
+            });
+
+        // BuildSummaryAsync always resolves tenant/co-tenant/landlord names through
+        // the user service. Default: any id resolves to a named profile; tests that
+        // assert specific names override per-user.
+        _userServiceMock.Setup(s => s.GetPublicProfileAsync(It.IsAny<Guid>(), It.IsAny<Guid>()))
+            .ReturnsAsync((Guid userId, Guid _) => new PublicUserProfileDto(userId, $"User {userId:N}", null, null, 0, false, false, null, null));
 
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Frontend:BaseUrl"] = "http://localhost:5173" })
@@ -75,12 +91,16 @@ public class GuarantorServiceTests
     public async Task RequestGuarantor_AsLandlord_TransitionsApplication()
     {
         var (svc, db, app, prop) = Setup();
+        app.Status = ApplicationStatus.IncomeValidationRequested;
 
         await svc.RequestGuarantorAsync(app.Id, prop.LandlordId, new RequestGuarantorDto("Necessário fiador."));
 
         var refreshed = await db.Applications.FirstAsync(a => a.Id == app.Id);
         Assert.True(refreshed.IsGuarantorRequired);
         Assert.Equal(GuarantorRequirementStatus.Requested, refreshed.GuarantorRequirementStatus);
+        Assert.Equal(GuarantorRequirementResponse.Pending, refreshed.GuarantorRequirementResponse);
+        Assert.Null(refreshed.GuarantorRequirementRespondedAt);
+        Assert.Equal((int)ApplicationStatus.IncomeValidationRequested, refreshed.PreGuarantorRequestStatus);
         Assert.Equal(ApplicationStatus.GuarantorRequested, refreshed.Status);
     }
 
@@ -96,6 +116,7 @@ public class GuarantorServiceTests
     public async Task RequestGuarantor_WithOfficialContract_IgnoresLegacyPropertyFlag()
     {
         var (svc, db, app, prop) = Setup(acceptsGuarantor: false, officialContract: true);
+        app.Status = ApplicationStatus.InterestConfirmed;
 
         await svc.RequestGuarantorAsync(app.Id, prop.LandlordId, new RequestGuarantorDto(null));
 
@@ -108,8 +129,40 @@ public class GuarantorServiceTests
     public async Task RequestGuarantor_WithoutOfficialContract_Throws()
     {
         var (svc, _, app, prop) = Setup(acceptsGuarantor: true, officialContract: false);
+        app.Status = ApplicationStatus.InterestConfirmed;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             svc.RequestGuarantorAsync(app.Id, prop.LandlordId, new RequestGuarantorDto(null)));
+    }
+
+    [Theory]
+    [InlineData(ApplicationStatus.Pending)]
+    [InlineData(ApplicationStatus.VisitAccepted)]
+    [InlineData(ApplicationStatus.Accepted)]
+    [InlineData(ApplicationStatus.LeaseActive)]
+    public async Task RequestGuarantor_BlockedUnlessIncomeOrInterestConfirmed(ApplicationStatus status)
+    {
+        var (svc, db, app, prop) = Setup();
+        app.Status = status;
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            svc.RequestGuarantorAsync(app.Id, prop.LandlordId, new RequestGuarantorDto(null)));
+
+        Assert.Contains("após a validação de rendimentos e antes da aprovação", ex.Message);
+        var refreshed = await db.Applications.FirstAsync(a => a.Id == app.Id);
+        Assert.Equal(GuarantorRequirementStatus.NotRequested, refreshed.GuarantorRequirementStatus);
+    }
+
+    [Fact]
+    public async Task RequestGuarantor_WhenRequirementAlreadyExists_Throws()
+    {
+        var (svc, db, app, prop) = Setup();
+        app.Status = ApplicationStatus.IncomeValidationRequested;
+        await svc.RequestGuarantorAsync(app.Id, prop.LandlordId, new RequestGuarantorDto(null));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            svc.RequestGuarantorAsync(app.Id, prop.LandlordId, new RequestGuarantorDto(null)));
+
+        Assert.Contains("Já existe um requisito de fiador", ex.Message);
     }
 
     [Fact]
@@ -271,4 +324,387 @@ public class GuarantorServiceTests
         var accepted = await db.Guarantors.FirstAsync(g => g.Id == guarantorId);
         Assert.Equal(GuarantorInviteStatus.Accepted, accepted.InviteStatus);
     }
+
+    // ===== Requisito OBRIGATÓRIO de fiador (senhorio impõe, inquilino responde) =====
+
+    /// Sets up a landlord-imposed obligatory requirement from the given origin status.
+    private async Task RequestObligatoryAsync(GuarantorService svc, CatalogDbContext db, Application app, Property prop,
+        ApplicationStatus origin = ApplicationStatus.IncomeValidationRequested)
+    {
+        app.Status = origin;
+        await svc.RequestGuarantorAsync(app.Id, prop.LandlordId, new RequestGuarantorDto("Requisito obrigatório."));
+    }
+
+    [Fact]
+    public async Task AcceptGuarantorRequirement_AsTenant_TransitionsAndNotifiesLandlord()
+    {
+        var (svc, db, app, prop) = Setup();
+        await RequestObligatoryAsync(svc, db, app, prop);
+
+        var result = await svc.AcceptGuarantorRequirementAsync(app.Id, app.TenantId);
+
+        Assert.Equal("Accepted", result.GuarantorRequirementResponse);
+        var refreshed = await db.Applications.FirstAsync(a => a.Id == app.Id);
+        Assert.Equal(GuarantorRequirementResponse.Accepted, refreshed.GuarantorRequirementResponse);
+        Assert.NotNull(refreshed.GuarantorRequirementRespondedAt);
+        _notificationMock.Verify(n => n.SendNotificationAsync(
+            prop.LandlordId, "guarantor_requirement_responded",
+            "O inquilino aceitou o requisito de fiador.", app.Id), Times.Once);
+        Assert.Contains(db.ApplicationHistories, h => h.Action == "GuarantorRequirementAccepted");
+    }
+
+    [Fact]
+    public async Task RefuseGuarantorRequirement_AsTenant_TransitionsAndNotifiesLandlord()
+    {
+        var (svc, db, app, prop) = Setup();
+        await RequestObligatoryAsync(svc, db, app, prop);
+
+        var result = await svc.RefuseGuarantorRequirementAsync(app.Id, app.TenantId);
+
+        Assert.Equal("Refused", result.GuarantorRequirementResponse);
+        var refreshed = await db.Applications.FirstAsync(a => a.Id == app.Id);
+        Assert.Equal(GuarantorRequirementResponse.Refused, refreshed.GuarantorRequirementResponse);
+        Assert.NotNull(refreshed.GuarantorRequirementRespondedAt);
+        _notificationMock.Verify(n => n.SendNotificationAsync(
+            prop.LandlordId, "guarantor_requirement_responded",
+            It.Is<string>(m => m.Contains("recusou o requisito de fiador")), app.Id), Times.Once);
+    }
+
+    [Fact]
+    public async Task RespondToGuarantorRequirement_ByLandlord_Throws()
+    {
+        var (svc, db, app, prop) = Setup();
+        await RequestObligatoryAsync(svc, db, app, prop);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            svc.AcceptGuarantorRequirementAsync(app.Id, prop.LandlordId));
+
+        var refreshed = await db.Applications.FirstAsync(a => a.Id == app.Id);
+        Assert.Equal(GuarantorRequirementResponse.Pending, refreshed.GuarantorRequirementResponse);
+    }
+
+    [Fact]
+    public async Task RespondToGuarantorRequirement_WhenNoRequirement_Throws()
+    {
+        var (svc, _, app, _) = Setup();
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            svc.AcceptGuarantorRequirementAsync(app.Id, app.TenantId));
+
+        Assert.Contains("Não existe nenhum requisito", ex.Message);
+    }
+
+    [Fact]
+    public async Task RespondToGuarantorRequirement_DoubleRespond_Throws()
+    {
+        var (svc, db, app, prop) = Setup();
+        await RequestObligatoryAsync(svc, db, app, prop);
+        await svc.AcceptGuarantorRequirementAsync(app.Id, app.TenantId);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            svc.AcceptGuarantorRequirementAsync(app.Id, app.TenantId));
+
+        Assert.Contains("Já respondeste", ex.Message);
+    }
+
+    [Fact]
+    public async Task InviteGuarantor_BlockedWhileObligatoryRequirementPending()
+    {
+        var (svc, db, app, prop) = Setup();
+        await RequestObligatoryAsync(svc, db, app, prop);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            svc.InviteGuarantorAsync(app.Id, app.TenantId, new CreateGuarantorInviteDto("g@test.pt"), null));
+
+        Assert.Contains("Confirma primeiro o requisito de fiador.", ex.Message);
+        Assert.Empty(db.Guarantors);
+    }
+
+    [Fact]
+    public async Task InviteGuarantor_AllowedAfterRequirementAccepted()
+    {
+        var (svc, db, app, prop) = Setup();
+        await RequestObligatoryAsync(svc, db, app, prop);
+        await svc.AcceptGuarantorRequirementAsync(app.Id, app.TenantId);
+
+        var summary = await svc.InviteGuarantorAsync(app.Id, app.TenantId, new CreateGuarantorInviteDto("g@test.pt"), null);
+
+        Assert.NotNull(summary);
+        Assert.Single(db.Guarantors);
+    }
+
+    [Fact]
+    public async Task InviteGuarantor_VoluntaryPath_UnaffectedByRequirementGate()
+    {
+        var (svc, db, app, _) = Setup();
+        // No landlord-imposed requirement: PreGuarantorRequestStatus is null, so the
+        // obligatory gate never engages for a voluntary tenant invite.
+        var summary = await svc.InviteGuarantorAsync(app.Id, app.TenantId, new CreateGuarantorInviteDto("voluntary@test.pt"), null);
+
+        Assert.NotNull(summary);
+        Assert.Single(db.Guarantors);
+        var refreshed = await db.Applications.FirstAsync(a => a.Id == app.Id);
+        Assert.Null(refreshed.PreGuarantorRequestStatus);
+    }
+
+    [Fact]
+    public async Task WaiveGuarantor_RestoresPreRequestStatus_FromIncomeValidationRequested()
+    {
+        var (svc, db, app, prop) = Setup();
+        await RequestObligatoryAsync(svc, db, app, prop, ApplicationStatus.IncomeValidationRequested);
+
+        await svc.WaiveGuarantorAsync(app.Id, prop.LandlordId, new WaiveGuarantorDto("Dispensado."));
+
+        var refreshed = await db.Applications.FirstAsync(a => a.Id == app.Id);
+        Assert.Equal(ApplicationStatus.IncomeValidationRequested, refreshed.Status);
+        Assert.Equal(GuarantorRequirementStatus.Waived, refreshed.GuarantorRequirementStatus);
+        Assert.False(refreshed.IsGuarantorRequired);
+        Assert.Null(refreshed.PreGuarantorRequestStatus);
+        Assert.Equal(GuarantorRequirementResponse.Pending, refreshed.GuarantorRequirementResponse);
+    }
+
+    [Fact]
+    public async Task WaiveGuarantor_RestoresPreRequestStatus_FromInterestConfirmed()
+    {
+        var (svc, db, app, prop) = Setup();
+        await RequestObligatoryAsync(svc, db, app, prop, ApplicationStatus.InterestConfirmed);
+
+        await svc.WaiveGuarantorAsync(app.Id, prop.LandlordId, new WaiveGuarantorDto("Dispensado."));
+
+        var refreshed = await db.Applications.FirstAsync(a => a.Id == app.Id);
+        Assert.Equal(ApplicationStatus.InterestConfirmed, refreshed.Status);
+    }
+
+    [Fact]
+    public async Task WaiveGuarantor_WhenPreRequestStatusNull_DefaultsToInterestConfirmed()
+    {
+        var (svc, db, app, prop) = Setup();
+        // Latent-bug scenario: app stuck in GuarantorRequested with no recorded origin.
+        app.Status = ApplicationStatus.GuarantorRequested;
+        app.IsGuarantorRequired = true;
+        app.GuarantorRequirementStatus = GuarantorRequirementStatus.Requested;
+
+        await svc.WaiveGuarantorAsync(app.Id, prop.LandlordId, new WaiveGuarantorDto("Dispensado."));
+
+        var refreshed = await db.Applications.FirstAsync(a => a.Id == app.Id);
+        Assert.Equal(ApplicationStatus.InterestConfirmed, refreshed.Status);
+        Assert.Equal(GuarantorRequirementStatus.Waived, refreshed.GuarantorRequirementStatus);
+        Assert.False(refreshed.IsGuarantorRequired);
+    }
+
+    [Fact]
+    public async Task GuarantorDecline_KeepsRequirementOpen_ForReinvite()
+    {
+        // Product rule: re-invites after a guarantor decline are free. The tenant
+        // accepted the obligatory requirement (response=Accepted), the invited
+        // guarantor declines, and a replacement invite must go through.
+        var (svc, db, app, prop) = Setup();
+        await RequestObligatoryAsync(svc, db, app, prop);
+        await svc.AcceptGuarantorRequirementAsync(app.Id, app.TenantId);
+
+        var guarantorUserId = Guid.NewGuid();
+        var pending = new Guarantor
+        {
+            Id = Guid.NewGuid(), ApplicationId = app.Id, InvitedByUserId = app.TenantId,
+            UserId = guarantorUserId, GuestEmail = "decliner@test.pt", GuestAccessToken = "hash-decliner",
+            InviteStatus = GuarantorInviteStatus.Pending, CreatedAt = DateTime.UtcNow, ExpiresAt = DateTime.UtcNow.AddDays(7)
+        };
+        db.Guarantors.Add(pending);
+        await db.SaveChangesAsync();
+
+        await svc.DeclineInviteAsync(pending.Id, guarantorUserId, new GuarantorDecisionDto("Não posso."));
+
+        var declined = await db.Guarantors.FirstAsync(g => g.Id == pending.Id);
+        Assert.Equal(GuarantorInviteStatus.Declined, declined.InviteStatus);
+
+        var replacement = await svc.InviteGuarantorAsync(app.Id, app.TenantId, new CreateGuarantorInviteDto("replacement@test.pt"), null);
+        Assert.NotNull(replacement);
+        Assert.Equal(2, db.Guarantors.Count());
+    }
+
+    // ===== Convite de email enriquecido (parte 2) =====
+
+    [Fact]
+    public async Task InviteEmail_VoluntaryPath_PassesFullContextVariables()
+    {
+        var (svc, db, app, _) = Setup();
+        app.Status = ApplicationStatus.InterestConfirmed;
+        await db.SaveChangesAsync();
+
+        await svc.InviteGuarantorAsync(app.Id, app.TenantId, new CreateGuarantorInviteDto("voluntary@test.pt"), null);
+
+        Assert.NotNull(_lastEmailVariables);
+        Assert.Equal("Tenant", _lastEmailVariables["InviterName"]);
+        Assert.Equal("Test", _lastEmailVariables["PropertyTitle"]);
+        Assert.Equal("Interesse confirmado", _lastEmailVariables["ApplicationStatusLabel"]);
+        Assert.Equal("Landlord", _lastEmailVariables["LandlordName"]);
+        Assert.Equal("Tenant", _lastEmailVariables["TenantNames"]);
+        Assert.Equal("Lx", _lastEmailVariables["PropertyMunicipality"]);
+        Assert.Equal("800,00 €", _lastEmailVariables["MonthlyRent"]);
+        Assert.Contains("por opção própria", _lastEmailVariables["InviteReason"]);
+        Assert.DoesNotContain("senhorio exigiu", _lastEmailVariables["InviteReason"]);
+        Assert.Contains("identificação", _lastEmailVariables["GuarantorDataDisclosure"]);
+        Assert.Contains("comprovativo de morada", _lastEmailVariables["GuarantorDataDisclosure"]);
+        Assert.Contains("rendimento", _lastEmailVariables["GuarantorDataDisclosure"]);
+        Assert.StartsWith("http://localhost:5173/guarantor/guest/", _lastEmailVariables["GuestAccessUrl"]);
+    }
+
+    [Fact]
+    public async Task InviteEmail_VoluntaryPath_CoTenant_IncludesBothTenantNames()
+    {
+        var (svc, db, app, _) = Setup();
+        var coTenantId = Guid.NewGuid();
+        app.CoTenantUserId = coTenantId;
+        app.Status = ApplicationStatus.InterestConfirmed;
+        await db.SaveChangesAsync();
+        _userRepoMock.Setup(r => r.GetByIdAsync(coTenantId))
+            .ReturnsAsync(new User { Id = coTenantId, Email = "co@t.pt", Name = "Co Tenant" });
+
+        await svc.InviteGuarantorAsync(app.Id, app.TenantId, new CreateGuarantorInviteDto("voluntary@test.pt"), null);
+
+        Assert.NotNull(_lastEmailVariables);
+        Assert.Equal("Tenant e Co Tenant", _lastEmailVariables["TenantNames"]);
+    }
+
+    [Fact]
+    public async Task InviteEmail_ObligatoryPath_UsesLandlordRequiredReason()
+    {
+        var (svc, db, app, prop) = Setup();
+        await RequestObligatoryAsync(svc, db, app, prop);
+        await svc.AcceptGuarantorRequirementAsync(app.Id, app.TenantId);
+
+        await svc.InviteGuarantorAsync(app.Id, app.TenantId, new CreateGuarantorInviteDto("obligatory@test.pt"), null);
+
+        Assert.NotNull(_lastEmailVariables);
+        Assert.Contains("senhorio exigiu", _lastEmailVariables["InviteReason"]);
+        Assert.Contains("obrigatório", _lastEmailVariables["InviteReason"]);
+        Assert.DoesNotContain("por opção própria", _lastEmailVariables["InviteReason"]);
+        Assert.Equal("Fiador solicitado", _lastEmailVariables["ApplicationStatusLabel"]);
+    }
+
+    [Theory]
+    [InlineData("obligatory")]
+    [InlineData("voluntary")]
+    public async Task InviteEmail_SeedTemplate_RendersAllProvidedVariables(string variant)
+    {
+        // Proves the seed template body/text placeholders resolve against the exact
+        // dictionary the send site builds — no unresolved {{Key}} can reach the
+        // recipient, for both the landlord-required and the voluntary variant.
+        var definition = CommunicationCatalog.GetEmailTemplateDefinition(CommunicationEmailTemplateKeys.ApplicationGuarantorInvite);
+
+        var reason = variant == "obligatory"
+            ? "O senhorio exigiu um fiador para esta candidatura — o teu contributo é obrigatório para prosseguir com o arrendamento."
+            : "O candidato indicou-te como fiador por opção própria, sem que o senhorio o exigisse.";
+
+        var variables = new Dictionary<string, string?>
+        {
+            ["AppName"] = "Wekaza",
+            ["InviterName"] = "Ana Ferreira",
+            ["PropertyTitle"] = "T2 renovado no Chiado",
+            ["GuestAccessUrl"] = "https://app.wekaza.pt/guarantor/guest/token-abc",
+            ["ApplicationStatusLabel"] = "Interesse confirmado",
+            ["LandlordName"] = "Manuel Silva",
+            ["TenantNames"] = "Ana Ferreira e Rui Costa",
+            ["PropertyMunicipality"] = "Lisboa",
+            ["MonthlyRent"] = "800,00 €",
+            ["InviteReason"] = reason,
+            ["GuarantorDataDisclosure"] = "Ao aceitares o convite, terás de partilhar a tua identificação, um comprovativo de morada e documentos de rendimento para validação."
+        };
+
+        foreach (var body in new[] { definition.BodyHtmlTemplate, definition.BodyTextTemplate! })
+        {
+            var tokens = Regex.Matches(body, @"\{\{\s*(?<key>[A-Za-z0-9_]+)\s*\}\}")
+                .Select(m => m.Groups["key"].Value)
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (var token in tokens)
+            {
+                Assert.Contains(token, definition.SupportedVariables);
+                Assert.Contains(token, variables.Keys);
+            }
+        }
+
+        var renderedHtml = RenderTokens(definition.BodyHtmlTemplate, variables);
+        Assert.Contains("Ana Ferreira e Rui Costa", renderedHtml);
+        Assert.Contains("Manuel Silva", renderedHtml);
+        Assert.Contains("Lisboa", renderedHtml);
+        Assert.Contains("800,00 €", renderedHtml);
+        Assert.Contains("Interesse confirmado", renderedHtml);
+        Assert.Contains(reason, renderedHtml);
+        Assert.Contains("comprovativo de morada", renderedHtml);
+        Assert.DoesNotContain("{{", renderedHtml);
+
+        var renderedText = RenderTokens(definition.BodyTextTemplate!, variables);
+        Assert.Contains(reason, renderedText);
+        Assert.Contains("comprovativo de morada", renderedText);
+        Assert.DoesNotContain("{{", renderedText);
+    }
+
+    // ===== DTO de resumo com contexto da candidatura (parte 2) =====
+
+    [Fact]
+    public async Task InviteGuarantor_Voluntary_SummaryCarriesGuestContextFields()
+    {
+        var (svc, db, app, prop) = Setup();
+        app.Status = ApplicationStatus.InterestConfirmed;
+        await db.SaveChangesAsync();
+
+        _userServiceMock.Setup(s => s.GetPublicProfileAsync(app.TenantId, It.IsAny<Guid>()))
+            .ReturnsAsync(new PublicUserProfileDto(app.TenantId, "Tenant Name", null, null, 0, false, false, null, null));
+        _userServiceMock.Setup(s => s.GetPublicProfileAsync(prop.LandlordId, It.IsAny<Guid>()))
+            .ReturnsAsync(new PublicUserProfileDto(prop.LandlordId, "Landlord Name", null, null, 0, false, false, null, null));
+
+        var summary = await svc.InviteGuarantorAsync(app.Id, app.TenantId, new CreateGuarantorInviteDto("g@test.pt"), null);
+
+        Assert.Equal(new[] { "Tenant Name" }, summary.TenantNames);
+        Assert.Equal("Landlord Name", summary.LandlordName);
+        Assert.Equal("Interesse confirmado", summary.ApplicationStatusLabel);
+        Assert.Equal(12, summary.DurationMonths);
+        Assert.Equal(800m, summary.MonthlyRent);
+        Assert.Equal("Lx", summary.PropertyMunicipality);
+        Assert.False(summary.RequestedByLandlord);
+    }
+
+    [Fact]
+    public async Task GetByGuestToken_SummaryCarriesObligatoryContext()
+    {
+        var (svc, db, app, prop) = Setup();
+        var coTenantId = Guid.NewGuid();
+        app.CoTenantUserId = coTenantId;
+        app.DurationMonths = 24;
+        app.Status = ApplicationStatus.GuarantorReview;
+        app.PreGuarantorRequestStatus = (int)ApplicationStatus.InterestConfirmed;
+        await db.SaveChangesAsync();
+
+        _userServiceMock.Setup(s => s.GetPublicProfileAsync(app.TenantId, It.IsAny<Guid>()))
+            .ReturnsAsync(new PublicUserProfileDto(app.TenantId, "Tenant Name", null, null, 0, false, false, null, null));
+        _userServiceMock.Setup(s => s.GetPublicProfileAsync(coTenantId, It.IsAny<Guid>()))
+            .ReturnsAsync(new PublicUserProfileDto(coTenantId, "Co Tenant Name", null, null, 0, false, false, null, null));
+        _userServiceMock.Setup(s => s.GetPublicProfileAsync(prop.LandlordId, It.IsAny<Guid>()))
+            .ReturnsAsync(new PublicUserProfileDto(prop.LandlordId, "Landlord Name", null, null, 0, false, false, null, null));
+
+        var rawToken = "guest-token-abc";
+        var storedHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))).ToLowerInvariant();
+        db.Guarantors.Add(new Guarantor
+        {
+            Id = Guid.NewGuid(), ApplicationId = app.Id, InvitedByUserId = app.TenantId,
+            GuestEmail = "guarantor@test.pt", GuestEmailBlindIndex = "blind-guarantor",
+            GuestAccessToken = storedHash, InviteStatus = GuarantorInviteStatus.Pending,
+            CreatedAt = DateTime.UtcNow, ExpiresAt = DateTime.UtcNow.AddDays(7)
+        });
+        await db.SaveChangesAsync();
+
+        var summary = await svc.GetByGuestTokenAsync(rawToken);
+
+        Assert.Equal(new[] { "Tenant Name", "Co Tenant Name" }, summary.TenantNames);
+        Assert.Equal("Landlord Name", summary.LandlordName);
+        Assert.Equal("Fiador em análise", summary.ApplicationStatusLabel);
+        Assert.Equal(24, summary.DurationMonths);
+        Assert.Equal(800m, summary.MonthlyRent);
+        Assert.Equal("Lx", summary.PropertyMunicipality);
+        Assert.True(summary.RequestedByLandlord);
+    }
+
+    private static string RenderTokens(string template, IReadOnlyDictionary<string, string?> variables)
+        => Regex.Replace(template, @"\{\{\s*(?<key>[A-Za-z0-9_]+)\s*\}\}",
+            m => variables.TryGetValue(m.Groups["key"].Value, out var value) ? value ?? string.Empty : m.Value);
 }

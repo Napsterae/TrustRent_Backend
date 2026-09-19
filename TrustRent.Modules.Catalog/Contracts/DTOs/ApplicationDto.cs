@@ -75,6 +75,8 @@ public class ApplicationDto
     public DateTime? GuarantorRequestedAt { get; set; }
     public string? GuarantorRequestNote { get; set; }
     public string GuarantorRequirementStatus { get; set; } = "NotRequested";
+    public string GuarantorRequirementResponse { get; set; } = "Pending";
+    public DateTime? GuarantorRequirementRespondedAt { get; set; }
     public Guid? GuarantorId { get; set; }
     public List<GuarantorSummaryDto> Guarantors { get; set; } = new();
 }
