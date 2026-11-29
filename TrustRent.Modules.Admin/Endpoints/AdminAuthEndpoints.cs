@@ -75,13 +75,23 @@ public static class AdminAuthEndpoints
             });
         }).RequireAuthorization(AdminModuleExtensions.AdminPolicy);
 
-        group.MapPost("/change-password", async ([FromBody] ChangePasswordRequest req, HttpContext ctx, IAdminAuthService auth) =>
+        group.MapPost("/change-password", async ([FromBody] ChangePasswordRequest req, HttpContext ctx, IAdminAuthService auth, IConfiguration cfg) =>
         {
             var id = GetAdminId(ctx);
             if (id is null) return Results.Unauthorized();
             try
             {
-                await auth.ChangePasswordAsync(id.Value, req.CurrentPassword, req.NewPassword);
+                var ip = ctx.Connection.RemoteIpAddress?.ToString();
+                var ua = ctx.Request.Headers.UserAgent.ToString();
+                var currentJti = ctx.User?.FindFirst("jti")?.Value;
+                var currentCsrf = ctx.User?.FindFirst("csrf")?.Value;
+
+                // Re-issue the session cookie with the rotated SecurityStamp so the
+                // current JWT stays valid after the password change (no frontend logout).
+                var result = await auth.ChangePasswordAsync(id.Value, req.CurrentPassword, req.NewPassword, ip, ua, currentCsrf);
+                if (!string.IsNullOrEmpty(currentJti)) await auth.LogoutAsync(currentJti);
+                AppendAdminCookie(ctx, result.Jwt, result.ExpiresAt, cfg);
+
                 return Results.Ok(new { message = "Password alterada." });
             }
             catch (Exception ex) { return Results.BadRequest(new { error = ex.Message }); }

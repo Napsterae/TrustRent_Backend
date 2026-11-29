@@ -536,4 +536,125 @@ public class ApplicationServiceTests
 
         context.Dispose();
     }
+
+    // --- Approval gate: an unresolved obligatory guarantor requirement blocks final approval ---
+
+    [Theory]
+    [InlineData(GuarantorRequirementStatus.Requested)]
+    [InlineData(GuarantorRequirementStatus.Submitted)]
+    [InlineData(GuarantorRequirementStatus.LandlordReviewing)]
+    [InlineData(GuarantorRequirementStatus.Rejected)]
+    public async Task UpdateVisitStatus_Accept_BlockedWhileGuarantorRequirementUnresolved(GuarantorRequirementStatus requirementStatus)
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        context.Properties.Add(property);
+        var application = new Application
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = property.Id,
+            TenantId = Guid.NewGuid(),
+            Message = "Needs guarantor",
+            DurationMonths = 12,
+            Status = ApplicationStatus.InterestConfirmed,
+            IsGuarantorRequired = true,
+            GuarantorRequirementStatus = requirementStatus
+        };
+        context.Applications.Add(application);
+        await context.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.UpdateVisitStatusAsync(application.Id, property.LandlordId, new UpdateApplicationVisitDto { Action = "Accepted" }));
+
+        Assert.Contains("requer um fiador aprovado ou dispensado", ex.Message);
+        var updated = await context.Applications.FirstAsync(a => a.Id == application.Id);
+        Assert.Equal(ApplicationStatus.InterestConfirmed, updated.Status); // unchanged
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task UpdateVisitStatus_Accept_AllowedWhenGuarantorRequirementApproved()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        context.Properties.Add(property);
+        var application = new Application
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = property.Id,
+            TenantId = Guid.NewGuid(),
+            Message = "Approve me",
+            DurationMonths = 12,
+            Status = ApplicationStatus.InterestConfirmed,
+            IsGuarantorRequired = true,
+            GuarantorRequirementStatus = GuarantorRequirementStatus.Approved
+        };
+        context.Applications.Add(application);
+        await context.SaveChangesAsync();
+
+        await service.UpdateVisitStatusAsync(application.Id, property.LandlordId, new UpdateApplicationVisitDto { Action = "Accepted" });
+
+        var updated = await context.Applications.FirstAsync(a => a.Id == application.Id);
+        Assert.Equal(ApplicationStatus.Accepted, updated.Status);
+        Assert.Equal(property.TenantId, application.TenantId);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task UpdateVisitStatus_Accept_AllowedWhenGuarantorRequirementWaived()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        context.Properties.Add(property);
+        var application = new Application
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = property.Id,
+            TenantId = Guid.NewGuid(),
+            Message = "Approve me",
+            DurationMonths = 12,
+            Status = ApplicationStatus.InterestConfirmed,
+            IsGuarantorRequired = true,
+            GuarantorRequirementStatus = GuarantorRequirementStatus.Waived
+        };
+        context.Applications.Add(application);
+        await context.SaveChangesAsync();
+
+        await service.UpdateVisitStatusAsync(application.Id, property.LandlordId, new UpdateApplicationVisitDto { Action = "Accepted" });
+
+        var updated = await context.Applications.FirstAsync(a => a.Id == application.Id);
+        Assert.Equal(ApplicationStatus.Accepted, updated.Status);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task UpdateVisitStatus_Accept_UnaffectedWhenNoGuarantorRequired()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        context.Properties.Add(property);
+        var application = new Application
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = property.Id,
+            TenantId = Guid.NewGuid(),
+            Message = "Approve me",
+            DurationMonths = 12,
+            Status = ApplicationStatus.InterestConfirmed,
+            IsGuarantorRequired = false,
+            GuarantorRequirementStatus = GuarantorRequirementStatus.NotRequested
+        };
+        context.Applications.Add(application);
+        await context.SaveChangesAsync();
+
+        await service.UpdateVisitStatusAsync(application.Id, property.LandlordId, new UpdateApplicationVisitDto { Action = "Accepted" });
+
+        var updated = await context.Applications.FirstAsync(a => a.Id == application.Id);
+        Assert.Equal(ApplicationStatus.Accepted, updated.Status);
+
+        context.Dispose();
+    }
 }

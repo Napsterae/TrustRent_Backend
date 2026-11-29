@@ -18,7 +18,13 @@ public interface IAdminAuthService
     Task<AdminLoginResult> LoginAsync(string email, string password, string? mfaCode, string? ip, string? userAgent, CancellationToken ct = default);
     Task LogoutAsync(string jti, CancellationToken ct = default);
     Task<AdminUser?> GetByIdAsync(Guid adminUserId, CancellationToken ct = default);
-    Task ChangePasswordAsync(Guid adminUserId, string currentPassword, string newPassword, CancellationToken ct = default);
+    /// <summary>
+    /// Rotates the password and SecurityStamp, then re-issues an admin session so the
+    /// JWT in the <c>trustrent_admin_auth</c> cookie stays valid after the rotation.
+    /// <paramref name="csrfToken"/> carries the current token's csrf claim forward so the
+    /// backoffice keeps a working CSRF token without frontend changes.
+    /// </summary>
+    Task<AdminLoginResult> ChangePasswordAsync(Guid adminUserId, string currentPassword, string newPassword, string? ip = null, string? userAgent = null, string? csrfToken = null, CancellationToken ct = default);
 }
 
 public interface IPermissionService

@@ -1,7 +1,11 @@
 using FluentAssertions;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using TrustRent.Modules.Admin.Authorization;
 using TrustRent.Modules.Admin.Contracts.Database;
 using TrustRent.Modules.Admin.Models;
 using TrustRent.Modules.Admin.Services;
@@ -115,5 +119,46 @@ public class AdminAuthServiceTests
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
             svc.ChangePasswordAsync(admin.Id, "ChangeMeNow!2026", "curta"));
+    }
+
+    [Fact]
+    public async Task ChangePassword_Reemite_Jwt_Com_Novo_Stamp_E_Sessao_Valida_Para_Me()
+    {
+        await using var db = NewDb();
+        var admin = SeedAdmin(db, "ChangeMeNow!2026");
+        var svc = NewService(db);
+
+        var login = await svc.LoginAsync(admin.Email, "ChangeMeNow!2026", null, "127.0.0.1", "test-ua");
+
+        var result = await svc.ChangePasswordAsync(
+            admin.Id, "ChangeMeNow!2026", "NovaPasswordForte!1",
+            "127.0.0.1", "test-ua", login.CsrfToken);
+
+        var handler = new JwtSecurityTokenHandler();
+        var newToken = handler.ReadJwtToken(result.Jwt);
+        var newStamp = newToken.Claims.First(c => c.Type == "security_stamp").Value;
+
+        var reloaded = await db.AdminUsers.FindAsync(admin.Id);
+        reloaded!.SecurityStamp.ToString().Should().Be(newStamp);
+        // csrf é preservado para o backoffice não perder o token CSRF a meio do fluxo.
+        newToken.Claims.First(c => c.Type == "csrf").Value.Should().Be(login.CsrfToken);
+        // nova sessão emitida para o novo jti
+        newToken.Claims.First(c => c.Type == "jti").Value.Should().Be(result.Jti);
+
+        // O token antigo (stamp antigo) deixa de passar a autorização de sessão — era este
+        // o motivo do 401 no /me (e do logout do backoffice) antes da correção.
+        var oldToken = handler.ReadJwtToken(login.Jwt);
+        var oldPrincipal = new ClaimsPrincipal(new ClaimsIdentity(oldToken.Claims, "test"));
+        var oldCtx = new AuthorizationHandlerContext(
+            new[] { new AdminSessionRequirement() }, oldPrincipal, null);
+        await new AdminSessionAuthorizationHandler(db).HandleAsync(oldCtx);
+        oldCtx.HasSucceeded.Should().BeFalse();
+
+        // O token reemitido satisfaz a validação de sessão — o /me seguinte responde 200.
+        var newPrincipal = new ClaimsPrincipal(new ClaimsIdentity(newToken.Claims, "test"));
+        var newCtx = new AuthorizationHandlerContext(
+            new[] { new AdminSessionRequirement() }, newPrincipal, null);
+        await new AdminSessionAuthorizationHandler(db).HandleAsync(newCtx);
+        newCtx.HasSucceeded.Should().BeTrue();
     }
 }

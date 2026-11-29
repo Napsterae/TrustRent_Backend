@@ -78,6 +78,7 @@ public class PagedResult<T>
 public record PropertySearchDto(
     Guid Id,
     string Title,
+    string District,
     string Municipality,
     string Parish,
     decimal Price,

@@ -259,4 +259,52 @@ public class PropertyRepositoryTests
 
         Assert.Equal(2, result.TotalCount);
     }
+
+    // --- PostgreSQL full-text search translation ---
+    // The FTS path only compiles under the Npgsql provider (SearchVector is ignored on
+    // InMemory). These tests build an Npgsql model WITHOUT connecting to a database:
+    // translation happens during query compilation, so a translation failure surfaces as an
+    // EF exception, while a Postgres connection failure proves translation already succeeded.
+
+    [Fact]
+    public async Task SearchAsync_SearchTerm_OnNpgsqlProvider_IsServerTranslatable()
+    {
+        var options = new DbContextOptionsBuilder<CatalogDbContext>()
+            .UseNpgsql("Host=localhost;Port=5432;Database=trustrent_fts_translation_check;Username=trustrent;Password=trustrent;Timeout=3")
+            .Options;
+
+        await using var context = new CatalogDbContext(options);
+        var repository = new PropertyRepository(context);
+
+        var exception = await Record.ExceptionAsync(() =>
+            repository.SearchAsync(new PropertySearchQuery { SearchTerm = "apartamento" }));
+
+        // Regression: EF.Functions.WebSearchToTsQuery was hoisted into a local variable and
+        // evaluated client-side, throwing InvalidOperationException about the query having
+        // "switched to client-evaluation mode". After the fix the predicate translates to
+        // server SQL; a Postgres connection failure (or a successful query) is expected here.
+        Assert.False(
+            exception is InvalidOperationException { Message: not null } ioe && ioe.Message.Contains("WebSearchToTsQuery"),
+            $"FTS predicate was not server-translatable: {exception?.Message}");
+    }
+
+    [Fact]
+    public void SearchTermPredicate_OnNpgsqlProvider_TranslatesToWebSearchToTsQuery()
+    {
+        var options = new DbContextOptionsBuilder<CatalogDbContext>()
+            .UseNpgsql("Host=localhost;Port=5432;Database=trustrent_fts_translation_check;Username=trustrent;Password=trustrent;Timeout=3")
+            .Options;
+
+        using var context = new CatalogDbContext(options);
+        var ftsLanguage = Environment.GetEnvironmentVariable("FTS_LANGUAGE") ?? "portuguese";
+
+        var query = context.Properties
+            .Include(p => p.Images)
+            .Where(p => p.IsPublic && !p.IsUnderMaintenance && !p.IsBlocked && p.TenantId == null)
+            .Where(p => p.SearchVector!.Matches(EF.Functions.WebSearchToTsQuery(ftsLanguage, "apartamento")));
+
+        var sql = query.ToQueryString();
+
+        Assert.Contains("websearch_to_tsquery", sql);
+    }
 }

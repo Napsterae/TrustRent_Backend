@@ -383,7 +383,15 @@ public class ApplicationService : IApplicationService
                     && application.Status != ApplicationStatus.Pending
                     && application.Status != ApplicationStatus.IncomeValidationRequested)
                     throw new Exception("Final acceptance can only happen after interest confirmation.");
-                
+
+                // Requisito obrigatório de fiador não resolvido bloqueia a aprovação final:
+                // cobre inquilino sem resposta, recusa pendente de decisão do senhorio,
+                // onboarding do fiador e fiador rejeitado mas ainda não substituído/dispensado.
+                if (application.IsGuarantorRequired
+                    && application.GuarantorRequirementStatus != GuarantorRequirementStatus.Approved
+                    && application.GuarantorRequirementStatus != GuarantorRequirementStatus.Waived)
+                    throw new InvalidOperationException("A candidatura requer um fiador aprovado ou dispensado antes de ser aprovada.");
+
                 application.Status = ApplicationStatus.Accepted;
                 history.Action = "Candidatura Aprovada (Contrato)";
                 recipientId = application.TenantId;
@@ -525,7 +533,7 @@ public class ApplicationService : IApplicationService
         return $"{frontendBaseUrl.TrimEnd('/')}/{relativePath.TrimStart('/')}";
     }
 
-    private static string DescribeApplicationStatus(ApplicationStatus status)
+    internal static string DescribeApplicationStatus(ApplicationStatus status)
         => status switch
         {
             ApplicationStatus.Pending => "Pendente",

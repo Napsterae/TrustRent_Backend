@@ -22,6 +22,16 @@ public class GuarantorSummaryDto
     public string? PropertyAddress { get; set; }
     public decimal? MonthlyRent { get; set; }
 
+    // Contexto da candidatura consumido pela página de convidado (guest page):
+    // nomes dos inquilinos (principal primeiro, co-candidato depois), senhorio,
+    // estado legível, duração, concelho e origem do requisito.
+    public string[] TenantNames { get; set; } = [];
+    public string? LandlordName { get; set; }
+    public string? ApplicationStatusLabel { get; set; }
+    public int DurationMonths { get; set; }
+    public string? PropertyMunicipality { get; set; }
+    public bool RequestedByLandlord { get; set; }
+
     public string InviteStatus { get; set; } = string.Empty;
     public string RequirementStatus { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }

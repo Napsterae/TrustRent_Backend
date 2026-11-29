@@ -43,3 +43,9 @@ packages/
 # Artefactos de runtime (contratos/PDFs gerados, storage de leases)
 TrustRent.Api/storage/
 TrustRent.Api/contracts/
+
+# Golden-set de avaliação Gemini (contém documentos reais/PII — apenas README versionado)
+TrustRent.Api/golden-set/*
+!TrustRent.Api/golden-set/README.md
+golden-set/*
+!golden-set/README.md

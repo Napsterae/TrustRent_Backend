@@ -70,8 +70,12 @@ public class PropertyRepository : IPropertyRepository
         {
             if (IsNpgsqlProvider)
             {
-                var tsQuery = EF.Functions.WebSearchToTsQuery(ftsLanguage, query.SearchTerm);
-                q = q.Where(p => p.SearchVector!.Matches(tsQuery));
+                // Keep the EF.Functions call INSIDE the expression tree. Hoisting it into a
+                // local variable makes EF Core evaluate it client-side (Npgsql's
+                // WebSearchToTsQuery only exists for SQL translation and throws in .NET),
+                // failing with "the query has switched to client-evaluation". The config and
+                // term stay as SQL parameters.
+                q = q.Where(p => p.SearchVector!.Matches(EF.Functions.WebSearchToTsQuery(ftsLanguage, query.SearchTerm)));
             }
             else
             {
@@ -141,9 +145,8 @@ public class PropertyRepository : IPropertyRepository
         var effectiveSort = query.EffectiveSort;
         if (effectiveSort == "recent" && !string.IsNullOrWhiteSpace(query.SearchTerm) && IsNpgsqlProvider)
         {
-            var tsQuery = EF.Functions.WebSearchToTsQuery(ftsLanguage, query.SearchTerm!);
             var orderedQuery = q
-                .Select(p => new { Property = p, Rank = p.SearchVector!.Rank(tsQuery) })
+                .Select(p => new { Property = p, Rank = p.SearchVector!.Rank(EF.Functions.WebSearchToTsQuery(ftsLanguage, query.SearchTerm!)) })
                 .OrderByDescending(x => x.Rank)
                 .ThenByDescending(x => x.Property.CreatedAt)
                 .Select(x => x.Property);

@@ -152,6 +152,7 @@ public class PropertyServiceTests
                 {
                     Id = propertyId,
                     Title = "Test",
+                    District = "Lisboa",
                     Municipality = "Lisboa",
                     Parish = "Arroios",
                     Price = 950m,
@@ -185,6 +186,9 @@ public class PropertyServiceTests
         Assert.True(item.HasActiveApplication);
         Assert.Equal(applicationId, item.ExistingApplicationId);
         Assert.Equal("Pending", item.ExistingApplicationStatus);
+        Assert.Equal("Lisboa", item.District);
+        Assert.Equal("Lisboa", item.Municipality);
+        Assert.Equal("Arroios", item.Parish);
     }
 
     // --- ValidateFinancialTerms (tested through CreatePropertyAsync) ---

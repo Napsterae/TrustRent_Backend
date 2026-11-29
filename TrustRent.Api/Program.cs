@@ -24,6 +24,7 @@ using TrustRent.Modules.Identity.Contracts.Interfaces;
 using TrustRent.Modules.Identity.Repositories;
 using TrustRent.Modules.Identity.Services;
 using TrustRent.Modules.Identity.Jobs;
+using TrustRent.Shared.Configuration;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Services;
 using TrustRent.Api.Services;
@@ -174,7 +175,13 @@ builder.Services.AddScoped<ILoginCodeService, LoginCodeService>();
 builder.Services.AddScoped<IWhatsAppCodeService, WhatsAppCodeService>();
 builder.Services.AddScoped<IPhoneLoginCodeService, PhoneLoginCodeService>();
 builder.Services.AddScoped<IUserService, UserService>();
+builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.SectionName));
+builder.Services.AddSingleton<IModelStateStore, FileModelStateStore>();
+builder.Services.AddSingleton<IGeminiModelSelector, GeminiModelSelector>();
+builder.Services.AddSingleton<IGeminiEvaluationCoordinator, GeminiEvaluationCoordinator>();
 builder.Services.AddHttpClient<IGeminiDocumentService, GeminiDocumentService>();
+builder.Services.AddHttpClient<IGeminiModelEvaluationService, GeminiModelEvaluationService>();
+builder.Services.AddHostedService<GeminiModelWatchdog>();
 builder.Services.AddHttpClient<IWhatsAppService, MetaWhatsAppService>(client =>
 {
     client.BaseAddress = new Uri("https://graph.facebook.com");
@@ -721,10 +728,12 @@ app.UseWhen(ctx => !ctx.Request.Path.StartsWithSegments("/api/admin"),
     branch => branch.UseCors("AllowViteFrontend"));
 app.UseResponseCompression();
 app.UseRequestBodySizeLimiter();
+// Authentication MUST run before rate limiting: the per-user policies
+// (guarantorInvites, cotenantInvites, incomeValidation, admin global limiter)
+// partition by the authenticated user id, falling back to IP only when anonymous.
+app.UseAuthentication();
 app.UseRateLimiter();
 app.UseStagingAccessRequestGuard();
-
-app.UseAuthentication();
 app.Use(async (context, next) =>
 {
     var method = context.Request.Method;
@@ -819,6 +828,7 @@ app.MapConsentEndpoints();
 app.MapAgentReportsEndpoints();
 app.MapAdminCommunicationsEndpoints();
 app.MapAdminJobsEndpoints();
+app.MapAdminGeminiModelEndpoints();
 
 app.MapHub<ApplicationChatHub>(PublicGatewaySurface.ChatHub);
 app.MapHub<NotificationHub>(PublicGatewaySurface.NotificationHub);

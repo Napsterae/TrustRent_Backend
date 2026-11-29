@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -56,15 +57,21 @@ public class GuarantorService : IGuarantorService
         EnsureLandlord(property, landlordId);
         EnsureGuarantorAllowed(property);
 
-        if (application.GuarantorRequirementStatus == GuarantorRequirementStatus.Approved)
-            throw new InvalidOperationException("Já existe fiador aprovado para esta candidatura.");
-        if (application.Status is ApplicationStatus.Accepted or ApplicationStatus.ContractPendingSignature or ApplicationStatus.AwaitingPayment or ApplicationStatus.LeaseActive)
-            throw new InvalidOperationException("Já não é possível pedir fiador nesta fase da candidatura.");
+        // Requisito obrigatório só pode ser imposto após a validação de rendimentos
+        // e antes da aprovação da candidatura.
+        if (application.GuarantorRequirementStatus != GuarantorRequirementStatus.NotRequested)
+            throw new InvalidOperationException("Já existe um requisito de fiador para esta candidatura.");
+        if (application.Status is not (ApplicationStatus.IncomeValidationRequested or ApplicationStatus.InterestConfirmed))
+            throw new InvalidOperationException("Só é possível pedir fiador após a validação de rendimentos e antes da aprovação da candidatura.");
 
+        // Guarda o estado anterior para restaurar na dispensa.
+        application.PreGuarantorRequestStatus = (int)application.Status;
         application.IsGuarantorRequired = true;
         application.GuarantorRequestedAt = DateTime.UtcNow;
         application.GuarantorRequestNote = string.IsNullOrWhiteSpace(dto.Note) ? null : dto.Note.Trim();
         application.GuarantorRequirementStatus = GuarantorRequirementStatus.Requested;
+        application.GuarantorRequirementResponse = GuarantorRequirementResponse.Pending;
+        application.GuarantorRequirementRespondedAt = null;
         application.Status = ApplicationStatus.GuarantorRequested;
 
         AddHistory(application.Id, landlordId, "GuarantorRequested",
@@ -92,9 +99,17 @@ public class GuarantorService : IGuarantorService
         if (string.IsNullOrWhiteSpace(dto.Reason))
             throw new ArgumentException("É obrigatório indicar a razão da dispensa.");
 
+        // Restaura o estado anterior ao pedido obrigatório (default InterestConfirmed).
+        application.Status = (ApplicationStatus)(application.PreGuarantorRequestStatus
+            ?? (int)ApplicationStatus.InterestConfirmed);
         application.IsGuarantorRequired = false;
         application.GuarantorRequirementStatus = GuarantorRequirementStatus.Waived;
         application.GuarantorRequestNote = dto.Reason.Trim();
+        // Limpa o marcador do pedido obrigatório e a resposta pendente: uma futura
+        // invitação voluntária do inquilino não pode ser bloqueada por este estado.
+        application.PreGuarantorRequestStatus = null;
+        application.GuarantorRequirementResponse = GuarantorRequirementResponse.Pending;
+        application.GuarantorRequirementRespondedAt = null;
 
         AddHistory(application.Id, landlordId, "GuarantorWaived", dto.Reason.Trim());
         await _context.SaveChangesAsync();
@@ -106,6 +121,50 @@ public class GuarantorService : IGuarantorService
         return application.ToDto(property.LandlordId);
     }
 
+    // ===== Inquilino responde ao requisito obrigatório =====
+
+    private async Task<ApplicationDto> RespondToGuarantorRequirementAsync(
+        Guid applicationId, Guid tenantUserId, GuarantorRequirementResponse response, string historyAction, string notificationMessage)
+    {
+        var application = await LoadApplicationFullAsync(applicationId);
+        var property = application.Property!;
+
+        if (!IsTenantSide(application, tenantUserId))
+            throw new UnauthorizedAccessException("Só o candidato (ou co-candidato) pode responder ao requisito de fiador.");
+
+        if (!application.IsGuarantorRequired)
+            throw new InvalidOperationException("Não existe nenhum requisito de fiador para esta candidatura.");
+        if (application.GuarantorRequirementStatus != GuarantorRequirementStatus.Requested)
+            throw new InvalidOperationException("O requisito de fiador já não está pendente.");
+        if (application.GuarantorRequirementResponse != GuarantorRequirementResponse.Pending)
+            throw new InvalidOperationException("Já respondeste a este requisito de fiador.");
+
+        application.GuarantorRequirementResponse = response;
+        application.GuarantorRequirementRespondedAt = DateTime.UtcNow;
+
+        AddHistory(application.Id, tenantUserId, historyAction, notificationMessage);
+        await _context.SaveChangesAsync();
+
+        await _notificationService.SendNotificationAsync(
+            property.LandlordId, "guarantor_requirement_responded", notificationMessage, application.Id);
+
+        return application.ToDto(property.LandlordId);
+    }
+
+    public Task<ApplicationDto> AcceptGuarantorRequirementAsync(Guid applicationId, Guid tenantUserId)
+        => RespondToGuarantorRequirementAsync(
+            applicationId, tenantUserId,
+            GuarantorRequirementResponse.Accepted,
+            "GuarantorRequirementAccepted",
+            "O inquilino aceitou o requisito de fiador.");
+
+    public Task<ApplicationDto> RefuseGuarantorRequirementAsync(Guid applicationId, Guid tenantUserId)
+        => RespondToGuarantorRequirementAsync(
+            applicationId, tenantUserId,
+            GuarantorRequirementResponse.Refused,
+            "GuarantorRequirementRefused",
+            "O inquilino recusou o requisito de fiador — pode dispensar o fiador ou rejeitar a candidatura.");
+
     // ===== Candidato convida =====
 
     public async Task<GuarantorSummaryDto> InviteGuarantorAsync(Guid applicationId, Guid invitingUserId, CreateGuarantorInviteDto dto, string? sourceIp)
@@ -116,6 +175,15 @@ public class GuarantorService : IGuarantorService
         EnsureGuarantorAllowed(property);
         if (!IsTenantSide(application, invitingUserId))
             throw new UnauthorizedAccessException("Só o candidato (ou co-candidato) pode convidar um fiador.");
+
+        // Requisito obrigatório (imposto pelo senhorio) ainda sem resposta do inquilino:
+        // o candidato tem de aceitar/recusar o requisito antes de convidar. Invitações
+        // voluntárias (PreGuarantorRequestStatus nulo) não são afetadas, e após resposta
+        // (Accepted/Refused) a invitação volta a funcionar.
+        if (application.PreGuarantorRequestStatus.HasValue
+            && application.GuarantorRequirementStatus == GuarantorRequirementStatus.Requested
+            && application.GuarantorRequirementResponse == GuarantorRequirementResponse.Pending)
+            throw new InvalidOperationException("Confirma primeiro o requisito de fiador.");
 
         var email = (dto.Email ?? string.Empty).Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
@@ -137,8 +205,12 @@ public class GuarantorService : IGuarantorService
                 throw new InvalidOperationException("Não podes convidar o co-candidato como fiador.");
         }
 
-        // Não pode haver fiador ativo
-        if (application.Guarantors.Any(g => g.InviteStatus is GuarantorInviteStatus.Pending or GuarantorInviteStatus.Accepted))
+        // Não pode haver fiador ativo: um convite pendente bloqueia sempre; um
+        // convite aceite só bloqueia enquanto o requisito não tiver sido rejeitado
+        // (um fiador rejeitado não é ativo — o candidato pode convidar outro).
+        if (application.Guarantors.Any(g => g.InviteStatus == GuarantorInviteStatus.Pending
+                || (g.InviteStatus == GuarantorInviteStatus.Accepted
+                    && application.GuarantorRequirementStatus != GuarantorRequirementStatus.Rejected)))
             throw new InvalidOperationException("Já existe um fiador ativo para esta candidatura.");
 
         var existingUser = await _userRepository.GetByEmailAsync(email);
@@ -175,13 +247,41 @@ public class GuarantorService : IGuarantorService
         }
 
         var guestUrl = BuildGuestUrl(rawToken);
+
+        // Contexto do convite: o fiador deve perceber o que está a aceitar antes
+        // de clicar. Renda é contexto do imóvel (permitido); sem dados financeiros
+        // do próprio candidato.
+        var tenant = await _userRepository.GetByIdAsync(application.TenantId);
+        var tenantNames = new List<string>();
+        if (!string.IsNullOrWhiteSpace(tenant?.Name)) tenantNames.Add(tenant.Name);
+        if (application.CoTenantUserId.HasValue)
+        {
+            var coTenant = await _userRepository.GetByIdAsync(application.CoTenantUserId.Value);
+            if (!string.IsNullOrWhiteSpace(coTenant?.Name)) tenantNames.Add(coTenant.Name);
+        }
+
+        // PreGuarantorRequestStatus só é preenchido quando o requisito foi imposto
+        // pelo SENHORIO; um convite voluntário do candidato deixa-o nulo.
+        var requestedByLandlord = application.PreGuarantorRequestStatus.HasValue;
+        var inviteReason = requestedByLandlord
+            ? "O senhorio exigiu um fiador para esta candidatura — o teu contributo é obrigatório para prosseguir com o arrendamento."
+            : "O candidato indicou-te como fiador por opção própria, sem que o senhorio o exigisse.";
+
         var inviteTemplate = await _communicationContentService.RenderEmailTemplateAsync(
             CommunicationEmailTemplateKeys.ApplicationGuarantorInvite,
             new Dictionary<string, string?>
             {
                 ["InviterName"] = inviter.Name,
                 ["PropertyTitle"] = property.Title,
-                ["GuestAccessUrl"] = guestUrl
+                ["GuestAccessUrl"] = guestUrl,
+                ["ApplicationStatusLabel"] = ApplicationService.DescribeApplicationStatus(application.Status),
+                ["LandlordName"] = landlord?.Name,
+                ["TenantNames"] = string.Join(" e ", tenantNames),
+                ["PropertyMunicipality"] = string.IsNullOrWhiteSpace(property.Municipality) ? null : property.Municipality,
+                ["MonthlyRent"] = property.Price.ToString("C2", CultureInfo.GetCultureInfo("pt-PT")),
+                ["InviteReason"] = inviteReason,
+                ["GuarantorDataDisclosure"] =
+                    "Ao aceitares o convite, terás de partilhar a tua identificação, um comprovativo de morada e documentos de rendimento para validação."
             });
 
         await _emailService.SendEmailAsync(email, inviteTemplate.Subject, inviteTemplate.BodyHtml);
@@ -411,6 +511,15 @@ public class GuarantorService : IGuarantorService
             throw new ArgumentException("É obrigatório indicar a razão da rejeição.");
 
         guarantor.RejectionReason = dto.Reason.Trim();
+        // Terminal state: a rejected guarantor is no longer an "active" guarantor.
+        // Without this, InviteGuarantorAsync's active-guarantor guard would keep
+        // blocking a replacement with "Já existe um fiador ativo para esta candidatura."
+        guarantor.InviteStatus = GuarantorInviteStatus.Rejected;
+        // Revoke the guest token immediately — a rejected guarantor must not keep
+        // accessing the guest area. The column is NOT NULL under the UNIQUE index
+        // IX_Guarantors_GuestAccessToken, so we store a per-row revocation sentinel
+        // (never the empty string, which would collide on the second rejection).
+        guarantor.GuestAccessToken = BuildRevokedToken(guarantor.Id);
         app.GuarantorRequirementStatus = GuarantorRequirementStatus.Rejected;
         app.Status = ApplicationStatus.InterestConfirmed;
         app.GuarantorId = null; // candidato terá de propor outro
@@ -549,6 +658,32 @@ public class GuarantorService : IGuarantorService
         var app = guarantor.Application;
         var property = app?.Property;
 
+        // Contexto da candidatura para a página de convidado. Só o nome é usado;
+        // GetPublicProfileAsync expõe o nome a qualquer visualizador.
+        string? tenantName = null;
+        string? coTenantName = null;
+        string? landlordName = null;
+        if (app is not null)
+        {
+            var viewerId = guarantor.UserId ?? Guid.Empty;
+            var tenantProfile = await _userService.GetPublicProfileAsync(app.TenantId, viewerId);
+            tenantName = tenantProfile?.Name;
+            if (app.CoTenantUserId.HasValue)
+            {
+                var coTenantProfile = await _userService.GetPublicProfileAsync(app.CoTenantUserId.Value, viewerId);
+                coTenantName = coTenantProfile?.Name;
+            }
+            if (property is not null)
+            {
+                var landlordProfile = await _userService.GetPublicProfileAsync(property.LandlordId, viewerId);
+                landlordName = landlordProfile?.Name;
+            }
+        }
+
+        var tenantNames = new List<string>();
+        if (!string.IsNullOrWhiteSpace(tenantName)) tenantNames.Add(tenantName);
+        if (!string.IsNullOrWhiteSpace(coTenantName)) tenantNames.Add(coTenantName);
+
         return new GuarantorSummaryDto
         {
             Id = guarantor.Id,
@@ -566,6 +701,12 @@ public class GuarantorService : IGuarantorService
             PropertyTitle = property?.Title,
             PropertyAddress = FormatAddress(property),
             MonthlyRent = property?.Price,
+            TenantNames = tenantNames.ToArray(),
+            LandlordName = landlordName,
+            ApplicationStatusLabel = app is null ? null : ApplicationService.DescribeApplicationStatus(app.Status),
+            DurationMonths = app?.DurationMonths ?? 0,
+            PropertyMunicipality = string.IsNullOrWhiteSpace(property?.Municipality) ? null : property.Municipality,
+            RequestedByLandlord = app?.PreGuarantorRequestStatus.HasValue == true,
             InviteStatus = guarantor.InviteStatus.ToString(),
             RequirementStatus = app?.GuarantorRequirementStatus.ToString() ?? "NotRequested",
             CreatedAt = guarantor.CreatedAt,
@@ -621,6 +762,23 @@ public class GuarantorService : IGuarantorService
     {
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))).ToLowerInvariant();
     }
+
+    /// <summary>
+    /// Per-row guest-token revocation sentinel. catalog.Guarantors.GuestAccessToken
+    /// is VARCHAR(128) NOT NULL under the UNIQUE index IX_Guarantors_GuestAccessToken,
+    /// so a bare empty string would collide on the second revocation in the DB's
+    /// lifetime (SaveChanges would throw on the unique index). A SHA-256 hex
+    /// sentinel is:
+    ///  - per-row unique: the preimage embeds the row's Guid (N = 32 hex chars),
+    ///    so two rows always produce different sentinels and re-runs are idempotent;
+    ///  - unmatchable by a real lookup: GetByGuestTokenAsync compares the stored
+    ///    value against SHA-256 of a raw guest token (a base64url string from
+    ///    GenerateGuestToken). Matching a sentinel would require a SHA-256 preimage
+    ///    of "{id:N}::revoked" — computationally infeasible — and no generated token
+    ///    (base64url charset) has that preimage either.
+    /// </summary>
+    internal static string BuildRevokedToken(Guid guarantorId)
+        => HashToken($"{guarantorId:N}::revoked");
 
     private static string? FormatAddress(Property? property)
     {

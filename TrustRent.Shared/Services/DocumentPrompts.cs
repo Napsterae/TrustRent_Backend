@@ -523,6 +523,7 @@ public static class DocumentPrompts
         "declaracao-atividade" => DeclaracaoInicioAtividade,
         "recibo-verde" => ReciboVerde,
         "comprovativo-morada" => ComprovativoMorada,
+        "cartao-cidadao" => CartaoCidadao,
         _ => throw new ArgumentException($"Tipo de documento desconhecido: {docType}")
     };
 }

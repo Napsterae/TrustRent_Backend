@@ -16,6 +16,18 @@ public interface IGuarantorService
     Task<ApplicationDto> WaiveGuarantorAsync(Guid applicationId, Guid landlordId, WaiveGuarantorDto dto);
 
     /// <summary>
+    /// Inquilino (ou co-candidato) aceita o requisito OBRIGATÓRIO de fiador, podendo
+    /// então convidar um fiador.
+    /// </summary>
+    Task<ApplicationDto> AcceptGuarantorRequirementAsync(Guid applicationId, Guid tenantUserId);
+
+    /// <summary>
+    /// Inquilino (ou co-candidato) recusa o requisito OBRIGATÓRIO de fiador. A decisão
+    /// volta ao senhorio: dispensar o fiador ou rejeitar a candidatura.
+    /// </summary>
+    Task<ApplicationDto> RefuseGuarantorRequirementAsync(Guid applicationId, Guid tenantUserId);
+
+    /// <summary>
     /// Candidato (principal ou co-tenant) convida um fiador externo por email/token.
     /// </summary>
     Task<GuarantorSummaryDto> InviteGuarantorAsync(Guid applicationId, Guid invitingUserId, CreateGuarantorInviteDto dto, string? sourceIp);

@@ -72,6 +72,15 @@ public class Application
     public Guid? GuarantorId { get; set; } // FK -> Guarantors.Id (fiador atualmente ativo)
     public GuarantorRequirementStatus GuarantorRequirementStatus { get; set; } = GuarantorRequirementStatus.NotRequested;
 
+    // Resposta do inquilino ao requisito OBRIGATÓRIO de fiador (imposto pelo senhorio).
+    // Pending -> o inquilino ainda não respondeu; Accepted -> pode convidar;
+    // Refused -> a decisão volta ao senhorio (dispensar ou rejeitar).
+    public GuarantorRequirementResponse GuarantorRequirementResponse { get; set; } = GuarantorRequirementResponse.Pending;
+    public DateTime? GuarantorRequirementRespondedAt { get; set; }
+
+    // Estado da candidatura antes do pedido obrigatório de fiador (restaurado na dispensa).
+    public int? PreGuarantorRequestStatus { get; set; }
+
     public List<ApplicationCoTenantInvite> CoTenantInvites { get; set; } = new();
     public List<Guarantor> Guarantors { get; set; } = new();
 }
