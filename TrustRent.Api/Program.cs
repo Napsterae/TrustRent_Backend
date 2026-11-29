@@ -24,6 +24,7 @@ using TrustRent.Modules.Identity.Contracts.Interfaces;
 using TrustRent.Modules.Identity.Repositories;
 using TrustRent.Modules.Identity.Services;
 using TrustRent.Modules.Identity.Jobs;
+using TrustRent.Shared.Configuration;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Services;
 using TrustRent.Api.Services;
@@ -174,7 +175,13 @@ builder.Services.AddScoped<ILoginCodeService, LoginCodeService>();
 builder.Services.AddScoped<IWhatsAppCodeService, WhatsAppCodeService>();
 builder.Services.AddScoped<IPhoneLoginCodeService, PhoneLoginCodeService>();
 builder.Services.AddScoped<IUserService, UserService>();
+builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.SectionName));
+builder.Services.AddSingleton<IModelStateStore, FileModelStateStore>();
+builder.Services.AddSingleton<IGeminiModelSelector, GeminiModelSelector>();
+builder.Services.AddSingleton<IGeminiEvaluationCoordinator, GeminiEvaluationCoordinator>();
 builder.Services.AddHttpClient<IGeminiDocumentService, GeminiDocumentService>();
+builder.Services.AddHttpClient<IGeminiModelEvaluationService, GeminiModelEvaluationService>();
+builder.Services.AddHostedService<GeminiModelWatchdog>();
 builder.Services.AddHttpClient<IWhatsAppService, MetaWhatsAppService>(client =>
 {
     client.BaseAddress = new Uri("https://graph.facebook.com");
@@ -821,6 +828,7 @@ app.MapConsentEndpoints();
 app.MapAgentReportsEndpoints();
 app.MapAdminCommunicationsEndpoints();
 app.MapAdminJobsEndpoints();
+app.MapAdminGeminiModelEndpoints();
 
 app.MapHub<ApplicationChatHub>(PublicGatewaySurface.ChatHub);
 app.MapHub<NotificationHub>(PublicGatewaySurface.NotificationHub);

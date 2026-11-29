@@ -1,29 +1,34 @@
-using System.Text;
 using System.Text.Json;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using TrustRent.Shared.Configuration;
 using TrustRent.Shared.Contracts.Interfaces;
 
 namespace TrustRent.Shared.Services;
 
 public class GeminiDocumentService : IGeminiDocumentService
 {
+    private const int MaxTransientAttempts = 2;
+    private static readonly TimeSpan TransientRetryDelay = TimeSpan.FromMilliseconds(200);
+
     private readonly HttpClient _httpClient;
-    private readonly string _apiKey;
-    private readonly string _model;
+    private readonly GeminiOptions _options;
+    private readonly IGeminiModelSelector _modelSelector;
     private readonly ILogger<GeminiDocumentService> _logger;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true
-    };
-
-    public GeminiDocumentService(HttpClient httpClient, IConfiguration config, ILogger<GeminiDocumentService> logger)
+    public GeminiDocumentService(
+        HttpClient httpClient,
+        IOptions<GeminiOptions> options,
+        IGeminiModelSelector modelSelector,
+        ILogger<GeminiDocumentService> logger)
     {
         _httpClient = httpClient;
-        _apiKey = config["Gemini:ApiKey"] ?? throw new InvalidOperationException("Gemini:ApiKey não está configurada.");
-        _model = config["Gemini:Model"] ?? "gemini-2.0-flash";
+        _options = options.Value;
+        _modelSelector = modelSelector;
         _logger = logger;
+
+        if (string.IsNullOrWhiteSpace(_options.ApiKey))
+            throw new InvalidOperationException("Gemini:ApiKey não está configurada.");
     }
 
     public async Task<T> ExtractDocumentAsync<T>(Stream fileStream, string fileName, string prompt)
@@ -37,107 +42,105 @@ public class GeminiDocumentService : IGeminiDocumentService
     public async Task<T> ExtractDocumentAsync<T>(IReadOnlyList<(Stream Stream, string FileName)> files, string prompt)
         where T : class
     {
-        var parts = new List<object>();
+        var requestJson = await GeminiApiHelper.BuildRequestJsonAsync(files, prompt);
+        var candidates = _modelSelector.GetFallbackOrder();
+        Exception? lastException = null;
 
-        foreach (var (stream, fileName) in files)
+        foreach (var model in candidates)
         {
-            using var ms = new MemoryStream();
-            await stream.CopyToAsync(ms);
-            var base64 = Convert.ToBase64String(ms.ToArray());
+            var url = GeminiApiHelper.BuildGenerateContentUrl(_options.BaseUrl, model, _options.ApiKey);
 
-            var extension = Path.GetExtension(fileName).ToLowerInvariant();
-            var mimeType = extension switch
+            for (var attempt = 1; attempt <= MaxTransientAttempts; attempt++)
             {
-                ".pdf" => "application/pdf",
-                ".jpg" or ".jpeg" => "image/jpeg",
-                ".png" => "image/png",
-                ".webp" => "image/webp",
-                _ => "application/octet-stream"
-            };
-
-            parts.Add(new { inline_data = new { mime_type = mimeType, data = base64 } });
-        }
-
-        parts.Add(new { text = prompt });
-
-        var requestBody = new
-        {
-            contents = new[]
-            {
-                new { parts }
-            },
-            generationConfig = new
-            {
-                response_mime_type = "application/json",
-                temperature = 0.1
-            }
-        };
-
-        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{_model}:generateContent?key={_apiKey}";
-
-        var json = JsonSerializer.Serialize(requestBody);
-        var content = new StringContent(json, Encoding.UTF8, "application/json");
-
-        HttpResponseMessage response;
-        try
-        {
-            response = await _httpClient.PostAsync(url, content);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Erro ao comunicar com a API do Gemini");
-            throw new Exception("Erro de ligação à API de Inteligência Artificial. Tenta novamente.");
-        }
-
-        if (!response.IsSuccessStatusCode)
-        {
-            var errorBody = await response.Content.ReadAsStringAsync();
-            _logger.LogError("Gemini API error {StatusCode}: {Body}", response.StatusCode, errorBody);
-            
-            // Tentar extrair uma mensagem de erro mais amigável do JSON do Gemini
-            string userMessage = "Erro ao processar o documento com IA.";
-            try 
-            {
-                using var errDoc = JsonDocument.Parse(errorBody);
-                if (errDoc.RootElement.TryGetProperty("error", out var errorEl) && 
-                    errorEl.TryGetProperty("message", out var msgEl))
+                HttpResponseMessage response;
+                try
                 {
-                    var geminiMsg = msgEl.GetString() ?? "";
-                    if (geminiMsg.Contains("not found"))
-                        userMessage = $"O modelo de IA '{_model}' não foi encontrado ou não é suportado.";
-                    else if (geminiMsg.Contains("API key"))
-                        userMessage = "Erro de autenticação com a API de IA. Verifica a ApiKey.";
+                    using var content = GeminiApiHelper.CreateJsonContent(requestJson);
+                    response = await _httpClient.PostAsync(url, content);
                 }
-            } catch { /* ignore parsing errors */ }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Erro ao comunicar com a API do Gemini (modelo '{Model}', tentativa {Attempt}/{MaxAttempts}).", model, attempt, MaxTransientAttempts);
+                    lastException = new Exception("Erro de ligação à API de Inteligência Artificial. Tenta novamente.");
 
-            throw new Exception(userMessage);
+                    if (attempt < MaxTransientAttempts)
+                    {
+                        await Task.Delay(TransientRetryDelay);
+                        continue;
+                    }
+
+                    break;
+                }
+
+                using (response)
+                {
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        var errorBody = await response.Content.ReadAsStringAsync();
+                        _logger.LogError(
+                            "Gemini API error {StatusCode} para modelo '{Model}' (tentativa {Attempt}/{MaxAttempts}): {Body}",
+                            response.StatusCode,
+                            model,
+                            attempt,
+                            MaxTransientAttempts,
+                            errorBody);
+
+                        var geminiMsg = GeminiApiHelper.TryExtractErrorMessage(errorBody);
+
+                        if (GeminiApiHelper.IsModelLevelFailure(response.StatusCode, geminiMsg))
+                        {
+                            var reason = $"HTTP {(int)response.StatusCode}: {geminiMsg ?? "model not found"}";
+                            _modelSelector.ReportModelFailure(model, reason);
+                            lastException = new Exception($"O modelo de IA '{model}' não foi encontrado ou não é suportado.");
+                            break;
+                        }
+
+                        if (!string.IsNullOrEmpty(geminiMsg) &&
+                            geminiMsg.Contains("API key", StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new Exception("Erro de autenticação com a API de IA. Verifica a ApiKey.");
+                        }
+
+                        if (GeminiApiHelper.IsTransientStatusCode(response.StatusCode))
+                        {
+                            lastException = new Exception("Erro ao processar o documento com IA.");
+                            if (attempt < MaxTransientAttempts)
+                            {
+                                await Task.Delay(TransientRetryDelay);
+                                continue;
+                            }
+
+                            break;
+                        }
+
+                        throw new Exception("Erro ao processar o documento com IA.");
+                    }
+
+                    var responseJson = await response.Content.ReadAsStringAsync();
+                    var (hasCandidates, textContent) = GeminiApiHelper.ExtractCandidateText(responseJson);
+
+                    if (!hasCandidates)
+                    {
+                        _logger.LogWarning("Gemini ({Model}) retornou resposta sem candidatos: {Response}", model, responseJson);
+                        _modelSelector.ReportModelFailure(model, "Resposta sem candidatos.");
+                        lastException = new Exception("Não foi possível processar o documento. Tenta novamente.");
+                        break;
+                    }
+
+                    if (string.IsNullOrEmpty(textContent))
+                    {
+                        _logger.LogWarning("Gemini ({Model}) retornou texto vazio.", model);
+                        _modelSelector.ReportModelFailure(model, "Resposta com texto vazio.");
+                        lastException = new Exception("Não foi possível ler o documento. Tenta com uma foto mais nítida ou com o PDF original.");
+                        break;
+                    }
+
+                    var result = JsonSerializer.Deserialize<T>(textContent, GeminiApiHelper.ResponseJsonOptions);
+                    return result ?? throw new Exception("Erro ao interpretar a resposta da IA.");
+                }
+            }
         }
 
-        var responseJson = await response.Content.ReadAsStringAsync();
-
-        using var doc = JsonDocument.Parse(responseJson);
-        var root = doc.RootElement;
-
-        if (!root.TryGetProperty("candidates", out var candidates) || candidates.GetArrayLength() == 0)
-        {
-            _logger.LogWarning("Gemini retornou resposta sem candidatos: {Response}", responseJson);
-            throw new Exception("Não foi possível processar o documento. Tenta novamente.");
-        }
-
-        var textContent = candidates[0]
-            .GetProperty("content")
-            .GetProperty("parts")[0]
-            .GetProperty("text")
-            .GetString();
-
-        if (string.IsNullOrEmpty(textContent))
-        {
-            _logger.LogWarning("Gemini retornou texto vazio");
-            throw new Exception("Não foi possível ler o documento. Tenta com uma foto mais nítida ou com o PDF original.");
-        }
-
-        var result = JsonSerializer.Deserialize<T>(textContent, JsonOptions);
-
-        return result ?? throw new Exception("Erro ao interpretar a resposta da IA.");
+        throw lastException ?? new Exception("Erro ao processar o documento com IA.");
     }
 }

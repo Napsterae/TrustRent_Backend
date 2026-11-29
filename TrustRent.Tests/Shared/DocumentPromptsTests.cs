@@ -11,6 +11,7 @@ public class DocumentPromptsTests
     [InlineData("certidao")]
     [InlineData("licenca")]
     [InlineData("recibo")]
+    [InlineData("cartao-cidadao")]
     public void GetPromptForDocType_ValidType_ReturnsNonEmptyPrompt(string docType)
     {
         var result = DocumentPrompts.GetPromptForDocType(docType);
@@ -75,6 +76,16 @@ public class DocumentPromptsTests
         Assert.Contains("netSalary", result);
         Assert.Contains("grossSalary", result);
         Assert.Contains("referenceMonth", result);
+    }
+
+    [Fact]
+    public void GetPromptForDocType_CartaoCidadao_ReturnsCartaoCidadaoPrompt()
+    {
+        var result = DocumentPrompts.GetPromptForDocType("cartao-cidadao");
+
+        Assert.Equal(DocumentPrompts.CartaoCidadao, result);
+        Assert.Contains("citizenCardNumber", result);
+        Assert.Contains("nif", result);
     }
 
     [Theory]
