@@ -46,8 +46,10 @@ public class RentIncreaseRequest
     public string? RequesterUserAgent { get; set; }
 
     /// <summary>
-    /// Coeficientes de atualização de rendas publicados pelo INE (Portaria anual).
-    /// Dados históricos de 2016 a 2026.
+    /// Coeficientes de atualização de rendas publicados pelo INE (Aviso anual, Art. 24.º do NRAU).
+    /// Dados históricos de 2016 a 2027 (2027 = 1.0256, Aviso 24199/2026/2).
+    /// Fonte de fallback — os valores podem ser sobrepostos pela configuração
+    /// (ver IneCoefficientService, secção "Leasing:IneCoefficients").
     /// </summary>
     public static readonly Dictionary<int, decimal> YearlyCoefficients = new()
     {
@@ -62,14 +64,21 @@ public class RentIncreaseRequest
         { 2024, 1.0694m },
         { 2025, 1.0216m },
         { 2026, 1.0224m },
+        { 2027, 1.0256m },
     };
 
     /// <summary>
-    /// Obtém o coeficiente para o ano atual. Se não existir, retorna 1 (sem aumento).
+    /// Obtém o coeficiente para o ano atual. Se o ano não tiver coeficiente configurado,
+    /// lança erro em vez de aplicar silenciosamente 1.0 (Art. 24.º do NRAU).
     /// </summary>
     public static decimal GetCurrentCoefficient()
     {
-        return YearlyCoefficients.TryGetValue(DateTime.UtcNow.Year, out var coeff) ? coeff : 1.0m;
+        var year = DateTime.UtcNow.Year;
+        if (!YearlyCoefficients.TryGetValue(year, out var coeff))
+            throw new InvalidOperationException(
+                $"O coeficiente de atualização de rendas do INE para {year} não está configurado (Art. 24.º do NRAU). " +
+                "O aumento de renda foi rejeitado: configure o coeficiente publicado pelo INE antes de repetir o pedido.");
+        return coeff;
     }
 
     /// <summary>
@@ -94,11 +103,12 @@ public class RentIncreaseRequest
         for (var i = maxYears - 1; i >= 0; i--)
         {
             var year = currentYear - i;
-            if (YearlyCoefficients.TryGetValue(year, out var coeff))
-            {
-                accumulated *= coeff;
-                details.Add($"{year}: {coeff}");
-            }
+            if (!YearlyCoefficients.TryGetValue(year, out var coeff))
+                throw new InvalidOperationException(
+                    $"O coeficiente de atualização de rendas do INE para {year} não está configurado (Art. 24.º do NRAU). " +
+                    "O aumento acumulado foi rejeitado: configure os coeficientes publicados pelo INE antes de repetir o pedido.");
+            accumulated *= coeff;
+            details.Add($"{year}: {coeff}");
         }
 
         return (accumulated, $"Coeficientes acumulados ({string.Join(" × ", details)}) = {accumulated:F6}");

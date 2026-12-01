@@ -349,6 +349,7 @@ public class SigningProviderServiceTests
         public Task<User?> GetProfileAsync(Guid userId) => _inner.GetProfileAsync(userId);
         public Task<PublicUserProfileDto?> GetPublicProfileAsync(Guid userId, Guid viewerUserId) => _inner.GetPublicProfileAsync(userId, viewerUserId);
         public Task UpdateProfileAsync(Guid userId, UpdateProfileDto request) => _inner.UpdateProfileAsync(userId, request);
+        public Task<bool> PopulateNifIfEmptyAsync(Guid userId, string nif) => _inner.PopulateNifIfEmptyAsync(userId, nif);
         public Task<PhoneVerificationRequestResult> RequestPhoneNumberVerificationAsync(Guid userId, RequestPhoneVerificationDto? request, string? sourceIp, string? userAgent, CancellationToken ct = default) => _inner.RequestPhoneNumberVerificationAsync(userId, request, sourceIp, userAgent, ct);
         public Task<PhoneVerificationStatusDto> GetPhoneVerificationStatusAsync(Guid userId, CancellationToken ct = default) => _inner.GetPhoneVerificationStatusAsync(userId, ct);
         public Task VerifyPhoneNumberAsync(Guid userId, string code, CancellationToken ct = default) => _inner.VerifyPhoneNumberAsync(userId, code, ct);

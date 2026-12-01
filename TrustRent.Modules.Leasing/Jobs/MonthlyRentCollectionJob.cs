@@ -18,15 +18,19 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
     private readonly LeasingDbContext _db;
     private readonly IStripePaymentService _paymentService;
     private readonly ILogger<MonthlyRentCollectionJob> _logger;
+    private readonly IArrearsService? _arrearsService;
 
+    // Optional parameter preserved for unit-test compatibility; DI always injects IArrearsService.
     public MonthlyRentCollectionJob(
         LeasingDbContext db,
         IStripePaymentService paymentService,
-        ILogger<MonthlyRentCollectionJob> logger)
+        ILogger<MonthlyRentCollectionJob> logger,
+        IArrearsService? arrearsService = null)
     {
         _db = db;
         _paymentService = paymentService;
         _logger = logger;
+        _arrearsService = arrearsService;
     }
 
     public async Task ExecuteAsync()
@@ -74,6 +78,18 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to collect rent for lease {LeaseId}", lease.Id);
+            }
+        }
+
+        if (_arrearsService != null)
+        {
+            try
+            {
+                await _arrearsService.UpdateLateStatesAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to update late rent states after monthly collection");
             }
         }
 

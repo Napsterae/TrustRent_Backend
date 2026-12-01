@@ -8,6 +8,9 @@ public class Lease
     public Guid PropertyId { get; set; }
     public Guid TenantId { get; set; }
     public Guid LandlordId { get; set; }
+
+    // NIF do inquilino (congelado aquando da criacao do lease, recolhido na candidatura)
+    public string? TenantNif { get; set; }
     public Guid ApplicationId { get; set; }
 
     // Co-candidato e fiador (congelados aquando da geração do contrato)
@@ -75,6 +78,22 @@ public class Lease
 
     // Estado
     public LeaseStatus Status { get; set; } = LeaseStatus.Pending;
+
+    // ── Mora e resolução por incumprimento (Arts. 1041.º, 1083.º e 1084.º CC) ──
+
+    /// <summary>
+    /// Data em que o contrato entrou em mora: uma renda vencida passou o período de
+    /// tolerância (Art. 1041.º n.º 2 CC, 8 dias por defeito) sem pagamento.
+    /// Null = sem mora. Mantido pelo DailyMaintenanceJob.
+    /// </summary>
+    public DateTime? LateSince { get; set; }
+
+    /// <summary>
+    /// Art. 1084.º CC: o direito de sanar a resolução extrajudicial pagando as rendas
+    /// em atraso + indemnização de 20% só pode ser usado UMA vez por contrato.
+    /// </summary>
+    public bool BreachCureUsed { get; set; } = false;
+    public DateTime? BreachCureUsedAt { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }

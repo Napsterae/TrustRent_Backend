@@ -842,6 +842,11 @@ public class StripePaymentService : IStripePaymentService
         var tenant = _userService is not null ? await _userService.GetProfileAsync(payment.TenantId) : null;
         var landlord = _userService is not null ? await _userService.GetProfileAsync(payment.LandlordId) : null;
 
+        // NIFs das partes: um recibo de renda tem de identificar senhorio e inquilino pelos NIFs.
+        // Preferir o NIF congelado no lease (recolhido na candidatura); fallback ao perfil.
+        var tenantNif = !string.IsNullOrWhiteSpace(lease?.TenantNif) ? lease.TenantNif : tenant?.Nif;
+        var landlordNif = landlord?.Nif;
+
         var receiptNumber = $"REC-{payment.CreatedAt:yyyy}-{payment.Id.ToString()[..8].ToUpper()}";
         var paymentDate = payment.PaidAt ?? payment.CreatedAt;
         var amountText = FormatCurrency(Math.Abs(payment.Amount));
@@ -880,9 +885,11 @@ public class StripePaymentService : IStripePaymentService
                     col.Item().PaddingVertical(5);
                     col.Item().Text("Senhorio:").SemiBold();
                     col.Item().Text(landlord?.Name ?? "—");
+                    col.Item().Text($"NIF: {(string.IsNullOrWhiteSpace(landlordNif) ? "—" : landlordNif)}");
                     col.Item().PaddingVertical(5);
                     col.Item().Text("Inquilino:").SemiBold();
                     col.Item().Text(tenant?.Name ?? "—");
+                    col.Item().Text($"NIF: {(string.IsNullOrWhiteSpace(tenantNif) ? "—" : tenantNif)}");
                     col.Item().PaddingVertical(5);
                     col.Item().Text("Imóvel:").SemiBold();
                     col.Item().Text(propertyTitle);
@@ -900,6 +907,11 @@ public class StripePaymentService : IStripePaymentService
                         row.ConstantItem(120).AlignRight().Text(amountText);
                     });
                     col.Item().LineHorizontal(1).LineColor(Colors.Grey.Lighten2);
+
+                    // Aviso fiscal: o recibo eletrónico de renda é emitido no Portal das Finanças (CIRS art. 115.o; Portaria 98-A/2015).
+                    col.Item().PaddingTop(15).Background("#fef3c7").Border(1).BorderColor("#f59e0b").Padding(10).Text(
+                        "Documento informativo. Não substitui o recibo de renda eletrónico a emitir no Portal das Finanças.")
+                        .FontSize(9).FontColor("#92400e");
                 });
 
                 page.Footer().AlignCenter().Text(t => t.Span($"WeKaza — Plataforma de Arrendamento • Recibo gerado em {DateTime.UtcNow:dd/MM/yyyy}").FontSize(8).FontColor(Colors.Grey.Medium));

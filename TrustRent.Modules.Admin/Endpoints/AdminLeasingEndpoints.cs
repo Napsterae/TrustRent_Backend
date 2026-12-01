@@ -19,6 +19,7 @@ using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
+using TrustRent.Shared.Security;
 using Stripe;
 using TrustRent.Modules.Admin.Contracts.Database;
 
@@ -144,8 +145,81 @@ public static class AdminLeasingEndpoints
                 : Results.Ok(l);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead));
 
-        // GET /api/admin/leases/overdue — Active leases with no current-month rent
-        leases.MapGet("/overdue", async (LeasingDbContext db) =>
+        // GET /api/admin/leases/{id}/arrears — Arrears ledger (mora) for a lease
+        leases.MapGet("/{id:guid}/arrears", async (Guid id, [FromServices] IArrearsService arrearsService) =>
+        {
+            var ledger = await arrearsService.GetArrearsLedgerAsync(id);
+            return ledger is null
+                ? Results.NotFound(new { error = "Contrato não encontrado." })
+                : Results.Ok(ledger);
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead));
+
+        // POST /api/admin/leases/{id}/request-breach-resolution — Admin initiates breach resolution (Art. 1083.º CC)
+        leases.MapPost("/{id:guid}/request-breach-resolution", async (Guid id, [FromBody] ReasonRequest? req, [FromServices] IArrearsService arrearsService, IAuditLogService audit, HttpContext ctx) =>
+        {
+            var adminId = GetAdminId(ctx);
+            var ipAddress = IpHashHelper.Hash(ctx.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
+            var userAgent = UserAgentHelper.Simplify(ctx.Request.Headers.UserAgent.ToString());
+
+            try
+            {
+                var request = await arrearsService.RequestBreachResolutionAsync(
+                    id, adminId, req?.Reason, ipAddress, userAgent, isAdmin: true);
+
+                await audit.WriteAsync(adminId, "lease.request_breach_resolution", "Lease", id.ToString(), null,
+                    JsonSerializer.Serialize(new
+                    {
+                        request.Id,
+                        request.Status,
+                        request.CureDeadline,
+                        request.ProposedTerminationDate,
+                        request.IndemnificationAmount
+                    }), req?.Reason, ctx);
+
+                return Results.Ok(new
+                {
+                    request.Id,
+                    request.TerminationType,
+                    request.RequestedAt,
+                    request.CureDeadline,
+                    request.ProposedTerminationDate,
+                    request.IndemnificationAmount,
+                    request.Status,
+                    request.ArrearsEvidence
+                });
+            }
+            catch (KeyNotFoundException e) { return Results.NotFound(new { error = e.Message }); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesTerminate));
+
+        // POST /api/admin/leases/{id}/confirm-breach-cure — Admin confirms cure payment (Art. 1084.º CC)
+        leases.MapPost("/{id:guid}/confirm-breach-cure", async (Guid id, [FromBody] ReasonRequest? req, [FromServices] IArrearsService arrearsService, IAuditLogService audit, HttpContext ctx) =>
+        {
+            var adminId = GetAdminId(ctx);
+            var ipAddress = IpHashHelper.Hash(ctx.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
+            var userAgent = UserAgentHelper.Simplify(ctx.Request.Headers.UserAgent.ToString());
+
+            try
+            {
+                await arrearsService.CureBreachResolutionAsync(
+                    id, adminId, ipAddress, userAgent,
+                    isAdmin: true, confirmationNote: req?.Reason);
+
+                await audit.WriteAsync(adminId, "lease.confirm_breach_cure", "Lease", id.ToString(), null,
+                    JsonSerializer.Serialize(new { cured = true }), req?.Reason, ctx);
+
+                return Results.Ok(new
+                {
+                    message = "Sanação da resolução por incumprimento confirmada pelo administrador (Art. 1084.º CC)."
+                });
+            }
+            catch (KeyNotFoundException e) { return Results.NotFound(new { error = e.Message }); }
+            catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsManualMarkPaid));
+
+        // GET /api/admin/leases/overdue — Active leases with no current-month rent,
+        // enriched with the arrears ledger (months in mora, Art. 1041.º CC)
+        leases.MapGet("/overdue", async (LeasingDbContext db, [FromServices] IArrearsService arrearsService) =>
         {
             var today = DateTime.UtcNow.Date;
             var currentMonthStart = new DateTime(today.Year, today.Month, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -165,20 +239,36 @@ public static class AdminLeasingEndpoints
                 .Distinct()
                 .ToListAsync();
 
+            // Arrears ledger inputs: all monthly rent payments for the active leases
+            var monthlyPayments = await db.Payments
+                .Where(p => leaseIds.Contains(p.LeaseId) && p.Type == PaymentType.MonthlyRent)
+                .ToListAsync();
+
             var overdueLeases = activeLeases
                 .Where(l => !paidLeaseIds.Contains(l.Id))
-                .Select(l => new
+                .Select(l =>
                 {
-                    l.Id,
-                    l.PropertyId,
-                    l.TenantId,
-                    l.LandlordId,
-                    l.MonthlyRent,
-                    l.StartDate,
-                    l.EndDate,
-                    l.CoTenantId,
-                    DaysSinceStart = (today - l.StartDate).Days,
-                    DueDay = l.StartDate.Day
+                    var ledger = arrearsService.ComputeLedger(
+                        l, monthlyPayments.Where(p => p.LeaseId == l.Id).ToList(), today);
+                    return new
+                    {
+                        l.Id,
+                        l.PropertyId,
+                        l.TenantId,
+                        l.LandlordId,
+                        l.MonthlyRent,
+                        l.StartDate,
+                        l.EndDate,
+                        l.CoTenantId,
+                        DaysSinceStart = (today - l.StartDate).Days,
+                        DueDay = l.StartDate.Day,
+                        ArrearsMonths = ledger.CumulativeUnpaidMonths,
+                        LateMonths = ledger.LateUnpaidMonths,
+                        ArrearsAmount = ledger.TotalArrearsAmount,
+                        IndemnityAmount = ledger.IndemnityAmount,
+                        IsResolutionEligible = ledger.IsResolutionEligible,
+                        CureUsed = ledger.CureUsed
+                    };
                 })
                 .ToList();
 

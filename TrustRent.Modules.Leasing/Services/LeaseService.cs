@@ -69,12 +69,16 @@ public class LeaseService : ILeaseService
 
         LeaseValidator.ValidateInitiate(appContext.Status, dto.ProposedStartDate, appContext.DurationMonths, appContext.LeaseRegime);
 
+        // Art. 1076.º n.º 2 do CC (Lei 56/2023): a caução não pode exceder 2 rendas mensais.
+        LeaseValidator.ValidateDepositCap(appContext.Price, appContext.Deposit);
+
         var endDate = dto.ProposedStartDate.AddMonths(appContext.DurationMonths);
 
         var lease = new Lease
         {
             PropertyId = appContext.PropertyId,
             TenantId = appContext.TenantId,
+            TenantNif = appContext.TenantNif,
             LandlordId = appContext.LandlordId,
             ApplicationId = applicationId,
             CoTenantId = appContext.CoTenantUserId,

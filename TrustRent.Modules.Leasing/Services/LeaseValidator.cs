@@ -18,6 +18,30 @@ public static class LeaseValidator
             throw new ArgumentException("Nos termos da Lei do Arrendamento (Art. 1095.º do Código Civil), contratos de Habitação Permanente têm uma duração mínima obrigatória de 1 ano (12 meses).");
     }
 
+    /// <summary>
+    /// Limite legal da caução: 2 rendas mensais (Art. 1076.º n.º 2 do Código Civil,
+    /// redação introduzida pela Lei 56/2023). Aplica-se em qualquer momento do contrato:
+    /// criação, renovação e após qualquer atualização de renda.
+    /// </summary>
+    public const decimal MaxDepositRentMultiplier = 2m;
+
+    public static bool DepositExceedsCap(decimal monthlyRent, decimal? deposit)
+        => deposit.HasValue && deposit.Value > MaxDepositRentMultiplier * monthlyRent;
+
+    public static string DepositCapExceededMessage(decimal monthlyRent, decimal? deposit)
+        => "Nos termos do Art. 1076.º n.º 2 do Código Civil (redação da Lei 56/2023), a caução não pode " +
+           $"exceder o valor de 2 rendas mensais. Caução: {deposit:F2}€, limite máximo: {MaxDepositRentMultiplier * monthlyRent:F2}€.";
+
+    /// <summary>
+    /// Rejeita valores de caução acima do limite legal de 2 rendas mensais
+    /// (Art. 1076.º n.º 2 do CC, Lei 56/2023).
+    /// </summary>
+    public static void ValidateDepositCap(decimal monthlyRent, decimal? deposit)
+    {
+        if (DepositExceedsCap(monthlyRent, deposit))
+            throw new ArgumentException(DepositCapExceededMessage(monthlyRent, deposit));
+    }
+
     public static void ValidateConfirmStartDate(Lease lease, Guid userId, DateTime startDate)
     {
         if (lease.Status != LeaseStatus.Pending)
@@ -130,6 +154,18 @@ public static class LeaseValidator
         if (DateTime.UtcNow < oneThirdDate)
             throw new InvalidOperationException(
                 $"Nos termos do Art. 1098.º do CC, a denúncia só é possível após {oneThirdDate:dd/MM/yyyy} (1/3 da duração do contrato).");
+    }
+
+    /// <summary>
+    /// Valida a renovação de um contrato: a caução tem de continuar a respeitar o
+    /// limite legal de 2 rendas mensais (Art. 1076.º n.º 2 do CC, Lei 56/2023).
+    /// A verificação bloqueia apenas o senhorio (quem define e pode corrigir a caução),
+    /// para não penalizar o inquilino ao responder à notificação de renovação.
+    /// </summary>
+    public static void ValidateRenewal(Lease lease, Guid actorUserId)
+    {
+        if (actorUserId == lease.LandlordId)
+            ValidateDepositCap(lease.MonthlyRent, lease.Deposit);
     }
 
     private static void EnsureParticipant(Lease lease, Guid userId)

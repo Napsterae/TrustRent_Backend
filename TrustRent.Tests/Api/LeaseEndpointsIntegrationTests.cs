@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -20,8 +21,10 @@ using TrustRent.Modules.Identity.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.DTOs;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
+using TrustRent.Modules.Leasing.Models;
 using TrustRent.Modules.Leasing.Services;
 using TrustRent.Shared.Contracts.Interfaces;
+using TrustRent.Shared.Models;
 
 namespace TrustRent.Tests.Api;
 
@@ -123,20 +126,160 @@ public class LeaseEndpointsIntegrationTests
         harness.LeaseService.Verify(service => service.GetSignatureStatusAsync(It.IsAny<Guid>(), It.IsAny<Guid>()), Times.Never);
     }
 
+    [Fact]
+    public async Task RenewalResponse_TenantRenewWithExcessiveDeposit_Succeeds()
+    {
+        var tenantId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
+        await harness.SeedLeaseForRenewalAsync(leaseId, landlordId, tenantId, monthlyRent: 500m, deposit: 1250m);
+
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/renewal-response",
+            new { response = "Renew" });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var payload = await response.Content.ReadFromJsonAsync<LeaseRenewalStatusDto>();
+        Assert.NotNull(payload);
+        Assert.Equal("Renew", payload!.TenantResponse);
+        Assert.Null(payload.LandlordResponse);
+    }
+
+    [Fact]
+    public async Task RenewalResponse_LandlordRenewWithExcessiveDeposit_ReturnsBadRequest()
+    {
+        var tenantId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
+        await harness.SeedLeaseForRenewalAsync(leaseId, landlordId, tenantId, monthlyRent: 500m, deposit: 1250m);
+
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/renewal-response",
+            new { response = "Renew" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("1076", body);
+    }
+
+    [Fact]
+    public async Task RequestBreachResolution_MalformedJsonBody_ReturnsBadRequest()
+    {
+        var userId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(userId);
+        using var content = new StringContent("{not valid json", Encoding.UTF8, "application/json");
+
+        var response = await harness.Client.PostAsync(
+            $"/api/leases/{leaseId}/request-breach-resolution",
+            content);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("inválido", body);
+        harness.ArrearsService.Verify(
+            s => s.RequestBreachResolutionAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<bool>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task RequestBreachResolution_AbsentBody_SucceedsWithNullReason()
+    {
+        var userId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(userId);
+        harness.ArrearsService
+            .Setup(s => s.RequestBreachResolutionAsync(leaseId, userId, null, It.IsAny<string?>(), It.IsAny<string?>(), false))
+            .ReturnsAsync(new LeaseTerminationRequest { Id = Guid.NewGuid(), LeaseId = leaseId });
+
+        var response = await harness.Client.PostAsync(
+            $"/api/leases/{leaseId}/request-breach-resolution",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        harness.ArrearsService.Verify(
+            s => s.RequestBreachResolutionAsync(leaseId, userId, null, It.IsAny<string?>(), It.IsAny<string?>(), false),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task RequestBreachResolution_ValidJsonBody_ForwardsReason()
+    {
+        var userId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(userId);
+        harness.ArrearsService
+            .Setup(s => s.RequestBreachResolutionAsync(leaseId, userId, "Três rendas em mora", It.IsAny<string?>(), It.IsAny<string?>(), false))
+            .ReturnsAsync(new LeaseTerminationRequest { Id = Guid.NewGuid(), LeaseId = leaseId });
+
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/request-breach-resolution",
+            new { reason = "Três rendas em mora" });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        harness.ArrearsService.Verify(
+            s => s.RequestBreachResolutionAsync(leaseId, userId, "Três rendas em mora", It.IsAny<string?>(), It.IsAny<string?>(), false),
+            Times.Once);
+    }
+
     private sealed class LeaseEndpointHarness : IAsyncDisposable
     {
         private readonly WebApplication _app;
 
-        private LeaseEndpointHarness(WebApplication app, HttpClient client, Mock<ILeaseService> leaseService)
+        private LeaseEndpointHarness(
+            WebApplication app,
+            HttpClient client,
+            Mock<ILeaseService> leaseService,
+            Mock<IArrearsService> arrearsService)
         {
             _app = app;
             Client = client;
             LeaseService = leaseService;
+            ArrearsService = arrearsService;
         }
 
         public HttpClient Client { get; }
 
         public Mock<ILeaseService> LeaseService { get; }
+
+        public Mock<IArrearsService> ArrearsService { get; }
+
+        public async Task SeedLeaseForRenewalAsync(Guid leaseId, Guid landlordId, Guid tenantId, decimal monthlyRent, decimal? deposit)
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+            db.Leases.Add(new Lease
+            {
+                Id = leaseId,
+                PropertyId = Guid.NewGuid(),
+                ApplicationId = Guid.NewGuid(),
+                LandlordId = landlordId,
+                TenantId = tenantId,
+                Status = LeaseStatus.Active,
+                MonthlyRent = monthlyRent,
+                Deposit = deposit,
+                DurationMonths = 12,
+                LeaseRegime = "PermanentHousing",
+                StartDate = DateTime.UtcNow.AddMonths(-11),
+                EndDate = DateTime.UtcNow.AddMonths(1),
+                CreatedAt = DateTime.UtcNow.AddMonths(-11)
+            });
+            db.LeaseRenewalNotifications.Add(new LeaseRenewalNotification
+            {
+                Id = Guid.NewGuid(),
+                LeaseId = leaseId,
+                DeadlineDate = DateTime.UtcNow.AddDays(15),
+                Processed = false
+            });
+            await db.SaveChangesAsync();
+        }
 
         public static async Task<LeaseEndpointHarness> CreateAsync(Guid? userId = null, string? environmentName = null)
         {
@@ -155,13 +298,17 @@ public class LeaseEndpointsIntegrationTests
                 .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.SchemeName, _ => { });
             builder.Services.AddAuthorization();
 
+            var leasingDbName = $"lease-endpoints-{Guid.NewGuid()}";
+            var identityDbName = $"identity-endpoints-{Guid.NewGuid()}";
             builder.Services.AddDbContext<LeasingDbContext>(options =>
-                options.UseInMemoryDatabase($"lease-endpoints-{Guid.NewGuid()}"));
+                options.UseInMemoryDatabase(leasingDbName));
             builder.Services.AddDbContext<IdentityDbContext>(options =>
-                options.UseInMemoryDatabase($"identity-endpoints-{Guid.NewGuid()}"));
+                options.UseInMemoryDatabase(identityDbName));
 
             var leaseService = new Mock<ILeaseService>(MockBehavior.Strict);
+            var arrearsService = new Mock<IArrearsService>(MockBehavior.Strict);
             builder.Services.AddSingleton(leaseService.Object);
+            builder.Services.AddSingleton(arrearsService.Object);
             builder.Services.AddSingleton(Mock.Of<IGuarantorService>());
             builder.Services.AddSingleton(Mock.Of<INotificationService>());
             builder.Services.AddSingleton(Mock.Of<IEmailService>());
@@ -186,7 +333,7 @@ public class LeaseEndpointsIntegrationTests
                 client.DefaultRequestHeaders.Add(TestAuthHandler.UserIdHeader, userId.Value.ToString());
             }
 
-            return new LeaseEndpointHarness(app, client, leaseService);
+            return new LeaseEndpointHarness(app, client, leaseService, arrearsService);
         }
 
         public async ValueTask DisposeAsync()

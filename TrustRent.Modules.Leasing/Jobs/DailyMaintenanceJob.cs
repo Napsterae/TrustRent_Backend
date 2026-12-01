@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Services;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
 using PaymentStatus = TrustRent.Modules.Leasing.Models.PaymentStatus;
@@ -25,9 +26,11 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     private readonly INotificationService _notificationService;
     private readonly IStripePaymentService _paymentService;
     private readonly IMonthlyRentCollectionJob _monthlyRentCollectionJob;
+    private readonly IArrearsService? _arrearsService;
     private readonly ILogger<DailyMaintenanceJob> _logger;
     private readonly IConfiguration _configuration;
 
+    // Optional parameter preserved for unit-test compatibility; DI always injects IArrearsService.
     public DailyMaintenanceJob(
         LeasingDbContext db,
         IReviewService reviewService,
@@ -35,7 +38,8 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         IStripePaymentService paymentService,
         IMonthlyRentCollectionJob monthlyRentCollectionJob,
         ILogger<DailyMaintenanceJob> logger,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IArrearsService? arrearsService = null)
     {
         _db = db;
         _reviewService = reviewService;
@@ -44,6 +48,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         _monthlyRentCollectionJob = monthlyRentCollectionJob;
         _logger = logger;
         _configuration = configuration;
+        _arrearsService = arrearsService;
     }
 
     public async Task ExecuteAsync()
@@ -64,6 +69,10 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         await ProcessTerminationRequests();
         await ProcessRentIncreases();
         await ProcessTaxRegistrationAlerts();
+
+        // ── Mora e resolução por incumprimento (Arts. 1041.º/1083.º/1084.º CC) ──
+        await ProcessLateRentStates();
+        await ProcessBreachResolutions();
 
         // G6: Send proactive card expiry warnings (only runs on the 1st of each month)
         await ProcessExpiringPaymentMethods();
@@ -524,11 +533,14 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     /// <summary>
     /// Processa pedidos de denúncia antecipada cuja data proposta de término já passou.
     /// Altera o estado do contrato para TerminatedEarly.
+    /// Resoluções por incumprimento (BreachResolution) são processadas pelo
+    /// ProcessBreachResolutions — aqui ficam de fora.
     /// </summary>
     private async Task ProcessTerminationRequests()
     {
         var dueRequests = await _db.LeaseTerminationRequests
-            .Where(r => r.Status == "Pending" && r.ProposedTerminationDate <= DateTime.UtcNow)
+            .Where(r => r.Status == "Pending" && r.TerminationType == "EarlyTermination"
+                && r.ProposedTerminationDate <= DateTime.UtcNow)
             .ToListAsync();
 
         foreach (var request in dueRequests)
@@ -658,6 +670,24 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                 $"A renda foi atualizada de {oldRent:F2}€ para {request.ProposedRent:F2}€ a partir de hoje.",
                 lease.Id);
 
+            // Art. 1076.º n.º 2 do CC (Lei 56/2023): a caução não pode exceder 2 rendas mensais.
+            // Um aumento de renda nunca agrava por si só uma caução conforme, mas apanha contratos
+            // legados com caução acima do limite — avisar o senhorio em vez de quebrar o contrato.
+            if (LeaseValidator.DepositExceedsCap(lease.MonthlyRent, lease.Deposit))
+            {
+                var depositCap = LeaseValidator.MaxDepositRentMultiplier * lease.MonthlyRent;
+                var warning = $"A caução de {lease.Deposit:F2}€ excede o limite legal de 2 rendas mensais " +
+                    $"({depositCap:F2}€) após a atualização da renda (Art. 1076.º n.º 2 do Código Civil, Lei 56/2023). " +
+                    "A caução deve ser reduzida para manter o contrato conforme à lei.";
+
+                await _notificationService.SendNotificationAsync(
+                    lease.LandlordId, "DepositCapWarning", warning, lease.Id);
+
+                _logger.LogWarning(
+                    "Lease {LeaseId}: deposit {Deposit} exceeds legal cap {Cap} (2 x monthly rent) after rent increase to {NewRent}",
+                    lease.Id, lease.Deposit, depositCap, lease.MonthlyRent);
+            }
+
             _logger.LogInformation("Rent increase applied for lease {LeaseId}: {OldRent}€ → {NewRent}€",
                 lease.Id, oldRent, request.ProposedRent);
         }
@@ -670,6 +700,159 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(content));
         return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // ── Mora e resolução por incumprimento (Arts. 1041.º/1083.º/1084.º CC) ──
+    // Região própria do motor legal de rendas em atraso (IArrearsService).
+    // ═══════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Mantém diariamente os estados de mora atualizados: contratos e pagamentos são
+    /// marcados em mora quando o período de tolerância (Art. 1041.º n.º 2 CC, 8 dias)
+    /// expira sem pagamento, e a mora é limpa quando as rendas são regularizadas.
+    /// </summary>
+    private async Task ProcessLateRentStates()
+    {
+        if (_arrearsService == null) return;
+
+        try
+        {
+            await _arrearsService.UpdateLateStatesAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error updating late rent states (Art. 1041.º CC)");
+        }
+    }
+
+    /// <summary>
+    /// Processa resoluções por incumprimento (Art. 1083.º n.º 2 a) CC) cujo prazo de
+    /// sanação de 1 mês (Art. 1084.º CC) expirou sem pagamento: a resolução produz efeitos
+    /// e o contrato termina. Se todas as rendas em atraso foram pagas antes da efetivação
+    /// e o direito de sanação ainda não foi usado, sana automaticamente em vez de terminar.
+    /// </summary>
+    private async Task ProcessBreachResolutions()
+    {
+        var now = DateTime.UtcNow;
+        var dueRequests = await _db.LeaseTerminationRequests
+            .Where(r => r.TerminationType == "BreachResolution" && r.Status == "Pending"
+                && ((r.CureDeadline != null && r.CureDeadline <= now)
+                    || (r.CureDeadline == null && r.ProposedTerminationDate <= now)))
+            .ToListAsync();
+
+        foreach (var request in dueRequests)
+        {
+            var lease = await _db.Leases.FindAsync(request.LeaseId);
+            if (lease == null || lease.Status != LeaseStatus.Active)
+            {
+                request.Status = "Cancelled";
+                request.ProcessedAt = now;
+                request.ProcessedByNote = "Contrato já não está ativo.";
+                continue;
+            }
+
+            if (_arrearsService != null && !lease.BreachCureUsed)
+            {
+                var monthlyPayments = await _db.Payments
+                    .Where(p => p.LeaseId == lease.Id && p.Type == PaymentType.MonthlyRent)
+                    .ToListAsync();
+                var ledger = _arrearsService.ComputeLedger(lease, monthlyPayments, now.Date);
+                if (ledger.LateUnpaidMonths == 0)
+                {
+                    request.Status = "Cured";
+                    request.CuredAt = now;
+                    request.ProcessedAt = now;
+                    request.ProcessedByNote = "Sanação automática (Art. 1084.º CC): rendas em atraso regularizadas dentro do prazo.";
+
+                    lease.BreachCureUsed = true;
+                    lease.BreachCureUsedAt = now;
+                    lease.LateSince = null;
+                    lease.UpdatedAt = now;
+
+                    _db.LeaseHistories.Add(new LeaseHistory
+                    {
+                        LeaseId = lease.Id,
+                        ActorId = Guid.Empty,
+                        Action = "BreachCured",
+                        Message = $"Resolução por incumprimento sanada automaticamente em {now:dd/MM/yyyy} (Art. 1084.º CC)."
+                    });
+
+                    await _notificationService.SendNotificationAsync(
+                        lease.LandlordId, "BreachCured",
+                        "O inquilino sanou a resolução por incumprimento dentro do prazo (Art. 1084.º CC). O contrato mantém-se em vigor.",
+                        lease.Id);
+                    await _notificationService.SendNotificationAsync(
+                        lease.TenantId, "BreachCured",
+                        "A resolução foi sanada e o contrato mantém-se em vigor.",
+                        lease.Id);
+                    continue;
+                }
+            }
+
+            var effectiveDate = request.CureDeadline ?? request.ProposedTerminationDate;
+
+            lease.Status = LeaseStatus.TerminatedEarly;
+            lease.UpdatedAt = now;
+
+            request.Status = "Completed";
+            request.ProcessedAt = now;
+            request.ProcessedByNote = request.CureDeadline.HasValue
+                ? "Resolução por incumprimento efetivada: prazo de sanação de 1 mês (Art. 1084.º CC) expirou sem pagamento das rendas em atraso."
+                : "Resolução por incumprimento efetivada: direito de sanação (Art. 1084.º CC) já havia sido utilizado anteriormente.";
+
+            var content = $"Resolução por incumprimento concluída (Art. 1083.º n.º 2 a) do Código Civil). " +
+                $"O contrato de arrendamento (Lease ID: {lease.Id}) foi resolvido pelo senhorio com fundamento " +
+                $"em rendas em mora. " +
+                $"A resolução produz efeitos a partir de {effectiveDate:dd/MM/yyyy}.";
+
+            _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
+            {
+                LeaseId = lease.Id,
+                CommunicationType = "BreachResolutionCompleted",
+                SenderId = Guid.Empty,
+                RecipientId = lease.LandlordId,
+                Content = content,
+                SentAt = now,
+                SenderIpAddress = "system",
+                ContentHash = ComputeSha256(content)
+            });
+            _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
+            {
+                LeaseId = lease.Id,
+                CommunicationType = "BreachResolutionCompleted",
+                SenderId = Guid.Empty,
+                RecipientId = lease.TenantId,
+                Content = content,
+                SentAt = now,
+                SenderIpAddress = "system",
+                ContentHash = ComputeSha256(content)
+            });
+
+            _db.LeaseHistories.Add(new LeaseHistory
+            {
+                LeaseId = lease.Id,
+                ActorId = Guid.Empty,
+                Action = "BreachResolutionCompleted",
+                Message = $"Resolução por incumprimento efetivada em {effectiveDate:dd/MM/yyyy} " +
+                    "(Arts. 1083.º/1084.º CC)."
+            });
+
+            await _notificationService.SendNotificationAsync(
+                lease.LandlordId, "LeaseResolvedForBreach",
+                $"A resolução por incumprimento produziu efeitos: o contrato terminou em {effectiveDate:dd/MM/yyyy}.",
+                lease.Id);
+            await _notificationService.SendNotificationAsync(
+                lease.TenantId, "LeaseResolvedForBreach",
+                $"O contrato foi resolvido por incumprimento (rendas em mora) e terminou em {effectiveDate:dd/MM/yyyy}.",
+                lease.Id);
+
+            _logger.LogInformation("Breach resolution completed for lease {LeaseId}, effective {Date}",
+                lease.Id, effectiveDate);
+        }
+
+        if (dueRequests.Count > 0)
+            await _db.SaveChangesAsync();
     }
 
     /// <summary>
