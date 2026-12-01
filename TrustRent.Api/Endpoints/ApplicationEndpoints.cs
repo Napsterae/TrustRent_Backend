@@ -112,6 +112,7 @@ public static class ApplicationEndpoints
 
         // Inquilino faz upload dos documentos de validação de rendimentos.
         // Campos multipart suportados:
+        //   - aiProcessingConsent: "true" (obrigatório — consentimento explícito RGPD arts. 6.º(1)(a) e 7.º)
         //   - employmentType: "Employee" (default) | "SelfEmployed"
         //   - payslips: 1-3 ficheiros (recibos de vencimento OU recibos verdes consoante o tipo)
         //   - employerDeclaration: 1 ficheiro (apenas Employee, obrigatório se payslips < 3)
@@ -127,6 +128,12 @@ public static class ApplicationEndpoints
                 return Results.BadRequest(new { Error = "Pedido tem de ser multipart/form-data." });
 
             var form = await request.ReadFormAsync();
+
+            // Gate RGPD (arts. 6.º(1)(a) e 7.º): exigir consentimento explícito antes de processar documentos com IA.
+            var consentRaw = form["aiProcessingConsent"].ToString().Trim();
+            var aiProcessingConsent = string.Equals(consentRaw, "true", StringComparison.OrdinalIgnoreCase);
+            if (!aiProcessingConsent)
+                return Results.BadRequest(new { Error = "É necessário o consentimento explícito para o processamento automático (IA) dos documentos de validação de rendimentos (RGPD arts. 6.º(1)(a) e 7.º)." });
 
             // Tipo de relação laboral
             var typeRaw = form["employmentType"].ToString();
@@ -183,7 +190,8 @@ public static class ApplicationEndpoints
                 (Stream, string)? employerDecl = declFiles.Count == 1 ? Open(declFiles[0]) : null;
                 (Stream, string)? activityDecl = actFiles.Count == 1 ? Open(actFiles[0]) : null;
 
-                var submission = new IncomeValidationSubmissionDto(empType, payslips, employerDecl, activityDecl);
+                var submission = new IncomeValidationSubmissionDto(
+                    empType, payslips, employerDecl, activityDecl, aiProcessingConsent);
                 var result = await svc.ValidateAsync(id, tenantId, submission);
                 return Results.Ok(result);
             }
