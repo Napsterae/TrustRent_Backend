@@ -10,7 +10,8 @@ public record IncomeValidationSubmissionDto(
     EmploymentType EmploymentType,
     IReadOnlyList<(Stream Stream, string FileName)> Payslips,
     (Stream Stream, string FileName)? EmployerDeclaration,
-    (Stream Stream, string FileName)? ActivityDeclaration);
+    (Stream Stream, string FileName)? ActivityDeclaration,
+    bool AiProcessingConsent = false);
 
 public record IncomeValidationResultDto(
     Guid ApplicationId,

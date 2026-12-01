@@ -110,6 +110,10 @@ public class IncomeValidationService : IIncomeValidationService
         Guid tenantId,
         IncomeValidationSubmissionDto submission)
     {
+        if (!submission.AiProcessingConsent)
+            throw new ArgumentException(
+                "É necessário o consentimento explícito para o processamento automático (IA) dos documentos de validação de rendimentos (RGPD arts. 6.º(1)(a) e 7.º).");
+
         var application = await _context.Applications
             .Include(a => a.Property)
             .FirstOrDefaultAsync(a => a.Id == applicationId)
@@ -137,6 +141,20 @@ public class IncomeValidationService : IIncomeValidationService
         if (string.IsNullOrWhiteSpace(user.Nif))
             throw new InvalidOperationException(
                 "Antes de validar rendimentos, completa a verificação de identidade no teu perfil.");
+
+        // Registo auditável do consentimento antes do envio dos documentos para processamento por IA (RGPD art. 7.º(1)).
+        var consentedAt = DateTime.UtcNow;
+        _context.ApplicationHistories.Add(new ApplicationHistory
+        {
+            Id = Guid.NewGuid(),
+            ApplicationId = application.Id,
+            ActorId = tenantId,
+            Action = "Consentimento IA validação rendimentos concedido",
+            Message = "Inquilino concedeu consentimento explícito para processamento automático (IA) dos documentos de validação de rendimentos (RGPD arts. 6.º(1)(a), 7.º e 13.º).",
+            EventData = $"aiProcessingConsent=true;purpose=income_validation_ai;gdpr=6(1)(a),7,13;consentedAt={consentedAt:O}",
+            CreatedAt = consentedAt
+        });
+        await _context.SaveChangesAsync();
 
         decimal averageMonthly;
         IncomeValidationMethod method;

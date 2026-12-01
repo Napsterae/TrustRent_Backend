@@ -184,7 +184,7 @@ public class IncomeValidationServiceTests
         var submission = new IncomeValidationSubmissionDto(
             EmploymentType.Employee,
             new List<(Stream, string)> { Fake("r1.pdf"), Fake("r2.pdf"), Fake("r3.pdf") },
-            null, null);
+            null, null, AiProcessingConsent: true);
 
         var result = await service.ValidateAsync(app.Id, tenant, submission);
 
@@ -239,7 +239,7 @@ public class IncomeValidationServiceTests
         var submission = new IncomeValidationSubmissionDto(
             EmploymentType.Employee,
             new List<(Stream, string)> { Fake("r1.pdf"), Fake("r2.pdf") },
-            null, null);
+            null, null, AiProcessingConsent: true);
 
         await Assert.ThrowsAsync<ArgumentException>(
             () => service.ValidateAsync(app.Id, tenant, submission));
@@ -298,7 +298,8 @@ public class IncomeValidationServiceTests
             EmploymentType.Employee,
             new List<(Stream, string)> { Fake("r1.pdf") },
             Fake("decl.pdf"),
-            null);
+            null,
+            AiProcessingConsent: true);
 
         var result = await service.ValidateAsync(app.Id, tenant, submission);
 
@@ -339,7 +340,7 @@ public class IncomeValidationServiceTests
         var submission = new IncomeValidationSubmissionDto(
             EmploymentType.Employee,
             new List<(Stream, string)> { Fake("r1.pdf"), Fake("r2.pdf"), Fake("r3.pdf") },
-            null, null);
+            null, null, AiProcessingConsent: true);
 
         await Assert.ThrowsAsync<Exception>(
             () => service.ValidateAsync(app.Id, tenant, submission));
@@ -396,7 +397,8 @@ public class IncomeValidationServiceTests
             EmploymentType.SelfEmployed,
             new List<(Stream, string)> { Fake("rv1.pdf"), Fake("rv2.pdf"), Fake("rv3.pdf") },
             null,
-            Fake("atividade.pdf"));
+            Fake("atividade.pdf"),
+            AiProcessingConsent: true);
 
         var result = await service.ValidateAsync(app.Id, tenant, submission);
 
@@ -430,7 +432,8 @@ public class IncomeValidationServiceTests
             EmploymentType.SelfEmployed,
             new List<(Stream, string)> { Fake("rv1.pdf") },
             null,
-            null);
+            null,
+            AiProcessingConsent: true);
 
         await Assert.ThrowsAsync<ArgumentException>(
             () => service.ValidateAsync(app.Id, tenant, submission));
@@ -451,7 +454,7 @@ public class IncomeValidationServiceTests
         var submission = new IncomeValidationSubmissionDto(
             EmploymentType.Employee,
             new List<(Stream, string)> { Fake("r1.pdf"), Fake("r2.pdf"), Fake("r3.pdf") },
-            null, null);
+            null, null, AiProcessingConsent: true);
 
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => service.ValidateAsync(app.Id, tenant, submission));
@@ -520,7 +523,7 @@ public class IncomeValidationServiceTests
         var submission = new IncomeValidationSubmissionDto(
             EmploymentType.Employee,
             new List<(Stream, string)> { Fake("r1.pdf"), Fake("r2.pdf"), Fake("r3.pdf") },
-            null, null);
+            null, null, AiProcessingConsent: true);
 
         await service.ValidateAsync(app.Id, tenant, submission);
 
@@ -577,6 +580,84 @@ public class IncomeValidationServiceTests
         Assert.Equal(ApplicationStatus.IncomeValidationRequested, updated!.Status);
         var history = await ctx.ApplicationHistories.FirstAsync(h => h.ApplicationId == app.Id);
         Assert.Contains("Re-valida", history.Action, StringComparison.OrdinalIgnoreCase);
+        ctx.Dispose();
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WithoutAiProcessingConsent_ThrowsAndSkipsGeminiAndHistory()
+    {
+        var (service, ctx) = CreateService();
+        var tenant = Guid.NewGuid();
+        var property = CreateProperty(Guid.NewGuid());
+        var app = CreateApplication(property, tenant, ApplicationStatus.IncomeValidationRequested);
+        ctx.Properties.Add(property);
+        ctx.Applications.Add(app);
+        ctx.SalaryRanges.AddRange(DefaultRanges());
+        await ctx.SaveChangesAsync();
+
+        var submission = new IncomeValidationSubmissionDto(
+            EmploymentType.Employee,
+            new List<(Stream, string)> { Fake("r1.pdf"), Fake("r2.pdf"), Fake("r3.pdf") },
+            null,
+            null,
+            AiProcessingConsent: false);
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(
+            () => service.ValidateAsync(app.Id, tenant, submission));
+
+        Assert.Contains("consentimento", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("RGPD", ex.Message);
+        _geminiMock.Verify(g => g.ExtractDocumentAsync<ReciboVencimentoResponse>(
+            It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        Assert.Empty(ctx.ApplicationHistories);
+        ctx.Dispose();
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WithAiProcessingConsent_RecordsConsentHistoryEntry()
+    {
+        var (service, ctx) = CreateService();
+        var tenant = Guid.NewGuid();
+        var property = CreateProperty(Guid.NewGuid());
+        var app = CreateApplication(property, tenant, ApplicationStatus.IncomeValidationRequested);
+        ctx.Properties.Add(property);
+        ctx.Applications.Add(app);
+        ctx.SalaryRanges.AddRange(DefaultRanges());
+        await ctx.SaveChangesAsync();
+
+        _userServiceMock.Setup(u => u.GetProfileAsync(tenant))
+            .ReturnsAsync(new User { Id = tenant, Name = "Joao Silva", Email = "j@x.pt", Nif = "123456789" });
+
+        var now = DateTime.UtcNow;
+        var months = new[] { now.AddMonths(-1), now.AddMonths(-2), now.AddMonths(-3) }
+            .Select(d => d.ToString("MM/yyyy")).ToArray();
+        var idx = 0;
+        _geminiMock.Setup(g => g.ExtractDocumentAsync<ReciboVencimentoResponse>(
+                It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(() => new ReciboVencimentoResponse
+            {
+                IsAuthentic = true, ImageQuality = "good", AllFieldsExtracted = true,
+                EmployeeName = "Joao Silva", EmployeeNif = "123456789",
+                EmployerName = "Acme Lda", EmployerNif = "500111222",
+                NetSalary = 1500m,
+                ReferenceMonth = months[idx++]
+            });
+
+        var submission = new IncomeValidationSubmissionDto(
+            EmploymentType.Employee,
+            new List<(Stream, string)> { Fake("r1.pdf"), Fake("r2.pdf"), Fake("r3.pdf") },
+            null,
+            null,
+            AiProcessingConsent: true);
+
+        await service.ValidateAsync(app.Id, tenant, submission);
+
+        var histories = await ctx.ApplicationHistories.Where(h => h.ApplicationId == app.Id).ToListAsync();
+        var consentEntry = Assert.Single(histories, h => h.Action == "Consentimento IA validação rendimentos concedido");
+        Assert.Equal(tenant, consentEntry.ActorId);
+        Assert.Contains("RGPD", consentEntry.Message);
+        Assert.Contains("aiProcessingConsent=true", consentEntry.EventData);
+        Assert.Single(histories, h => h.Action == "Rendimentos Validados");
         ctx.Dispose();
     }
 }
