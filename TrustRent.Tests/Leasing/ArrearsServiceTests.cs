@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
 using TrustRent.Modules.Leasing.Contracts.Database;
+using TrustRent.Modules.Leasing.Contracts.DTOs;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Jobs;
 using TrustRent.Modules.Leasing.Models;
@@ -280,7 +281,7 @@ public class ArrearsServiceTests
     }
 
     // ===================================================================
-    // 4. Resolution eligibility at exactly 3 months (CC art. 1083.º n.º 2 a))
+    // 4. Resolution eligibility at exactly 3 months (CC art. 1083.º n.º 3)
     // ===================================================================
 
     [Fact]
@@ -583,6 +584,276 @@ public class ArrearsServiceTests
     // ===================================================================
     // 7. M1 regression: split-share co-tenant cure confirmation
     // ===================================================================
+
+    // ===================================================================
+    // 8. Repetição de atrasos (CC art. 1083.º n.º 4 e n.º 6) — contador rolante
+    // ===================================================================
+
+    [Fact]
+    public void ComputeLedger_FrequencyCounter_AccumulatesInRolling12Months_OldEventsDropOut()
+    {
+        var lease = CreateActiveLease(new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1000m);
+        var payments = new List<Payment>();
+
+        // Pagos dentro da tolerância (dia 5, vencimento dia 1, tolerância até dia 9).
+        var paidMonths = new[] { (2025, 5), (2025, 6), (2025, 7), (2025, 9), (2025, 10), (2025, 11), (2026, 1) };
+        foreach (var (year, month) in paidMonths)
+            payments.Add(CreateMonthlyPayment(lease, year, month, PaymentStatus.Succeeded,
+                paidAt: new DateTime(year, month, 5, 0, 0, 0, DateTimeKind.Utc)));
+
+        // Sem pagamento: fev/mar/abr/ago/dez 2025, fev/mar 2026.
+        // Janela rolante em 2026-03-15 começa em 2025-03-15: fev/mar 2025 ficam de fora.
+        var asOf1 = new DateTime(2026, 3, 15, 0, 0, 0, DateTimeKind.Utc);
+        var ledger1 = service_ComputeLedger(lease, payments, asOf1);
+
+        Assert.Equal(5, ledger1.LateEvents12Months); // abr/ago/dez 2025 + fev/mar 2026
+        Assert.Equal(5, ledger1.LateEvents.Count);
+        Assert.False(ledger1.FrequencyResolutionEligible); // sem aviso por registo
+        Assert.Null(ledger1.RegisteredNoticeSentAt);
+
+        // 12 meses depois os atrasos antigos saem da janela: em 2026-05-20 a janela começa
+        // em 2025-05-20 e o atraso de abr/2025 deixa de contar (abr e mai 2026 pagos).
+        payments.Add(CreateMonthlyPayment(lease, 2026, 4, PaymentStatus.Succeeded,
+            paidAt: new DateTime(2026, 4, 5, 0, 0, 0, DateTimeKind.Utc)));
+        payments.Add(CreateMonthlyPayment(lease, 2026, 5, PaymentStatus.Succeeded,
+            paidAt: new DateTime(2026, 5, 5, 0, 0, 0, DateTimeKind.Utc)));
+
+        var asOf2 = new DateTime(2026, 5, 20, 0, 0, 0, DateTimeKind.Utc);
+        var ledger2 = service_ComputeLedger(lease, payments, asOf2);
+
+        Assert.Equal(4, ledger2.LateEvents12Months); // ago/dez 2025 + fev/mar 2026
+        Assert.DoesNotContain(ledger2.LateEvents, e => e.Period == "2025-04");
+        Assert.DoesNotContain(ledger2.LateEvents, e => e.Period == "2025-02");
+        Assert.Contains(ledger2.LateEvents, e => e.Period == "2025-08");
+    }
+
+    [Fact]
+    public void ComputeLedger_Frequency_EligibleAtExactly5EventsWithNoticeSent()
+    {
+        var lease = CreateActiveLease(new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1000m);
+        lease.RegisteredLatePaymentNoticeSentAt = new DateTime(2025, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        var payments = new List<Payment>();
+
+        var paidMonths = new[] { (2025, 5), (2025, 6), (2025, 7), (2025, 9), (2025, 10), (2025, 11), (2026, 1) };
+        foreach (var (year, month) in paidMonths)
+            payments.Add(CreateMonthlyPayment(lease, year, month, PaymentStatus.Succeeded,
+                paidAt: new DateTime(year, month, 5, 0, 0, 0, DateTimeKind.Utc)));
+
+        var asOf = new DateTime(2026, 3, 15, 0, 0, 0, DateTimeKind.Utc);
+        var ledger = service_ComputeLedger(lease, payments, asOf);
+
+        Assert.Equal(5, ledger.LateEvents12Months);
+        Assert.True(ledger.FrequencyResolutionEligible); // 5 atrasos (> 4) + aviso enviado
+        Assert.Equal(lease.RegisteredLatePaymentNoticeSentAt, ledger.RegisteredNoticeSentAt);
+    }
+
+    [Fact]
+    public void ComputeLedger_Frequency_IneligibleAtExactly4Events()
+    {
+        var lease = CreateActiveLease(new DateTime(2025, 6, 1, 0, 0, 0, DateTimeKind.Utc), 1000m);
+        lease.RegisteredLatePaymentNoticeSentAt = new DateTime(2025, 10, 1, 0, 0, 0, DateTimeKind.Utc);
+        var payments = new List<Payment>();
+
+        var paidMonths = new[] { (2025, 8), (2025, 10), (2025, 12), (2026, 2), (2026, 3) };
+        foreach (var (year, month) in paidMonths)
+            payments.Add(CreateMonthlyPayment(lease, year, month, PaymentStatus.Succeeded,
+                paidAt: new DateTime(year, month, 5, 0, 0, 0, DateTimeKind.Utc)));
+
+        // Sem pagamento: jul/set/nov 2025 + jan 2026 = 4 atrasos na janela.
+        var asOf = new DateTime(2026, 3, 15, 0, 0, 0, DateTimeKind.Utc);
+        var ledger = service_ComputeLedger(lease, payments, asOf);
+
+        Assert.Equal(4, ledger.LateEvents12Months);
+        Assert.False(ledger.FrequencyResolutionEligible); // 4 atrasos não chega (> 4 exigido)
+    }
+
+    [Fact]
+    public void ComputeLedger_PaidAfterGrace_CountsAsLateEventEvenThoughMoraIsExtinguished()
+    {
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1000m);
+        var payments = new List<Payment>
+        {
+            // fev/2026 pago no dia 20 — a tolerância (até dia 9) já tinha expirado.
+            CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Succeeded,
+                paidAt: new DateTime(2026, 2, 20, 0, 0, 0, DateTimeKind.Utc)),
+            // mar/2026 pago dentro da tolerância — isola o atraso histórico de fev/2026.
+            CreateMonthlyPayment(lease, 2026, 3, PaymentStatus.Succeeded,
+                paidAt: new DateTime(2026, 3, 5, 0, 0, 0, DateTimeKind.Utc))
+        };
+
+        var asOf = new DateTime(2026, 3, 15, 0, 0, 0, DateTimeKind.Utc);
+        var ledger = service_ComputeLedger(lease, payments, asOf);
+
+        Assert.Equal(0, ledger.LateUnpaidMonths); // mora atual extinta (renda paga)
+        Assert.False(ledger.IsLate);
+        Assert.Equal(1, ledger.LateEvents12Months); // mas o atraso histórico conta para o n.º 4
+
+        var evt = Assert.Single(ledger.LateEvents);
+        Assert.Equal("2026-02", evt.Period);
+        Assert.False(evt.StillUnpaid);
+        Assert.Equal(new DateTime(2026, 2, 20, 0, 0, 0, DateTimeKind.Utc), evt.PaidAt);
+        Assert.False(ledger.FrequencyResolutionEligible); // sem aviso por registo
+    }
+
+    private ArrearsLedgerDto service_ComputeLedger(Lease lease, List<Payment> payments, DateTime asOf)
+        => CreateService(new LeasingDbContext(new DbContextOptionsBuilder<LeasingDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options))
+            .ComputeLedger(lease, payments, asOf);
+
+    [Fact]
+    public async Task UpdateLateStatesAsync_SendsRegisteredNoticeAfterThirdLateEvent_OnceOnly()
+    {
+        using var db = CreateContext();
+        var service = CreateService(db);
+        // 3 períodos vencidos sem pagamento: dez/2025, jan/2026 e fev/2026 (tolerância até dia 9).
+        var lease = CreateActiveLease(new DateTime(2025, 11, 1, 0, 0, 0, DateTimeKind.Utc), 800m);
+        db.Leases.Add(lease);
+        await db.SaveChangesAsync();
+
+        var asOf = new DateTime(2026, 2, 20, 8, 0, 0, DateTimeKind.Utc);
+        await service.UpdateLateStatesAsync(asOf);
+
+        Assert.NotNull(lease.RegisteredLatePaymentNoticeSentAt);
+
+        var logs = await db.LegalCommunicationLogs
+            .Where(l => l.LeaseId == lease.Id && l.CommunicationType == "LatePaymentRegisteredNotice")
+            .ToListAsync();
+        var log = Assert.Single(logs);
+        Assert.False(string.IsNullOrWhiteSpace(log.ContentHash));
+        Assert.Equal(64, log.ContentHash.Length);
+        Assert.Contains("1083.º n.º 6", log.Content);
+        Assert.Contains("1083.º n.º 4", log.Content);
+
+        _notificationMock.Verify(n => n.SendNotificationAsync(
+            It.IsAny<Guid>(), "LatePaymentRegisteredNotice", It.IsAny<string>(), lease.Id),
+            Times.Exactly(2)); // inquilino + senhorio
+
+        // Segunda execução não duplica o aviso (uma única vez por contrato).
+        await service.UpdateLateStatesAsync(asOf.AddDays(1));
+
+        var logsAfter = await db.LegalCommunicationLogs
+            .Where(l => l.LeaseId == lease.Id && l.CommunicationType == "LatePaymentRegisteredNotice")
+            .ToListAsync();
+        Assert.Single(logsAfter);
+    }
+
+    [Fact]
+    public async Task RequestBreachResolution_LateFrequencyGround_AtExactly5EventsWithNotice_CreatesRequestWithoutCureDeadline()
+    {
+        using var db = CreateContext();
+        var service = CreateService(db);
+        var today = DateTime.UtcNow.Date;
+        var day = Math.Min(today.Day, 28);
+        // 6 meses de faturação: 5 sem pagamento (atrasos) + mês corrente pago dentro da tolerância.
+        var startDate = new DateTime(today.AddMonths(-6).Year, today.AddMonths(-6).Month, day, 0, 0, 0, DateTimeKind.Utc);
+        var lease = CreateActiveLease(startDate, 1000m);
+        lease.RegisteredLatePaymentNoticeSentAt = today.AddDays(-10);
+        db.Leases.Add(lease);
+        db.Payments.Add(CreateMonthlyPayment(lease, today.Year, today.Month, PaymentStatus.Succeeded, paidAt: today));
+        await db.SaveChangesAsync();
+
+        var ledger = await service.GetArrearsLedgerAsync(lease.Id);
+        Assert.NotNull(ledger);
+        Assert.Equal(5, ledger!.LateEvents12Months);
+        Assert.True(ledger.FrequencyResolutionEligible);
+
+        var req = await service.RequestBreachResolutionAsync(
+            lease.Id, lease.LandlordId, "Repetição de atrasos", "ip", "ua",
+            isAdmin: false, BreachResolutionGround.LateFrequency);
+
+        Assert.Equal("BreachResolution", req.TerminationType);
+        Assert.Equal("Pending", req.Status);
+        Assert.Null(req.CureDeadline); // fundamento n.º 4 não abre sanação (Art. 1084.º CC)
+        Assert.True(req.ProposedTerminationDate >= today);
+        Assert.False(string.IsNullOrWhiteSpace(req.ArrearsEvidence));
+
+        using var evidenceDoc = JsonDocument.Parse(req.ArrearsEvidence!);
+        Assert.Equal("LateFrequency", evidenceDoc.RootElement.GetProperty("Ground").GetString());
+        Assert.Equal(5, evidenceDoc.RootElement.GetProperty("LateEvents12Months").GetInt32());
+        Assert.NotNull(evidenceDoc.RootElement.GetProperty("RegisteredNoticeSentAt"));
+        Assert.Equal(5, evidenceDoc.RootElement.GetProperty("Events").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task RequestBreachResolution_LateFrequencyGround_AtOnly4Events_IsRejected()
+    {
+        using var db = CreateContext();
+        var service = CreateService(db);
+        var today = DateTime.UtcNow.Date;
+        var day = Math.Min(today.Day, 28);
+        // 5 meses de faturação: 4 sem pagamento + mês corrente pago = 4 atrasos (insuficiente).
+        var startDate = new DateTime(today.AddMonths(-5).Year, today.AddMonths(-5).Month, day, 0, 0, 0, DateTimeKind.Utc);
+        var lease = CreateActiveLease(startDate, 1000m);
+        lease.RegisteredLatePaymentNoticeSentAt = today.AddDays(-10);
+        db.Leases.Add(lease);
+        db.Payments.Add(CreateMonthlyPayment(lease, today.Year, today.Month, PaymentStatus.Succeeded, paidAt: today));
+        await db.SaveChangesAsync();
+
+        var ledger = await service.GetArrearsLedgerAsync(lease.Id);
+        Assert.Equal(4, ledger!.LateEvents12Months);
+        Assert.False(ledger.FrequencyResolutionEligible);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.RequestBreachResolutionAsync(
+                lease.Id, lease.LandlordId, "Repetição de atrasos", "ip", "ua",
+                isAdmin: false, BreachResolutionGround.LateFrequency));
+    }
+
+    [Fact]
+    public async Task RequestBreachResolution_LateFrequencyGround_WithoutRegisteredNotice_IsRejected()
+    {
+        using var db = CreateContext();
+        var service = CreateService(db);
+        var today = DateTime.UtcNow.Date;
+        var day = Math.Min(today.Day, 28);
+        // 5 atrasos mas sem aviso escrito por registo (Art. 1083.º n.º 6 CC) — inelegível.
+        var startDate = new DateTime(today.AddMonths(-6).Year, today.AddMonths(-6).Month, day, 0, 0, 0, DateTimeKind.Utc);
+        var lease = CreateActiveLease(startDate, 1000m);
+        Assert.Null(lease.RegisteredLatePaymentNoticeSentAt);
+        db.Leases.Add(lease);
+        db.Payments.Add(CreateMonthlyPayment(lease, today.Year, today.Month, PaymentStatus.Succeeded, paidAt: today));
+        await db.SaveChangesAsync();
+
+        var ledger = await service.GetArrearsLedgerAsync(lease.Id);
+        Assert.Equal(5, ledger!.LateEvents12Months);
+        Assert.False(ledger.FrequencyResolutionEligible); // pré-requisito do aviso em falta
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.RequestBreachResolutionAsync(
+                lease.Id, lease.LandlordId, "Repetição de atrasos", "ip", "ua",
+                isAdmin: false, BreachResolutionGround.LateFrequency));
+        Assert.Contains("1083.º n.º 6", ex.Message);
+    }
+
+    [Fact]
+    public void ComputeLedger_NonSplitLeasePaidWithinGraceByAlternatePayer_DoesNotCountAsLateEvent()
+    {
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1000m);
+        var alternatePayerId = Guid.NewGuid();
+        var payments = new List<Payment>
+        {
+            new()
+            {
+                Id = Guid.NewGuid(),
+                LeaseId = lease.Id,
+                TenantId = alternatePayerId,
+                LandlordId = lease.LandlordId,
+                Type = PaymentType.MonthlyRent,
+                Status = PaymentStatus.Succeeded,
+                Amount = lease.MonthlyRent,
+                StripePaymentIntentId = $"pi_{Guid.NewGuid():N}",
+                IdempotencyKey = $"monthly-{lease.Id}-2026-02",
+                CreatedAt = new DateTime(2026, 2, 1, 8, 0, 0, DateTimeKind.Utc),
+                PaidAt = new DateTime(2026, 2, 5, 10, 0, 0, DateTimeKind.Utc)
+            }
+        };
+
+        var ledger = service_ComputeLedger(lease, payments, new DateTime(2026, 2, 20, 0, 0, 0, DateTimeKind.Utc));
+
+        Assert.Equal(0, ledger.LateEvents12Months);
+        Assert.Empty(ledger.LateEvents);
+        Assert.Equal(0, ledger.LateUnpaidMonths);
+    }
 
     [Fact]
     public async Task CureBreachResolution_SplitCoTenant5050_LandlordConfirmation_SettlesBothPartiesWithoutReFlag()

@@ -49,8 +49,24 @@ public class ApplicationService : IApplicationService
             .FirstOrDefaultAsync(p => p.Id == propertyId);
         if (property == null) throw new Exception("Property not found");
 
-        if (dto.DurationMonths <= 0)
+        if (dto.DurationMonths < 0)
             throw new Exception("Indica uma duração válida para o contrato.");
+
+        int effectiveDurationMonths;
+        if (property.LeaseRegime == LeaseRegime.OpenEnded)
+        {
+            // Contrato de duração indeterminada (sem prazo — CC art. 1094.º n.º 1): sem duração fixa.
+            effectiveDurationMonths = 0;
+        }
+        else
+        {
+            // CC art. 1094.º n.º 3: na ausência de estipulação de prazo, presume-se celebrado por 5 anos (60 meses).
+            effectiveDurationMonths = dto.DurationMonths == 0 ? 60 : dto.DurationMonths;
+
+            // CC art. 1095.º n.º 2: prazo superior a 30 anos (360 meses) reduz-se automaticamente a 30 anos.
+            if (effectiveDurationMonths > 360)
+                effectiveDurationMonths = 360;
+        }
 
         // NIF obrigatório (DL 160/2006, arts. 2.o-3.o): identificação das partes do contrato e recibos de renda.
         var tenantNif = NifValidator.Normalize(dto.TenantNif);
@@ -72,18 +88,21 @@ public class ApplicationService : IApplicationService
         if (property.LandlordId == tenantId)
             throw new Exception("Não te podes candidatar a um imóvel do qual és proprietário.");
 
-        var acceptedPeriodicities = property.AcceptedPeriodicities
-            .Select(periodicity => periodicity.DurationMonths)
-            .Distinct()
-            .OrderBy(months => months)
-            .ToList();
+        if (property.LeaseRegime != LeaseRegime.OpenEnded)
+        {
+            var acceptedPeriodicities = property.AcceptedPeriodicities
+                .Select(periodicity => periodicity.DurationMonths)
+                .Distinct()
+                .OrderBy(months => months)
+                .ToList();
 
-        if (acceptedPeriodicities.Count > 0 && !acceptedPeriodicities.Contains(dto.DurationMonths))
-            throw new Exception($"A duração selecionada não corresponde a uma periodicidade aceite para este imóvel. Opções disponíveis: {string.Join(", ", acceptedPeriodicities)} meses.");
+            if (acceptedPeriodicities.Count > 0 && !acceptedPeriodicities.Contains(effectiveDurationMonths))
+                throw new Exception($"A duração selecionada não corresponde a uma periodicidade aceite para este imóvel. Opções disponíveis: {string.Join(", ", acceptedPeriodicities)} meses.");
 
-        // Lei do Arrendamento (Art. 1095.º/2 CC): Habitação Permanente requer duração mínima de 1 ano (12 meses)
-        if (property.LeaseRegime == LeaseRegime.PermanentHousing && dto.DurationMonths < 12)
-            throw new Exception("Nos termos da Lei do Arrendamento (Art. 1095.º do Código Civil), contratos de Habitação Permanente têm uma duração mínima obrigatória de 1 ano (12 meses).");
+            // Lei do Arrendamento (Art. 1095.º/2 CC): Habitação Permanente requer duração mínima de 1 ano (12 meses)
+            if (property.LeaseRegime == LeaseRegime.PermanentHousing && effectiveDurationMonths < 12)
+                throw new Exception("Nos termos da Lei do Arrendamento (Art. 1095.º do Código Civil), contratos de Habitação Permanente têm uma duração mínima obrigatória de 1 ano (12 meses).");
+        }
 
         await ValidateInitialCoTenantInviteAsync(property, tenantId, dto.CoTenantEmail);
 
@@ -96,7 +115,7 @@ public class ApplicationService : IApplicationService
             Message = dto.Message,
             ShareProfile = true,
             WantsVisit = dto.WantsVisit,
-            DurationMonths = dto.DurationMonths,
+            DurationMonths = effectiveDurationMonths,
             TenantProposedDates = JsonSerializer.Serialize(dto.SelectedDates),
             Status = ApplicationStatus.Pending
         };

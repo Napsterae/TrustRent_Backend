@@ -28,7 +28,7 @@ public class PropertyTenantHistoryEntryDto
     public Guid LeaseId { get; set; }
     public PropertyManagedTenantDto Tenant { get; set; } = new();
     public DateTime StartDate { get; set; }
-    public DateTime EndDate { get; set; }
+    public DateTime? EndDate { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? ContractSignedAt { get; set; }
     public decimal MonthlyRent { get; set; }

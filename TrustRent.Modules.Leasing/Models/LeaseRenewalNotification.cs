@@ -18,9 +18,19 @@ public class LeaseRenewalNotification
     
     public bool Processed { get; set; } = false;
 
-    /// <summary>Prazo legal de oposição do senhorio em dias (Art. 1097.º CC).</summary>
+    /// <summary>
+    /// Prazo legal de oposição do senhorio em dias (Art. 1097.º n.º 1 CC), calculado e
+    /// guardado aquando da geração da notificação pelo DailyMaintenanceJob.
+    /// Decisão E1: os registos históricos/abertos mantêm o snapshot comunicado para não alterar
+    /// retroativamente a DeadlineDate nem os prazos já notificados às partes.
+    /// </summary>
     public int LandlordNoticeDays { get; set; }
 
-    /// <summary>Prazo legal de oposição do inquilino em dias (Art. 1098.º CC).</summary>
+    /// <summary>
+    /// Prazo legal de oposição do inquilino em dias (Art. 1098.º n.º 1 CC), calculado e
+    /// guardado aquando da geração da notificação pelo DailyMaintenanceJob.
+    /// Decisão E1: apenas novas notificações usam a matriz corrigida (recompute-at-generation);
+    /// registos existentes permanecem inalterados para preservar o histórico legal comunicado.
+    /// </summary>
     public int TenantNoticeDays { get; set; }
 }

@@ -387,4 +387,148 @@ public class LeaseValidatorTests
 
         LeaseValidator.ValidateRenewal(lease, lease.LandlordId);
     }
+
+    // --- B4: Duração, clamp 30 anos, default 5 anos, contratos sem prazo (CC arts. 1094.º, 1095.º, 1100.º) ---
+
+    [Fact]
+    public void NormalizeFixedTermDurationMonths_Zero_DefaultsTo60Months()
+    {
+        Assert.Equal(60, LeaseValidator.NormalizeFixedTermDurationMonths(0));
+    }
+
+    [Fact]
+    public void NormalizeFixedTermDurationMonths_Above360_ClampsTo360Months()
+    {
+        Assert.Equal(360, LeaseValidator.NormalizeFixedTermDurationMonths(480));
+    }
+
+    [Fact]
+    public void NormalizeFixedTermDurationMonths_Negative_ThrowsArgumentException()
+    {
+        var ex = Assert.Throws<ArgumentException>(() => LeaseValidator.NormalizeFixedTermDurationMonths(-1));
+        Assert.Contains("negativa", ex.Message);
+    }
+
+    [Fact]
+    public void ValidateInitiate_PermanentHousingUnder12Months_ThrowsArgumentException()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            LeaseValidator.ValidateInitiate(
+                (int)ApplicationStatus.Accepted,
+                DateTime.UtcNow.AddDays(7),
+                durationMonths: 6,
+                leaseRegime: "PermanentHousing"));
+    }
+
+    [Fact]
+    public void ValidateInitiate_OpenEnded_AllowsZeroDuration()
+    {
+        LeaseValidator.ValidateInitiate(
+            (int)ApplicationStatus.Accepted,
+            DateTime.UtcNow.AddDays(7),
+            durationMonths: 0,
+            leaseRegime: "OpenEnded",
+            isOpenEnded: true);
+    }
+
+    [Fact]
+    public void ValidateEarlyTermination_OpenEndedBefore6Months_ThrowsInvalidOperationException()
+    {
+        var lease = CreateTestLease(LeaseStatus.Active);
+        lease.LeaseRegime = nameof(LeaseRegime.OpenEnded);
+        lease.DurationMonths = 0;
+        lease.StartDate = DateTime.UtcNow.AddMonths(-3);
+        lease.EndDate = Lease.OpenEndedSentinelEndDate;
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            LeaseValidator.ValidateEarlyTermination(lease, lease.TenantId));
+        Assert.Contains("1100", ex.Message);
+    }
+
+    [Fact]
+    public void ValidateEarlyTermination_OpenEndedAfter6Months_DoesNotThrow()
+    {
+        var lease = CreateTestLease(LeaseStatus.Active);
+        lease.LeaseRegime = nameof(LeaseRegime.OpenEnded);
+        lease.DurationMonths = 0;
+        lease.StartDate = DateTime.UtcNow.AddMonths(-7);
+        lease.EndDate = Lease.OpenEndedSentinelEndDate;
+
+        LeaseValidator.ValidateEarlyTermination(lease, lease.TenantId);
+        Assert.Equal(120, LeaseValidator.GetTenantDenunciaNoticeDays(lease));
+    }
+
+    [Fact]
+    public void ValidateTenantOpenEndedDenuncia_With120DaysNotice_DoesNotThrow()
+    {
+        var now = DateTime.UtcNow;
+        var lease = CreateTestLease(LeaseStatus.Active);
+        lease.LeaseRegime = nameof(LeaseRegime.OpenEnded);
+        lease.DurationMonths = 0;
+        lease.StartDate = now.AddMonths(-8);
+        lease.EndDate = Lease.OpenEndedSentinelEndDate;
+
+        LeaseValidator.ValidateTenantOpenEndedDenuncia(lease, lease.TenantId, now.AddDays(120), now);
+    }
+
+    [Fact]
+    public void ValidateTenantOpenEndedDenuncia_WithLessThan120DaysNotice_ThrowsArgumentException()
+    {
+        var now = DateTime.UtcNow;
+        var lease = CreateTestLease(LeaseStatus.Active);
+        lease.LeaseRegime = nameof(LeaseRegime.OpenEnded);
+        lease.DurationMonths = 0;
+        lease.StartDate = now.AddMonths(-8);
+        lease.EndDate = Lease.OpenEndedSentinelEndDate;
+
+        var ex = Assert.Throws<ArgumentException>(() =>
+            LeaseValidator.ValidateTenantOpenEndedDenuncia(lease, lease.TenantId, now.AddDays(90), now));
+        Assert.Contains("1100", ex.Message);
+        Assert.Contains("120", ex.Message);
+    }
+
+    // --- B5: Licença de utilização no início de contratos oficiais (CC art. 1070.º) ---
+
+    [Fact]
+    public void ValidateUsageLicense_OfficialWithoutLicenseAndWithoutExemption_ThrowsInvalidOperationException()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            LeaseValidator.ValidateUsageLicense(true, null, "2020-01-01", "CML", false));
+        Assert.Contains("1070", ex.Message);
+    }
+
+    [Fact]
+    public void ValidateUsageLicense_OfficialWithPre1951Exemption_DoesNotThrow()
+    {
+        LeaseValidator.ValidateUsageLicense(true, null, null, null, true);
+    }
+
+    [Fact]
+    public void ValidateUsageLicense_OfficialWithCompleteLicense_DoesNotThrow()
+    {
+        LeaseValidator.ValidateUsageLicense(true, "LU-123/2020", "2020-01-15", "CML", false);
+    }
+
+    [Fact]
+    public void ValidateUsageLicense_InformalWithoutLicense_DoesNotThrow()
+    {
+        LeaseValidator.ValidateUsageLicense(false, null, null, null, false);
+    }
+
+    // --- A3: Teto de 2% em novos contratos (Art. 34.º Lei 56/2023) ---
+
+    [Fact]
+    public void ValidateNewContractRentCap_Within2Percent_DoesNotThrow()
+    {
+        LeaseValidator.ValidateNewContractRentCap(1020m, 1000m, 1.0m);
+    }
+
+    [Fact]
+    public void ValidateNewContractRentCap_Exceeds2Percent_ThrowsArgumentException()
+    {
+        var ex = Assert.Throws<ArgumentException>(() =>
+            LeaseValidator.ValidateNewContractRentCap(1021m, 1000m, 1.0m));
+        Assert.Contains("34.º", ex.Message);
+        Assert.Contains("56/2023", ex.Message);
+    }
 }

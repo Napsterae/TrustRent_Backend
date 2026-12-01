@@ -101,6 +101,10 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid?>("GuarantorUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("HousingPurpose")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<bool>("IsRegisteredWithTaxAuthority")
                         .HasColumnType("boolean");
 
@@ -141,6 +145,9 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<Guid>("PropertyId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("RegisteredLatePaymentNoticeSentAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("RenewalDate")
                         .HasColumnType("timestamp with time zone");
@@ -576,6 +583,9 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<DateTime>("SentAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("TerminationRequestId")
+                        .HasColumnType("uuid");
 
                     b.Property<DateTime?>("ViewedAt")
                         .HasColumnType("timestamp with time zone");

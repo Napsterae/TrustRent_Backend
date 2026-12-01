@@ -571,4 +571,427 @@ public class LeaseServiceTests
 
         context.Dispose();
     }
+
+    // --- B4 / B5 / A3: Lease initiation rules ---
+
+    private static ApplicationContext CreateValidAppContext(
+        Guid appId,
+        Guid propertyId,
+        Guid tenantId,
+        Guid landlordId,
+        int durationMonths = 12,
+        string? leaseRegime = "PermanentHousing",
+        bool hasOfficialContract = false,
+        decimal price = 1000m,
+        bool pre1951Exempt = false)
+        => new()
+        {
+            Id = appId,
+            PropertyId = propertyId,
+            TenantId = tenantId,
+            LandlordId = landlordId,
+            DurationMonths = durationMonths,
+            Status = (int)ApplicationStatus.Accepted,
+            Price = price,
+            Deposit = price,
+            AdvanceRentMonths = 0,
+            LeaseRegime = leaseRegime,
+            HasOfficialContract = hasOfficialContract,
+            UsageLicenseNumber = hasOfficialContract && !pre1951Exempt ? "LU-100/2020" : null,
+            UsageLicenseDate = hasOfficialContract && !pre1951Exempt ? "2020-02-10" : null,
+            UsageLicenseIssuer = hasOfficialContract && !pre1951Exempt ? "Câmara Municipal de Lisboa" : null,
+            UsageLicensePre1951Exempt = pre1951Exempt
+        };
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_NoDurationStipulated_DefaultsTo60Months()
+    {
+        var (service, context) = CreateService();
+        var appId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var startDate = DateTime.UtcNow.AddDays(10);
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
+            .ReturnsAsync(CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, durationMonths: 0));
+
+        var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = startDate
+        });
+
+        Assert.Equal(60, result.DurationMonths);
+        Assert.False(result.IsOpenEnded);
+        Assert.True(result.AllowsRenewal);
+        Assert.NotNull(result.EndDate);
+        Assert.Equal(startDate.AddMonths(60).ToUniversalTime().Date, result.EndDate!.Value.Date);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_DurationAbove30Years_ClampsTo360Months()
+    {
+        var (service, context) = CreateService();
+        var appId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var startDate = DateTime.UtcNow.AddDays(10);
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
+            .ReturnsAsync(CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, durationMonths: 420));
+
+        var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = startDate
+        });
+
+        Assert.Equal(360, result.DurationMonths);
+        Assert.NotNull(result.EndDate);
+        Assert.Equal(startDate.AddMonths(360).ToUniversalTime().Date, result.EndDate!.Value.Date);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_OpenEnded_SetsNoRenewalAndOpenEndedRegime()
+    {
+        var (service, context) = CreateService();
+        var appId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
+            .ReturnsAsync(CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, durationMonths: 0, leaseRegime: "PermanentHousing"));
+
+        var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = DateTime.UtcNow.AddDays(10),
+            IsOpenEnded = true
+        });
+
+        Assert.True(result.IsOpenEnded);
+        Assert.Equal("OpenEnded", result.DurationType);
+        Assert.Equal(nameof(LeaseRegime.OpenEnded), result.LeaseRegime);
+        Assert.Equal(0, result.DurationMonths);
+        Assert.False(result.AllowsRenewal);
+        Assert.Null(result.EndDate);
+
+        var persisted = await context.Leases.FindAsync(result.Id);
+        Assert.NotNull(persisted);
+        Assert.Equal(Lease.OpenEndedSentinelEndDate, persisted!.EndDate);
+        Assert.Equal("PermanentHousing", persisted.HousingPurpose);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_OfficialContractWithoutUsageLicenseOrExempt_ThrowsInvalidOperationException()
+    {
+        var (service, context) = CreateService();
+        var appId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var appCtx = CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, hasOfficialContract: true);
+        appCtx.UsageLicenseNumber = null;
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId)).ReturnsAsync(appCtx);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+            {
+                ProposedStartDate = DateTime.UtcNow.AddDays(10)
+            }));
+
+        Assert.Contains("1070", ex.Message);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_OfficialContractWithPre1951Exemption_Succeeds()
+    {
+        var (service, context) = CreateService();
+        var appId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var appCtx = CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, hasOfficialContract: true, pre1951Exempt: true);
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId)).ReturnsAsync(appCtx);
+
+        var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = DateTime.UtcNow.AddDays(10)
+        });
+
+        Assert.Equal("Official", result.ContractType);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_NoPriorLease_AllowsAnyRent()
+    {
+        var (service, context) = CreateService();
+        var appId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
+            .ReturnsAsync(CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, price: 2500m));
+
+        var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = DateTime.UtcNow.AddDays(10)
+        });
+
+        Assert.Equal(2500m, result.MonthlyRent);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_PriorLeaseEndedMoreThan5YearsAgo_NoRentCap()
+    {
+        var (service, context) = CreateService();
+        var propertyId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var appId = Guid.NewGuid();
+
+        context.Leases.Add(new Lease
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = propertyId,
+            TenantId = Guid.NewGuid(),
+            LandlordId = landlordId,
+            ApplicationId = Guid.NewGuid(),
+            Status = LeaseStatus.Expired,
+            MonthlyRent = 500m,
+            DurationMonths = 12,
+            StartDate = DateTime.UtcNow.AddYears(-7),
+            EndDate = DateTime.UtcNow.AddYears(-5).AddDays(-10)
+        });
+        await context.SaveChangesAsync();
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
+            .ReturnsAsync(CreateValidAppContext(appId, propertyId, Guid.NewGuid(), landlordId, price: 1200m));
+
+        var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = DateTime.UtcNow.AddDays(10)
+        });
+
+        Assert.Equal(1200m, result.MonthlyRent);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_PriorLeaseEndedWithin5Years_BlocksRentAbove2Percent()
+    {
+        var (service, context) = CreateService();
+        var propertyId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var appId = Guid.NewGuid();
+        var currentYear = DateTime.UtcNow.Year;
+
+        var priorLease = new Lease
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = propertyId,
+            TenantId = Guid.NewGuid(),
+            LandlordId = landlordId,
+            ApplicationId = Guid.NewGuid(),
+            Status = LeaseStatus.Expired,
+            MonthlyRent = 1000m,
+            DurationMonths = 12,
+            StartDate = new DateTime(currentYear, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            EndDate = DateTime.UtcNow.AddMonths(-1)
+        };
+        context.Leases.Add(priorLease);
+        await context.SaveChangesAsync();
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
+            .ReturnsAsync(CreateValidAppContext(appId, propertyId, Guid.NewGuid(), landlordId, price: 1050m));
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+            {
+                ProposedStartDate = DateTime.UtcNow.AddDays(10)
+            }));
+
+        Assert.Contains("34.º", ex.Message);
+        Assert.Contains("56/2023", ex.Message);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_PriorLeaseEndedWithin5Years_AllowsRentWithin2Percent()
+    {
+        var (service, context) = CreateService();
+        var propertyId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var appId = Guid.NewGuid();
+        var currentYear = DateTime.UtcNow.Year;
+
+        context.Leases.Add(new Lease
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = propertyId,
+            TenantId = Guid.NewGuid(),
+            LandlordId = landlordId,
+            ApplicationId = Guid.NewGuid(),
+            Status = LeaseStatus.TerminatedEarly,
+            MonthlyRent = 1000m,
+            DurationMonths = 12,
+            StartDate = new DateTime(currentYear, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            EndDate = DateTime.UtcNow.AddMonths(6),
+            UpdatedAt = DateTime.UtcNow.AddDays(-15)
+        });
+        await context.SaveChangesAsync();
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
+            .ReturnsAsync(CreateValidAppContext(appId, propertyId, Guid.NewGuid(), landlordId, price: 1020m));
+
+        var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = DateTime.UtcNow.AddDays(10)
+        });
+
+        Assert.Equal(1020m, result.MonthlyRent);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_PriorLeaseWithOmittedIneYears_Allows2PercentPlusAccumulatedIne()
+    {
+        var (service, context) = CreateService();
+        var propertyId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var appId = Guid.NewGuid();
+        var currentYear = DateTime.UtcNow.Year;
+
+        var priorLease = new Lease
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = propertyId,
+            TenantId = Guid.NewGuid(),
+            LandlordId = landlordId,
+            ApplicationId = Guid.NewGuid(),
+            Status = LeaseStatus.Expired,
+            MonthlyRent = 1000m,
+            DurationMonths = 24,
+            StartDate = new DateTime(currentYear - 2, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            EndDate = DateTime.UtcNow.AddDays(-5)
+        };
+        context.Leases.Add(priorLease);
+        await context.SaveChangesAsync();
+
+        var ineService = new IneCoefficientService();
+        var (omittedCoeff, _) = ineService.GetAccumulatedCoefficient(currentYear - 2);
+        var expectedMax = RentIncreaseRequest.CalculateNewRent(1000m, 1.02m * omittedCoeff);
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
+            .ReturnsAsync(CreateValidAppContext(appId, propertyId, Guid.NewGuid(), landlordId, price: expectedMax));
+
+        var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = DateTime.UtcNow.AddDays(10)
+        });
+
+        Assert.Equal(expectedMax, result.MonthlyRent);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_CancelledPriorLease_DoesNotTrigger2PercentCap()
+    {
+        var (service, context) = CreateService();
+        var propertyId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var appId = Guid.NewGuid();
+
+        context.Leases.Add(new Lease
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = propertyId,
+            TenantId = Guid.NewGuid(),
+            LandlordId = landlordId,
+            ApplicationId = Guid.NewGuid(),
+            Status = LeaseStatus.Cancelled,
+            MonthlyRent = 500m,
+            DurationMonths = 12,
+            StartDate = DateTime.UtcNow.AddMonths(-2),
+            EndDate = DateTime.UtcNow.AddMonths(10)
+        });
+        await context.SaveChangesAsync();
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
+            .ReturnsAsync(CreateValidAppContext(appId, propertyId, Guid.NewGuid(), landlordId, price: 1500m));
+
+        var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = DateTime.UtcNow.AddDays(10)
+        });
+
+        Assert.Equal(1500m, result.MonthlyRent);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_PriorLeaseWithCurrentYearIncrease_DoesNotDoubleCountCurrentYearIne()
+    {
+        var (service, context) = CreateService();
+        var propertyId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var appIdWithin = Guid.NewGuid();
+        var appIdAbove = Guid.NewGuid();
+        var currentYear = DateTime.UtcNow.Year;
+
+        var priorLease = new Lease
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = propertyId,
+            TenantId = Guid.NewGuid(),
+            LandlordId = landlordId,
+            ApplicationId = Guid.NewGuid(),
+            Status = LeaseStatus.Expired,
+            MonthlyRent = 1000m,
+            DurationMonths = 24,
+            StartDate = new DateTime(currentYear - 2, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            EndDate = DateTime.UtcNow.AddDays(-5)
+        };
+        context.Leases.Add(priorLease);
+        context.RentIncreaseRequests.Add(new RentIncreaseRequest
+        {
+            LeaseId = priorLease.Id,
+            RequestedById = landlordId,
+            CurrentRent = 978.09m,
+            ProposedRent = 1000m,
+            CoefficientApplied = 1.0224m,
+            CoefficientYear = currentYear,
+            Applied = true,
+            Status = "Effective",
+            EffectiveDate = DateTime.UtcNow.AddMonths(-3),
+            ContestationDeadline = DateTime.UtcNow.AddMonths(-3),
+            ProcessedAt = DateTime.UtcNow.AddMonths(-3)
+        });
+        await context.SaveChangesAsync();
+
+        // Apenas +2% (1020€) é permitido — o coeficiente INE do ano corrente já foi aplicado no contrato anterior.
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appIdWithin))
+            .ReturnsAsync(CreateValidAppContext(appIdWithin, propertyId, Guid.NewGuid(), landlordId, price: 1020m));
+        var okResult = await service.InitiateLeaseProcedureAsync(appIdWithin, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = DateTime.UtcNow.AddDays(10)
+        });
+        Assert.Equal(1020m, okResult.MonthlyRent);
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appIdAbove))
+            .ReturnsAsync(CreateValidAppContext(appIdAbove, propertyId, Guid.NewGuid(), landlordId, price: 1021m));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.InitiateLeaseProcedureAsync(appIdAbove, landlordId, new InitiateLeaseProcedureDto
+            {
+                ProposedStartDate = DateTime.UtcNow.AddDays(10)
+            }));
+
+        context.Dispose();
+    }
 }

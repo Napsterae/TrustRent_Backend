@@ -62,6 +62,46 @@ public class BreachResolutionInfoDto
 }
 
 /// <summary>
+/// Um atraso (além da tolerância, Art. 1041.º n.º 2 CC) contabilizado para o fundamento de
+/// repetição de atrasos (Art. 1083.º n.º 4 CC).
+/// </summary>
+public class ArrearsLateEventDto
+{
+    /// <summary> Período de faturação no formato "yyyy-MM". </summary>
+    public string Period { get; set; } = string.Empty;
+
+    public int Year { get; set; }
+    public int Month { get; set; }
+
+    /// <summary> Data de vencimento da renda. </summary>
+    public DateTime DueDate { get; set; }
+
+    /// <summary> Fim do período de tolerância (vencimento + 8 dias por defeito). </summary>
+    public DateTime GraceDeadline { get; set; }
+
+    /// <summary> Data do pagamento que liquidou o período (null se continua por pagar). </summary>
+    public DateTime? PaidAt { get; set; }
+
+    /// <summary> True se o período continua por pagar (mora atual). </summary>
+    public bool StillUnpaid { get; set; }
+}
+
+/// <summary>
+/// Fundamento da resolução por incumprimento por falta de pagamento (Art. 1083.º CC).
+/// </summary>
+public enum BreachResolutionGround
+{
+    /// <summary> Art. 1083.º n.º 3 CC: 3 ou mais meses de rendas em mora. </summary>
+    ArrearsMonths = 0,
+
+    /// <summary>
+    /// Art. 1083.º n.º 4 CC: repetição de atrasos — mais de 4 atrasos além da tolerância
+    /// em 12 meses, com aviso escrito por registo enviado após o 3.º atraso (n.º 6).
+    /// </summary>
+    LateFrequency = 1
+}
+
+/// <summary>
 /// Mapa de rendas em atraso (mora) de um contrato — CC arts. 1041.º, 1083.º e 1084.º.
 /// </summary>
 public class ArrearsLedgerDto
@@ -98,7 +138,7 @@ public class ArrearsLedgerDto
     /// <summary>Art. 1041.º n.º 4 CC: com rendas + indemnização em atraso, o senhorio pode recusar rendas subsequentes.</summary>
     public bool LandlordMayRefuseSubsequentRent { get; set; }
 
-    /// <summary>Art. 1083.º n.º 2 a) CC: ≥3 meses de rendas em mora = justa causa para resolução.</summary>
+    /// <summary>Art. 1083.º n.º 3 CC: ≥3 meses de rendas em mora = justa causa para resolução.</summary>
     public bool IsResolutionEligible { get; set; }
 
     /// <summary>Art. 1084.º CC: a sanação só pode ser usada uma vez por contrato.</summary>
@@ -109,6 +149,24 @@ public class ArrearsLedgerDto
     public DateTime? CureDeadline { get; set; }
 
     public BreachResolutionInfoDto? PendingBreachResolution { get; set; }
+
+    /// <summary>
+    /// Art. 1083.º n.º 4 e n.º 6 CC: atrasos além do período de tolerância contabilizados na janela
+    /// rolante de 12 meses (inclui períodos pagos depois de a tolerância expirar).
+    /// </summary>
+    public int LateEvents12Months { get; set; }
+
+    /// <summary> Detalhe dos atrasos contabilizados na janela rolante de 12 meses. </summary>
+    public List<ArrearsLateEventDto> LateEvents { get; set; } = new();
+
+    /// <summary> Data do aviso escrito por registo (Art. 1083.º n.º 6 CC). Null se ainda não enviado. </summary>
+    public DateTime? RegisteredNoticeSentAt { get; set; }
+
+    /// <summary>
+    /// Art. 1083.º n.º 4 CC: mais de 4 atrasos em 12 meses E aviso escrito por registo
+    /// enviado após o 3.º atraso — fundamento de resolução por repetição de atrasos.
+    /// </summary>
+    public bool FrequencyResolutionEligible { get; set; }
 
     public List<ArrearsPeriodDto> Periods { get; set; } = new();
 }

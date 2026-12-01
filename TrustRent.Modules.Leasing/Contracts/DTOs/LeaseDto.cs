@@ -3,6 +3,7 @@ namespace TrustRent.Modules.Leasing.Contracts.DTOs;
 public class InitiateLeaseProcedureDto
 {
     public DateTime ProposedStartDate { get; set; }
+    public bool IsOpenEnded { get; set; } = false;
 }
 
 public class ConfirmLeaseStartDateDto

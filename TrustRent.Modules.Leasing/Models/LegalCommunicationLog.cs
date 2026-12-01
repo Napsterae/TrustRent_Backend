@@ -43,6 +43,9 @@ public class LegalCommunicationLog
     /// <summary>ID da renovação associada, se aplicável.</summary>
     public Guid? RenewalNotificationId { get; set; }
 
+    /// <summary>ID do pedido de terminação associado, se aplicável.</summary>
+    public Guid? TerminationRequestId { get; set; }
+
     /// <summary>Se foi também enviado por email.</summary>
     public bool EmailSent { get; set; } = false;
     public DateTime? EmailSentAt { get; set; }

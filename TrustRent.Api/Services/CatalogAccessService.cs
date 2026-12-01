@@ -64,6 +64,7 @@ public class CatalogAccessService : ICatalogAccessService
                 UsageLicenseNumber = a.Property.UsageLicenseNumber,
                 UsageLicenseDate = a.Property.UsageLicenseDate,
                 UsageLicenseIssuer = a.Property.UsageLicenseIssuer,
+                UsageLicensePre1951Exempt = a.Property.UsageLicensePre1951Exempt,
                 EnergyCertificateNumber = a.Property.EnergyCertificateNumber,
                 EnergyClass = a.Property.EnergyClass,
                 PropertyTitle = a.Property.Title,

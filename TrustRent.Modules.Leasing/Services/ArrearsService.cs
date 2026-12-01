@@ -24,7 +24,10 @@ namespace TrustRent.Modules.Leasing.Services;
 ///   (Lease:LatePaymentIndemnityEnabled, por defeito ON) para computação/exibição.
 /// - Art. 1041.º n.º 4 CC: com rendas + indemnização em atraso, o senhorio pode recusar
 ///   rendas subsequentes (exposto como indicador LandlordMayRefuseSubsequentRent).
-/// - Art. 1083.º n.º 2 a) CC: ≥3 meses de rendas em mora = justa causa de resolução.
+/// - Art. 1083.º n.º 3 CC: ≥3 meses de rendas em mora = justa causa de resolução.
+/// - Art. 1083.º n.º 4 e n.º 6 CC: repetição de atrasos além da tolerância (mais de 4 em 12 meses)
+///   com aviso escrito por registo após o 3.º atraso (n.º 6) = justa causa de resolução. O contador
+///   rolante de atrasos e o aviso por registo são mantidos por este serviço.
 /// - Art. 1084.º CC: sanação da resolução extrajudicial pagando as rendas em atraso dentro
 ///   de 1 mês — usável UMA vez por contrato (Lease.BreachCureUsed). A indemnização legal de
 ///   20% (Art. 1041.º n.º 1 CC) é calculada e apresentada a título informativo.
@@ -50,6 +53,9 @@ public partial class ArrearsService : IArrearsService
     private readonly bool _indemnityEnabled;
     private readonly int _resolutionArrearsMonths;
     private readonly int _cureDays;
+    private readonly int _frequencyWindowMonths;
+    private readonly int _frequencyMaxEvents;
+    private readonly int _frequencyNoticeThreshold;
 
     [GeneratedRegex(@"_(\d{4})-(\d{2})(?:_|$)", RegexOptions.CultureInvariant)]
     private static partial Regex IdempotencyPeriodRegex();
@@ -69,6 +75,9 @@ public partial class ArrearsService : IArrearsService
         _indemnityEnabled = configuration.GetValue("Lease:LatePaymentIndemnityEnabled", true);
         _resolutionArrearsMonths = configuration.GetValue("Lease:BreachResolutionArrearsMonths", 3);
         _cureDays = configuration.GetValue("Lease:BreachCureDays", 30);
+        _frequencyWindowMonths = configuration.GetValue("Lease:LateFrequencyWindowMonths", 12);
+        _frequencyMaxEvents = configuration.GetValue("Lease:LateFrequencyMaxEvents", 4);
+        _frequencyNoticeThreshold = configuration.GetValue("Lease:LateFrequencyNoticeThreshold", 3);
     }
 
     // ===================================================================
@@ -150,6 +159,15 @@ public partial class ArrearsService : IArrearsService
 
             var latestSucceeded = periodSucceeded.FirstOrDefault();
 
+            // Art. 1083.º n.º 4 e n.º 6 CC: um período conta como "atraso" quando a tolerância expirou
+            // sem pagamento integral — incluindo períodos pagos só depois de a tolerância expirar.
+            var graceDeadline = dueDate.AddDays(_graceDays);
+            var paidByGrace = isSplitConfigured
+                ? expectedPayers.All(payer => periodSucceeded.Any(p =>
+                    p.TenantId == payer.TenantId && (p.PaidAt ?? p.CreatedAt).Date <= graceDeadline))
+                : periodSucceeded.Any(p => (p.PaidAt ?? p.CreatedAt).Date <= graceDeadline);
+            var isLateEvent = !paidByGrace && asOf > graceDeadline;
+
             // Art. 1041.º n.º 2 CC: pagamento dentro da tolerância extingue a penalidade.
             // Dia 8 após o vencimento ainda extingue; a partir do dia 9 há mora.
             var isLate = !paid && asOf > dueDate.AddDays(_graceDays);
@@ -187,6 +205,20 @@ public partial class ArrearsService : IArrearsService
                     ledger.TotalArrearsAmount += lease.MonthlyRent;
                 }
             }
+
+            if (isLateEvent && graceDeadline > asOf.AddMonths(-_frequencyWindowMonths))
+            {
+                ledger.LateEvents.Add(new ArrearsLateEventDto
+                {
+                    Period = $"{year:D4}-{month:D2}",
+                    Year = year,
+                    Month = month,
+                    DueDate = dueDate,
+                    GraceDeadline = graceDeadline,
+                    PaidAt = paid ? (latestSucceeded?.PaidAt ?? latestSucceeded?.CreatedAt) : null,
+                    StillUnpaid = !paid
+                });
+            }
         }
 
         // Sequência atual de meses consecutivos sem pagamento, contada do mês mais recente.
@@ -207,8 +239,16 @@ public partial class ArrearsService : IArrearsService
         // recusar rendas subsequentes.
         ledger.LandlordMayRefuseSubsequentRent = ledger.IsLate;
 
-        // Art. 1083.º n.º 2 a) CC: ≥3 meses de rendas em mora = justa causa de resolução.
+        // Art. 1083.º n.º 3 CC: ≥3 meses de rendas em mora = justa causa de resolução.
         ledger.IsResolutionEligible = ledger.LateUnpaidMonths >= _resolutionArrearsMonths;
+
+        // Art. 1083.º n.º 4 e n.º 6 CC: contador rolante de atrasos (12 meses) e elegibilidade da
+        // resolução por repetição de atrasos — mais de 4 atrasos E aviso escrito por registo (n.º 6).
+        ledger.LateEvents12Months = ledger.LateEvents.Count;
+        ledger.RegisteredNoticeSentAt = lease.RegisteredLatePaymentNoticeSentAt;
+        ledger.FrequencyResolutionEligible =
+            ledger.LateEvents12Months > _frequencyMaxEvents
+            && lease.RegisteredLatePaymentNoticeSentAt != null;
 
         return ledger;
     }
@@ -322,6 +362,52 @@ public partial class ArrearsService : IArrearsService
                 changed = true;
             }
 
+            // Art. 1083.º n.º 6 CC: após o 3.º atraso além da tolerância em 12 meses, regista-se o
+            // aviso escrito por registo ao inquilino — pré-requisito da resolução por repetição de
+            // atrasos (n.º 4). Enviado uma única vez por contrato.
+            if (ledger.LateEvents12Months >= _frequencyNoticeThreshold
+                && lease.RegisteredLatePaymentNoticeSentAt == null)
+            {
+                var noticeAt = now;
+                lease.RegisteredLatePaymentNoticeSentAt = noticeAt;
+                lease.UpdatedAt = noticeAt;
+                changed = true;
+
+                var noticeContent = "Aviso escrito por registo (Art. 1083.º n.º 6 do Código Civil). " +
+                    $"O senhorio comunica que o pagamento da renda esteve em atraso por mais de {_graceDays} dias " +
+                    $"em {ledger.LateEvents12Months} períodos de faturação nos últimos {_frequencyWindowMonths} meses. " +
+                    "Nos termos do Art. 1083.º n.º 4 do Código Civil, a repetição de atrasos em mais de 4 períodos " +
+                    "nos 12 meses seguintes constitui justa causa para a resolução do contrato.";
+
+                _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
+                {
+                    LeaseId = lease.Id,
+                    CommunicationType = "LatePaymentRegisteredNotice",
+                    SenderId = lease.LandlordId,
+                    RecipientId = lease.TenantId,
+                    Content = noticeContent,
+                    SentAt = noticeAt,
+                    SenderIpAddress = "system",
+                    ContentHash = ComputeSha256(noticeContent)
+                });
+
+                await _notificationService.SendNotificationAsync(
+                    lease.TenantId, "LatePaymentRegisteredNotice",
+                    "Aviso por registo (Art. 1083.º n.º 6 CC): o pagamento da renda esteve em atraso para além do " +
+                    $"período de tolerância em {ledger.LateEvents12Months} períodos nos últimos {_frequencyWindowMonths} meses. " +
+                    "A repetição de atrasos pode fundamentar a resolução do contrato (Art. 1083.º n.º 4 CC).",
+                    lease.Id);
+                await _notificationService.SendNotificationAsync(
+                    lease.LandlordId, "LatePaymentRegisteredNotice",
+                    "Aviso escrito por registo registado no contrato (Art. 1083.º n.º 6 CC). " +
+                    "Com mais de 4 atrasos em 12 meses podes resolver o contrato por repetição de atrasos (Art. 1083.º n.º 4 CC).",
+                    lease.Id);
+
+                _logger.LogInformation(
+                    "Lease {LeaseId}: aviso escrito por registo (Art. 1083.º n.º 6 CC) registado apos {Events} atrasos",
+                    lease.Id, ledger.LateEvents12Months);
+            }
+
             if (ledger.IsLate)
             {
                 // Início da mora: dia seguinte ao fim da tolerância do primeiro mês em mora.
@@ -384,7 +470,8 @@ public partial class ArrearsService : IArrearsService
     // ===================================================================
 
     public async Task<LeaseTerminationRequest> RequestBreachResolutionAsync(Guid leaseId, Guid requestedBy,
-        string? reason, string? requesterIpAddress, string? requesterUserAgent, bool isAdmin = false)
+        string? reason, string? requesterIpAddress, string? requesterUserAgent, bool isAdmin = false,
+        BreachResolutionGround ground = BreachResolutionGround.ArrearsMonths)
     {
         var lease = await _db.Leases.FirstOrDefaultAsync(l => l.Id == leaseId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
@@ -403,36 +490,75 @@ public partial class ArrearsService : IArrearsService
         var payments = await GetMonthlyPaymentsAsync(leaseId);
         var ledger = ComputeLedger(lease, payments, DateTime.UtcNow.Date);
 
-        if (!ledger.IsResolutionEligible)
+        var isFrequencyGround = ground == BreachResolutionGround.LateFrequency;
+
+        if (isFrequencyGround && !ledger.FrequencyResolutionEligible)
             throw new InvalidOperationException(
-                $"Nos termos do Art. 1083.º n.º 2 a) do Código Civil, a resolução por incumprimento exige " +
+                $"Nos termos do Art. 1083.º n.º 4 do Código Civil, a resolução por repetição de atrasos exige " +
+                $"mais de {_frequencyMaxEvents} atrasos superiores a {_graceDays} dias em {_frequencyWindowMonths} meses, " +
+                $"com aviso escrito por registo (Art. 1083.º n.º 6 CC). Atualmente há {ledger.LateEvents12Months} " +
+                $"atraso(s) e o aviso por registo " +
+                (lease.RegisteredLatePaymentNoticeSentAt.HasValue
+                    ? "já foi enviado."
+                    : "ainda não foi enviado."));
+
+        if (!isFrequencyGround && !ledger.IsResolutionEligible)
+            throw new InvalidOperationException(
+                $"Nos termos do Art. 1083.º n.º 3 do Código Civil, a resolução por incumprimento exige " +
                 $"pelo menos {_resolutionArrearsMonths} meses de rendas em mora. Atualmente há {ledger.LateUnpaidMonths} " +
                 $"mês(es) em mora (período de tolerância de {_graceDays} dias, Art. 1041.º n.º 2 CC).");
 
         var now = DateTime.UtcNow;
-        var cureDeadline = lease.BreachCureUsed ? (DateTime?)null : now.AddDays(_cureDays);
+
+        // Decisão de implementação: a resolução por repetição de atrasos (Art. 1083.º n.º 4 CC)
+        // não abre o prazo de sanação de 1 mês do Art. 1084.º CC — o direito de sanação única por
+        // contrato fica reservado ao fundamento de ≥3 meses de rendas em mora (n.º 3).
+        var cureDeadline = isFrequencyGround || lease.BreachCureUsed ? (DateTime?)null : now.AddDays(_cureDays);
         var effectiveTerminationDate = cureDeadline ?? now;
 
-        // Prova documental do incumprimento: meses, valores e datas do mapa de mora.
-        var evidence = new
-        {
-            ComputedAt = now,
-            GraceDays = _graceDays,
-            LateMonths = ledger.LateUnpaidMonths,
-            TotalArrears = ledger.TotalArrearsAmount,
-            IndemnityPercent = ledger.IndemnityPercent,
-            IndemnityAmount = ledger.IndemnityAmount,
-            CureEligible = !lease.BreachCureUsed,
-            Months = ledger.Periods.Where(p => p.IsLate).Select(p => new
+        // Prova documental do incumprimento: meses, valores e datas do mapa de mora
+        // (fundamento n.º 3) ou registo de atrasos repetidos (fundamento n.º 4).
+        object evidence = isFrequencyGround
+            ? (object)new
             {
-                Period = $"{p.Year:D4}-{p.Month:D2}",
-                p.Year,
-                p.Month,
-                p.DueDate,
-                p.AmountDue,
-                p.DaysOverdue
-            })
-        };
+                ComputedAt = now,
+                Ground = ground.ToString(),
+                WindowMonths = _frequencyWindowMonths,
+                MaxEvents = _frequencyMaxEvents,
+                GraceDays = _graceDays,
+                LateEvents12Months = ledger.LateEvents12Months,
+                RegisteredNoticeSentAt = lease.RegisteredLatePaymentNoticeSentAt,
+                Events = ledger.LateEvents.Select(e => new
+                {
+                    e.Period,
+                    e.Year,
+                    e.Month,
+                    e.DueDate,
+                    e.GraceDeadline,
+                    e.PaidAt,
+                    e.StillUnpaid
+                })
+            }
+            : (object)new
+            {
+                ComputedAt = now,
+                Ground = ground.ToString(),
+                GraceDays = _graceDays,
+                LateMonths = ledger.LateUnpaidMonths,
+                TotalArrears = ledger.TotalArrearsAmount,
+                IndemnityPercent = ledger.IndemnityPercent,
+                IndemnityAmount = ledger.IndemnityAmount,
+                CureEligible = !lease.BreachCureUsed,
+                Months = ledger.Periods.Where(p => p.IsLate).Select(p => new
+                {
+                    Period = $"{p.Year:D4}-{p.Month:D2}",
+                    p.Year,
+                    p.Month,
+                    p.DueDate,
+                    p.AmountDue,
+                    p.DaysOverdue
+                })
+            };
 
         var request = new LeaseTerminationRequest
         {
@@ -458,31 +584,44 @@ public partial class ArrearsService : IArrearsService
 
         var cureHistoryClause = cureDeadline.HasValue
             ? $"Prazo de sanação até {cureDeadline.Value:dd/MM/yyyy} (Art. 1084.º CC)."
-            : "Direito de sanação já utilizado anteriormente neste contrato (Art. 1084.º CC).";
+            : isFrequencyGround
+                ? "Fundamento por repetição de atrasos — sem prazo de sanação (Art. 1083.º n.º 4 CC)."
+                : "Direito de sanação já utilizado anteriormente neste contrato (Art. 1084.º CC).";
 
         _db.LeaseHistories.Add(new LeaseHistory
         {
             LeaseId = leaseId,
             ActorId = requestedBy,
             Action = "BreachResolutionRequested",
-            Message = $"Resolução por incumprimento comunicada (Art. 1083.º n.º 2 a) CC): " +
-                $"{ledger.LateUnpaidMonths} meses de rendas em mora, {ledger.TotalArrearsAmount:F2}€ em atraso. " +
-                cureHistoryClause
+            Message = isFrequencyGround
+                ? $"Resolução por incumprimento comunicada (Art. 1083.º n.º 4 CC): {ledger.LateEvents12Months} atrasos " +
+                  $"superiores a {_graceDays} dias em {_frequencyWindowMonths} meses, com aviso escrito por registo (Art. 1083.º n.º 6 CC)."
+                : $"Resolução por incumprimento comunicada (Art. 1083.º n.º 3 CC): " +
+                  $"{ledger.LateUnpaidMonths} meses de rendas em mora, {ledger.TotalArrearsAmount:F2}€ em atraso. " +
+                  cureHistoryClause
         });
 
-        var cureNoticeClause = cureDeadline.HasValue
-            ? $"Sanação (Art. 1084.º CC): o inquilino pode evitar a resolução regularizando as rendas em atraso " +
-              $"até {cureDeadline.Value:dd/MM/yyyy}. Este direito de sanação só pode ser usado uma vez no contrato. " +
-              $"Sem sanação, a resolução produz efeitos a partir de {cureDeadline.Value:dd/MM/yyyy}."
-            : "O direito de sanação já foi utilizado anteriormente neste contrato (Art. 1084.º CC) e não pode ser exercido novamente.";
+        var cureNoticeClause = isFrequencyGround
+            ? "Fundamento por repetição de atrasos (Art. 1083.º n.º 4 CC): a resolução produz efeitos na data comunicada, sem prazo de sanação."
+            : cureDeadline.HasValue
+                ? $"Sanação (Art. 1084.º CC): o inquilino pode evitar a resolução regularizando as rendas em atraso " +
+                  $"até {cureDeadline.Value:dd/MM/yyyy}. Este direito de sanação só pode ser usado uma vez no contrato. " +
+                  $"Sem sanação, a resolução produz efeitos a partir de {cureDeadline.Value:dd/MM/yyyy}."
+                : "O direito de sanação já foi utilizado anteriormente neste contrato (Art. 1084.º CC) e não pode ser exercido novamente.";
 
-        var content = $"Resolução do contrato por incumprimento (Art. 1083.º n.º 2 a) do Código Civil). " +
-            $"O senhorio comunica a resolução do contrato com fundamento em {ledger.LateUnpaidMonths} meses de rendas em mora " +
-            $"({ledger.TotalArrearsAmount:F2}€ em atraso). " +
-            (ledger.IndemnityAmount > 0
-                ? $"É devida indemnização legal de {ledger.IndemnityPercent:F0}% ({ledger.IndemnityAmount:F2}€), Art. 1041.º n.º 1 CC. "
-                : string.Empty) +
-            cureNoticeClause;
+        var content = isFrequencyGround
+            ? $"Resolução do contrato por incumprimento (Art. 1083.º n.º 4 do Código Civil). " +
+              $"O senhorio comunica a resolução com fundamento na repetição de atrasos: {ledger.LateEvents12Months} períodos " +
+              $"com pagamento para além do período de tolerância de {_graceDays} dias, nos últimos {_frequencyWindowMonths} meses, " +
+              $"com aviso escrito por registo enviado após o 3.º atraso (Art. 1083.º n.º 6 CC). " +
+              $"A resolução produz efeitos a partir de {effectiveTerminationDate:dd/MM/yyyy}."
+            : $"Resolução do contrato por incumprimento (Art. 1083.º n.º 3 do Código Civil). " +
+              $"O senhorio comunica a resolução do contrato com fundamento em {ledger.LateUnpaidMonths} meses de rendas em mora " +
+              $"({ledger.TotalArrearsAmount:F2}€ em atraso). " +
+              (ledger.IndemnityAmount > 0
+                  ? $"É devida indemnização legal de {ledger.IndemnityPercent:F0}% ({ledger.IndemnityAmount:F2}€), Art. 1041.º n.º 1 CC. "
+                  : string.Empty) +
+              cureNoticeClause;
 
         _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
         {
@@ -499,23 +638,29 @@ public partial class ArrearsService : IArrearsService
 
         await _db.SaveChangesAsync();
 
-        var tenantNotification = cureDeadline.HasValue
-            ? $"O senhorio comunicou a resolução do contrato por incumprimento ({ledger.LateUnpaidMonths} meses de renda em atraso). " +
-              $"Podes sanar a resolução pagando as rendas em atraso até {cureDeadline.Value:dd/MM/yyyy} (Art. 1084.º CC)."
-            : $"O senhorio comunicou a resolução do contrato por incumprimento ({ledger.LateUnpaidMonths} meses de renda em atraso). " +
-              "O direito de sanação já foi utilizado neste contrato (Art. 1084.º CC).";
+        var tenantNotification = isFrequencyGround
+            ? $"O senhorio comunicou a resolução do contrato por incumprimento ({ledger.LateEvents12Months} atrasos de renda " +
+              "para além do período de tolerância em 12 meses — Art. 1083.º n.º 4 CC)."
+            : cureDeadline.HasValue
+                ? $"O senhorio comunicou a resolução do contrato por incumprimento ({ledger.LateUnpaidMonths} meses de renda em atraso). " +
+                  $"Podes sanar a resolução pagando as rendas em atraso até {cureDeadline.Value:dd/MM/yyyy} (Art. 1084.º CC)."
+                : $"O senhorio comunicou a resolução do contrato por incumprimento ({ledger.LateUnpaidMonths} meses de renda em atraso). " +
+                  "O direito de sanação já foi utilizado neste contrato (Art. 1084.º CC).";
 
         await _notificationService.SendNotificationAsync(lease.TenantId, "BreachResolution", tenantNotification, leaseId);
 
-        var landlordNotification = cureDeadline.HasValue
-            ? $"Resolução por incumprimento registada. Sem sanação do inquilino até {cureDeadline.Value:dd/MM/yyyy}, " +
-              "o contrato termina nessa data."
-            : "Resolução por incumprimento registada (direito de sanação já utilizado anteriormente neste contrato).";
+        var landlordNotification = isFrequencyGround
+            ? "Resolução por incumprimento registada (repetição de atrasos — Art. 1083.º n.º 4 CC). O contrato termina na data comunicada."
+            : cureDeadline.HasValue
+                ? $"Resolução por incumprimento registada. Sem sanação do inquilino até {cureDeadline.Value:dd/MM/yyyy}, " +
+                  "o contrato termina nessa data."
+                : "Resolução por incumprimento registada (direito de sanação já utilizado anteriormente neste contrato).";
 
         await _notificationService.SendNotificationAsync(lease.LandlordId, "BreachResolution", landlordNotification, leaseId);
 
-        _logger.LogInformation("Breach resolution requested for lease {LeaseId} by {ActorRole} {ActorId} — {Months} months in mora",
-            leaseId, isAdmin ? "admin" : "landlord", requestedBy, ledger.LateUnpaidMonths);
+        _logger.LogInformation(
+            "Breach resolution ({Ground}) requested for lease {LeaseId} by {ActorRole} {ActorId} — {Months} months in mora, {Events} late events in window",
+            leaseId, ground, isAdmin ? "admin" : "landlord", requestedBy, ledger.LateUnpaidMonths, ledger.LateEvents12Months);
 
         return request;
     }

@@ -12,8 +12,10 @@ public class LeaseDto
     public Guid? GuarantorRecordId { get; set; }
     public int RequiredSignaturesCount { get; set; }
     public DateTime StartDate { get; set; }
-    public DateTime EndDate { get; set; }
+    public DateTime? EndDate { get; set; }
     public int DurationMonths { get; set; }
+    public bool IsOpenEnded { get; set; }
+    public string DurationType { get; set; } = "FixedTerm"; // "FixedTerm" | "OpenEnded"
     public bool AllowsRenewal { get; set; }
     public DateTime? RenewalDate { get; set; }
     public decimal MonthlyRent { get; set; }
