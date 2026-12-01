@@ -333,6 +333,10 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("TenantNif")
+                        .HasMaxLength(9)
+                        .HasColumnType("character varying(9)");
+
                     b.Property<string>("TenantProposedDates")
                         .IsRequired()
                         .HasColumnType("text");
@@ -805,6 +809,12 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<string>("UsageLicenseNumber")
                         .HasMaxLength(400)
                         .HasColumnType("character varying(400)");
+
+                    b.Property<bool>("UsageLicensePre1951Exempt")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("UsageLicensePre1951Proof")
+                        .HasColumnType("text");
 
                     b.Property<string>("WaterPaidBy")
                         .IsRequired()

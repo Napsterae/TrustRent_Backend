@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Catalog.Models;
+using TrustRent.Modules.Catalog.Services;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
 
@@ -13,10 +15,17 @@ namespace TrustRent.Api.Services;
 public class CatalogAccessService : ICatalogAccessService
 {
     private readonly CatalogDbContext _catalogDb;
+    private readonly INotificationService? _notificationService;
+    private readonly ILogger<CatalogAccessService>? _logger;
 
-    public CatalogAccessService(CatalogDbContext catalogDb)
+    public CatalogAccessService(
+        CatalogDbContext catalogDb,
+        INotificationService? notificationService = null,
+        ILogger<CatalogAccessService>? logger = null)
     {
         _catalogDb = catalogDb;
+        _notificationService = notificationService;
+        _logger = logger;
     }
 
     public async Task<ApplicationContext?> GetApplicationContextAsync(Guid applicationId)
@@ -29,6 +38,7 @@ public class CatalogAccessService : ICatalogAccessService
                 Id = a.Id,
                 PropertyId = a.PropertyId,
                 TenantId = a.TenantId,
+                TenantNif = a.TenantNif,
                 DurationMonths = a.DurationMonths,
                 Status = (int)a.Status,
                 LandlordId = a.Property!.LandlordId,
@@ -118,6 +128,13 @@ public class CatalogAccessService : ICatalogAccessService
         // lease cancelled after acceptance would leave the property delisted forever (orphan
         // delisted property). Only release when this application's tenant is the one currently
         // assigned to the property, so we never free a property that belongs to another tenant.
+        // Re-run the legal publication gate before re-listing so expired energy certificates or
+        // missing documents never leak back into public listings.
+        string? relistBlockedReason = null;
+        Guid? relistBlockedLandlordId = null;
+        Guid? relistBlockedPropertyId = null;
+        string? relistBlockedPropertyTitle = null;
+
         if (newStatus == (int)ApplicationStatus.Rejected)
         {
             var property = await _catalogDb.Properties
@@ -126,12 +143,46 @@ public class CatalogAccessService : ICatalogAccessService
             if (property != null && property.TenantId == application.TenantId)
             {
                 property.TenantId = null;
-                property.IsPublic = true;
                 property.UpdatedAt = DateTime.UtcNow;
+
+                try
+                {
+                    PropertyPublicationValidator.ValidatePublication(property);
+                    property.IsPublic = true;
+                }
+                catch (InvalidOperationException ex)
+                {
+                    property.IsPublic = false;
+                    relistBlockedReason = ex.Message;
+                    relistBlockedLandlordId = property.LandlordId;
+                    relistBlockedPropertyId = property.Id;
+                    relistBlockedPropertyTitle = property.Title;
+
+                    application.History.Add(new ApplicationHistory
+                    {
+                        ApplicationId = applicationId,
+                        ActorId = actorId,
+                        Action = "Republicação Bloqueada",
+                        Message = ex.Message
+                    });
+
+                    _logger?.LogWarning(
+                        "Property {PropertyId} kept private after application {ApplicationId} rejection: {Reason}",
+                        property.Id, applicationId, ex.Message);
+                }
             }
         }
 
         await _catalogDb.SaveChangesAsync();
+
+        if (relistBlockedReason != null && relistBlockedLandlordId.HasValue && relistBlockedPropertyId.HasValue && _notificationService != null)
+        {
+            await _notificationService.SendNotificationAsync(
+                relistBlockedLandlordId.Value,
+                "property",
+                $"O imóvel \"{relistBlockedPropertyTitle}\" permaneceu privado após o cancelamento: {relistBlockedReason}",
+                relistBlockedPropertyId.Value);
+        }
     }
 
     public async Task SetPropertyTenantAsync(Guid propertyId, Guid tenantId)

@@ -131,6 +131,8 @@ public class CatalogDbContext : DbContext
 
             builder.Property(a => a.EmploymentType).HasConversion<int>();
             builder.Property(a => a.IncomeValidationMethod).HasConversion<int>();
+            builder.Property(a => a.TenantNif).HasMaxLength(9);
+
             builder.Property(a => a.EmployerName).HasMaxLength(200);
             builder.Property(a => a.EmployerNif).HasMaxLength(9);
 

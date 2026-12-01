@@ -79,6 +79,7 @@ public class ApplicationServiceTests
         var dto = new SubmitApplicationDto
         {
             Message = "I'm interested in this property",
+            TenantNif = "234567899",
             WantsVisit = true,
             DurationMonths = 12,
             SelectedDates = new List<string> { "2025-02-01", "2025-02-05" }
@@ -110,6 +111,7 @@ public class ApplicationServiceTests
         var ex = await Assert.ThrowsAsync<Exception>(() => service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
         {
             Message = "I'm interested in this property",
+            TenantNif = "234567899",
             DurationMonths = 60
         }));
 
@@ -130,6 +132,7 @@ public class ApplicationServiceTests
         var result = await service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
         {
             Message = "I'm interested in this property",
+            TenantNif = "234567899",
             DurationMonths = 9
         });
 
@@ -151,6 +154,7 @@ public class ApplicationServiceTests
         var ex = await Assert.ThrowsAsync<Exception>(() => service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
         {
             Message = "I'm interested in this property",
+            TenantNif = "234567899",
             DurationMonths = 6
         }));
 
@@ -164,7 +168,7 @@ public class ApplicationServiceTests
     {
         var (service, context) = CreateService();
 
-        var dto = new SubmitApplicationDto { Message = "Test", DurationMonths = 12 };
+        var dto = new SubmitApplicationDto { Message = "Test", TenantNif = "234567899", DurationMonths = 12 };
 
         await Assert.ThrowsAsync<Exception>(
             () => service.SubmitApplicationAsync(Guid.NewGuid(), Guid.NewGuid(), dto));
@@ -181,7 +185,7 @@ public class ApplicationServiceTests
         context.Properties.Add(property);
         await context.SaveChangesAsync();
 
-        var dto = new SubmitApplicationDto { Message = "Test", DurationMonths = 12 };
+        var dto = new SubmitApplicationDto { Message = "Test", TenantNif = "234567899", DurationMonths = 12 };
 
         var ex = await Assert.ThrowsAsync<Exception>(
             () => service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), dto));
@@ -199,7 +203,7 @@ public class ApplicationServiceTests
         context.Properties.Add(property);
         await context.SaveChangesAsync();
 
-        var dto = new SubmitApplicationDto { Message = "Test", DurationMonths = 12 };
+        var dto = new SubmitApplicationDto { Message = "Test", TenantNif = "234567899", DurationMonths = 12 };
 
         var ex = await Assert.ThrowsAsync<Exception>(
             () => service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), dto));
@@ -217,7 +221,7 @@ public class ApplicationServiceTests
         context.Properties.Add(property);
         await context.SaveChangesAsync();
 
-        var dto = new SubmitApplicationDto { Message = "Test", DurationMonths = 12 };
+        var dto = new SubmitApplicationDto { Message = "Test", TenantNif = "234567899", DurationMonths = 12 };
 
         var ex = await Assert.ThrowsAsync<Exception>(
             () => service.SubmitApplicationAsync(property.Id, landlordId, dto));
@@ -248,6 +252,7 @@ public class ApplicationServiceTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => service.SubmitApplicationAsync(property.Id, tenantId, new SubmitApplicationDto
         {
             Message = "Segunda tentativa",
+            TenantNif = "234567899",
             DurationMonths = 12
         }));
 
@@ -271,6 +276,7 @@ public class ApplicationServiceTests
         var result = await service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
         {
             Message = "I'm interested in this property",
+            TenantNif = "234567899",
             DurationMonths = 12
         });
 
@@ -314,12 +320,119 @@ public class ApplicationServiceTests
         var result = await service.SubmitApplicationAsync(property.Id, tenantId, new SubmitApplicationDto
         {
             Message = "I'm interested in this property",
+            TenantNif = "234567899",
             DurationMonths = 12,
             CoTenantEmail = "missing@test.pt"
         });
 
         Assert.NotNull(result);
         inviteServiceMock.Verify(s => s.CreateInviteAsync(It.IsAny<Guid>(), tenantId, It.Is<CreateCoTenantInviteDto>(dto => dto.Email == "missing@test.pt"), It.IsAny<string?>()), Times.Once);
+
+        context.Dispose();
+    }
+
+    // --- Tenant NIF (obrigatorio, DL 160/2006 arts. 2.o-3.o) ---
+
+    [Fact]
+    public async Task SubmitApplicationAsync_MissingNif_ThrowsException()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<Exception>(() => service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
+        {
+            Message = "I'm interested in this property",
+            TenantNif = "",
+            DurationMonths = 12
+        }));
+
+        Assert.Contains("NIF", ex.Message);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task SubmitApplicationAsync_NifWithInvalidCheckDigit_ThrowsException()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<Exception>(() => service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
+        {
+            Message = "I'm interested in this property",
+            TenantNif = "234567891", // check digit should be 9
+            DurationMonths = 12
+        }));
+
+        Assert.Contains("NIF inv", ex.Message);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task SubmitApplicationAsync_NifWithWrongLength_ThrowsException()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<Exception>(() => service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
+        {
+            Message = "I'm interested in this property",
+            TenantNif = "23456789", // only 8 digits
+            DurationMonths = 12
+        }));
+
+        Assert.Contains("NIF", ex.Message);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task SubmitApplicationAsync_ValidNif_IsStoredOnApplication()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+
+        var tenantId = Guid.NewGuid();
+        var result = await service.SubmitApplicationAsync(property.Id, tenantId, new SubmitApplicationDto
+        {
+            Message = "I'm interested in this property",
+            TenantNif = "234567899",
+            DurationMonths = 12
+        });
+
+        Assert.NotNull(result);
+        var stored = await context.Applications.SingleAsync(a => a.TenantId == tenantId);
+        Assert.Equal("234567899", stored.TenantNif);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task SubmitApplicationAsync_ValidNif_PopulatesUserProfileNifWhenEmpty()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+
+        var tenantId = Guid.NewGuid();
+        await service.SubmitApplicationAsync(property.Id, tenantId, new SubmitApplicationDto
+        {
+            Message = "I'm interested in this property",
+            TenantNif = "234567899",
+            DurationMonths = 12
+        });
+
+        _userServiceMock.Verify(u => u.PopulateNifIfEmptyAsync(tenantId, "234567899"), Times.Once);
 
         context.Dispose();
     }

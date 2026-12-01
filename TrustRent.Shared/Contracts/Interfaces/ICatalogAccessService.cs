@@ -18,6 +18,7 @@ public class ApplicationContext
     public Guid Id { get; set; }
     public Guid PropertyId { get; set; }
     public Guid TenantId { get; set; }
+    public string? TenantNif { get; set; }
     public int DurationMonths { get; set; }
     public int Status { get; set; }
     public Guid LandlordId { get; set; }
