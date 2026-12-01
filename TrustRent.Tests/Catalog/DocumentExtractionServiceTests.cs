@@ -37,7 +37,9 @@ public class DocumentExtractionServiceTests
             ImageQuality = "good",
             MatrixArticle = "1234",
             PropertyFraction = "A",
-            ParishConcelho = "Lisboa"
+            ParishConcelho = "Lisboa",
+            OwnerName = "João Silva",
+            OwnerNif = "123456789"
         };
         _geminiMock.Setup(g => g.ExtractDocumentAsync<CadernetaPredialResponse>(
             It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>()))
@@ -49,6 +51,8 @@ public class DocumentExtractionServiceTests
         Assert.Equal("1234", result.MatrixArticle);
         Assert.Equal("A", result.PropertyFraction);
         Assert.Equal("Lisboa", result.ParishConcelho);
+        Assert.Equal("João Silva", result.OwnerName);
+        Assert.Equal("123456789", result.OwnerNif);
     }
 
     [Fact]

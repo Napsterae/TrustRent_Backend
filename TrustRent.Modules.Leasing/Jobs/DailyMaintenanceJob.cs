@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
@@ -69,7 +70,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         await ProcessTerminationRequests();
         await ProcessHousingNeedReminders();
         await ProcessRentIncreases();
-        await ProcessTaxRegistrationAlerts();
+        await ProcessTaxRegistrationAlertsAsync();
 
         // ── Mora e resolução por incumprimento (Arts. 1041.º/1083.º/1084.º CC) ──
         await ProcessLateRentStates();
@@ -334,7 +335,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
 
                 // Proteção dos 3 anos (Art. 1096.º CC): contratos de habitação permanente
                 // com duração < 3 anos devem ser estendidos até perfazer 3 anos totais
-                if (lease.LeaseRegime == "PermanentHousing")
+                if (lease.LeaseRegime == LeaseRegime.PermanentHousing)
                 {
                     var totalMonthsSoFar = (int)((lease.EndDate - lease.CreatedAt).TotalDays / 30.44);
                     if (totalMonthsSoFar < 36)
@@ -364,7 +365,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                 // O inquilino pode sempre opor-se à renovação (Art. 1098.º CC).
                 var totalMonths = (int)((lease.EndDate - lease.CreatedAt).TotalDays / 30.44);
                 var tenantCancelled = notification.TenantResponse == "Cancel";
-                var landlordCancelledWithinProtection = lease.LeaseRegime == "PermanentHousing"
+                var landlordCancelledWithinProtection = lease.LeaseRegime == LeaseRegime.PermanentHousing
                     && notification.LandlordResponse == "Cancel"
                     && !tenantCancelled
                     && totalMonths < 36;
@@ -446,7 +447,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                     // Proteção dos 3 anos (Art. 1097.º/3 CC): senhorio não se pode opor antes de 3 anos
                     var totalMonths = (int)((lease.EndDate - lease.CreatedAt).TotalDays / 30.44);
                     var tenantCancelled = notification.TenantResponse == "Cancel";
-                    var landlordCancelledWithinProtection = lease.LeaseRegime == "PermanentHousing"
+                    var landlordCancelledWithinProtection = lease.LeaseRegime == LeaseRegime.PermanentHousing
                         && notification.LandlordResponse == "Cancel"
                         && !tenantCancelled
                         && totalMonths < 36;
@@ -998,45 +999,200 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     }
 
     /// <summary>
-    /// Alerta senhorios que não registaram o contrato nas Finanças (Autoridade Tributária).
-    /// Lei do Arrendamento 2026: obrigação de registo reforçada com penalizações.
-    /// Alerta enviado 7, 15 e 30 dias após ativação do contrato.
+    /// Calcula o prazo legal de comunicação do contrato na AT (Declaração Modelo 2) e pagamento
+    /// do Imposto do Selo: último dia do mês seguinte ao do início do arrendamento (Portaria n.º 98-A/2015).
     /// </summary>
-    private async Task ProcessTaxRegistrationAlerts()
+    public static DateTime GetTaxRegistrationDeadline(DateTime leaseStartDate)
     {
-        var alertDays = new[] { 7, 15, 30 };
+        var utcStart = leaseStartDate.Kind == DateTimeKind.Local
+            ? leaseStartDate.ToUniversalTime()
+            : leaseStartDate;
+        var followingMonth = new DateTime(utcStart.Year, utcStart.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1);
+        var lastDay = DateTime.DaysInMonth(followingMonth.Year, followingMonth.Month);
+        return new DateTime(followingMonth.Year, followingMonth.Month, lastDay, 0, 0, 0, DateTimeKind.Utc);
+    }
+
+    /// <summary>
+    /// Calcula o Imposto do Selo devido com a Declaração Modelo 2:
+    /// 10% de uma renda mensal (Verba 2 da Tabela Geral do Imposto do Selo — TGIS).
+    /// </summary>
+    public static decimal CalculateImpostoDoSelo(decimal monthlyRent)
+        => Math.Round(monthlyRent * 0.10m, 2, MidpointRounding.AwayFromZero);
+
+    /// <summary>
+    /// Alerta senhorios e inquilinos sobre obrigações fiscais de contratos não registados na AT:
+    /// - Prazo legal: fim do mês seguinte ao início do contrato (Portaria n.º 98-A/2015), não 30 dias fixos.
+    /// - Patamares relativos ao prazo real:
+    ///   • T-21 dias: lembrete inicial (sempre alcançável mesmo no intervalo mínimo de 28 dias, ex.: 31 jan → 28 fev).
+    ///   • T-7 dias: lembrete urgente.
+    ///   • T-0 dias: último dia do prazo legal.
+    ///   • Após o prazo (&lt; 0 dias): alerta de prazo expirado ao senhorio (no 1.º dia em atraso detetado e semanalmente)
+    ///     + nota informativa única ao inquilino sobre o direito à CLS no Portal das Finanças (Portaria n.º 106/2025/1).
+    /// - Todos os alertas ao senhorio incluem o valor do Imposto do Selo (10% de uma renda mensal, Verba 2 TGIS / Portaria n.º 98-A/2015).
+    /// - Contratos informais sem registo na AT recebem aviso fiscal persistente diário até regularização.
+    /// </summary>
+    public async Task ProcessTaxRegistrationAlertsAsync(DateTime? asOfUtc = null)
+    {
+        var now = (asOfUtc ?? DateTime.UtcNow).ToUniversalTime();
+        var today = now.Date;
+        var tomorrow = today.AddDays(1);
+        var ptCulture = CultureInfo.GetCultureInfo("pt-PT");
+
         var unregisteredLeases = await _db.Leases
             .Where(l => l.Status == LeaseStatus.Active && !l.IsRegisteredWithTaxAuthority)
             .ToListAsync();
 
+        var logsAdded = false;
+
         foreach (var lease in unregisteredLeases)
         {
-            var daysSinceStart = (DateTime.UtcNow - lease.StartDate).Days;
+            var deadline = GetTaxRegistrationDeadline(lease.StartDate);
+            var stampDuty = CalculateImpostoDoSelo(lease.MonthlyRent);
+            var deadlineStr = deadline.ToString("dd/MM/yyyy", ptCulture);
+            var stampDutyStr = stampDuty.ToString("F2", ptCulture);
+            var daysUntilDeadline = (deadline.Date - today).Days;
 
-            foreach (var threshold in alertDays)
+            // 1. Alertas ao senhorio relativos ao prazo real (Modelo 2 + Imposto do Selo)
+            // Janelas de recuperação (catch-up): se o job falhar o dia exato, dispara na primeira execução dentro da janela.
+            (int Days, string Content)? milestone = daysUntilDeadline switch
             {
-                if (daysSinceStart != threshold) continue;
+                <= 21 and > 7 => (21, $"Lembrete fiscal: Submeta a Declaração Modelo 2 na AT até {deadlineStr} (fim do mês seguinte ao início, Portaria 98-A/2015). Imposto do Selo: {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS)."),
+                <= 7 and > 0 => (7, $"⚠️ URGENTE: Faltam 7 dias para o prazo ({deadlineStr}) da Declaração Modelo 2 na AT (Portaria 98-A/2015). Liquide o Imposto do Selo de {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS)."),
+                <= 0 => (0, $"⚠️ ÚLTIMO DIA: Hoje ({deadlineStr}) termina o prazo da Declaração Modelo 2 na AT (Portaria 98-A/2015) e pagamento do Imposto do Selo de {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS)."),
+                _ => null
+            };
 
-                var content = threshold switch
+            if (milestone is var (milestoneDays, content))
+            {
+                var milestoneType = $"TaxRegistrationAlert_T{milestoneDays}";
+                var alreadySentMilestone = await _db.LegalCommunicationLogs
+                    .AnyAsync(l => l.LeaseId == lease.Id && l.CommunicationType == milestoneType);
+
+                if (!alreadySentMilestone)
                 {
-                    7 => "Lembrete: O contrato de arrendamento deve ser registado na Autoridade Tributária. " +
-                         "Nos termos da Lei do Arrendamento 2026, o não registo pode resultar em penalizações civis e fiscais.",
-                    15 => "⚠️ URGENTE: O contrato ainda não foi registado nas Finanças. " +
-                          "O prazo legal para registo é de 30 dias após o início do contrato. Regularize a situação.",
-                    30 => "🔴 PRAZO EXPIRADO: Passaram 30 dias sem registo do contrato na Autoridade Tributária. " +
-                          "O senhorio pode estar sujeito a coimas e perder benefícios fiscais. Regularize imediatamente.",
-                    _ => string.Empty
-                };
+                    await _notificationService.SendNotificationAsync(
+                        lease.LandlordId, "TaxRegistrationAlert", content, lease.Id);
 
-                if (string.IsNullOrEmpty(content)) continue;
+                    _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
+                    {
+                        LeaseId = lease.Id,
+                        CommunicationType = milestoneType,
+                        SenderId = Guid.Empty,
+                        RecipientId = lease.LandlordId,
+                        Content = content,
+                        SentAt = now,
+                        SenderIpAddress = "system",
+                        ContentHash = ComputeSha256(content)
+                    });
+                    logsAdded = true;
 
-                await _notificationService.SendNotificationAsync(
-                    lease.LandlordId, "TaxRegistrationAlert",
-                    content, lease.Id);
+                    _logger.LogInformation(
+                        "Tax registration alert (T-{DaysRemaining}d, deadline {Deadline:yyyy-MM-dd}) sent for lease {LeaseId} to landlord {LandlordId}",
+                        milestoneDays, deadline, lease.Id, lease.LandlordId);
+                }
+            }
 
-                _logger.LogInformation("Tax registration alert (day {Days}) sent for lease {LeaseId} to landlord {LandlordId}",
-                    threshold, lease.Id, lease.LandlordId);
+            if (daysUntilDeadline < 0)
+            {
+                var daysOverdue = -daysUntilDeadline;
+                var hasAnyOverdueAlert = await _db.LegalCommunicationLogs
+                    .AnyAsync(l => l.LeaseId == lease.Id && l.CommunicationType == "TaxRegistrationOverdueAlert");
+                var sentOverdueToday = await _db.LegalCommunicationLogs
+                    .AnyAsync(l => l.LeaseId == lease.Id
+                        && l.CommunicationType == "TaxRegistrationOverdueAlert"
+                        && l.SentAt >= today && l.SentAt < tomorrow);
+
+                if (!sentOverdueToday && (!hasAnyOverdueAlert || daysOverdue % 7 == 0))
+                {
+                    var overdueContent = $"🔴 PRAZO EXPIRADO: O prazo legal ({deadlineStr}, Portaria 98-A/2015) terminou sem registo na AT. Regularize a Declaração Modelo 2 e o Imposto do Selo de {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS).";
+
+                    await _notificationService.SendNotificationAsync(
+                        lease.LandlordId, "TaxRegistrationAlert", overdueContent, lease.Id);
+
+                    _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
+                    {
+                        LeaseId = lease.Id,
+                        CommunicationType = "TaxRegistrationOverdueAlert",
+                        SenderId = Guid.Empty,
+                        RecipientId = lease.LandlordId,
+                        Content = overdueContent,
+                        SentAt = now,
+                        SenderIpAddress = "system",
+                        ContentHash = ComputeSha256(overdueContent)
+                    });
+                    logsAdded = true;
+
+                    _logger.LogInformation(
+                        "Overdue tax registration alert ({DaysOverdue}d past {Deadline:yyyy-MM-dd}) sent for lease {LeaseId} to landlord {LandlordId}",
+                        daysOverdue, deadline, lease.Id, lease.LandlordId);
+                }
+
+                // 4. Informação ao inquilino sobre o direito a auto-declarar a CLS (Portaria n.º 106/2025/1)
+                var clsSent = await _db.LegalCommunicationLogs
+                    .AnyAsync(l => l.LeaseId == lease.Id && l.CommunicationType == "TenantClsGuidance");
+
+                if (!clsSent)
+                {
+                    var clsContent = $"Informação fiscal (Portaria 106/2025/1): O prazo para registo do contrato nas Finanças ({deadlineStr}) expirou sem confirmação. Pode comunicar o contrato diretamente via CLS no Portal das Finanças.";
+
+                    await _notificationService.SendNotificationAsync(
+                        lease.TenantId, "TenantClsGuidance", clsContent, lease.Id);
+
+                    _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
+                    {
+                        LeaseId = lease.Id,
+                        CommunicationType = "TenantClsGuidance",
+                        SenderId = Guid.Empty,
+                        RecipientId = lease.TenantId,
+                        Content = clsContent,
+                        SentAt = now,
+                        SenderIpAddress = "system",
+                        ContentHash = ComputeSha256(clsContent)
+                    });
+                    logsAdded = true;
+
+                    _logger.LogInformation(
+                        "Tenant CLS guidance sent for overdue unregistered lease {LeaseId} to tenant {TenantId}",
+                        lease.Id, lease.TenantId);
+                }
+            }
+
+            // 3. Aviso fiscal persistente para contratos informais sem registo na AT
+            if (lease.ContractType == "Informal")
+            {
+                var informalWarningSentToday = await _db.LegalCommunicationLogs
+                    .AnyAsync(l => l.LeaseId == lease.Id
+                        && l.CommunicationType == "InformalLeaseFiscalWarning"
+                        && l.SentAt >= today && l.SentAt < tomorrow);
+
+                if (!informalWarningSentToday)
+                {
+                    var informalContent = $"Aviso fiscal: Contrato informal sem registo na AT. A Declaração Modelo 2 e o Imposto do Selo de {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS) são devidos até {deadlineStr} (Portaria 98-A/2015).";
+
+                    await _notificationService.SendNotificationAsync(
+                        lease.LandlordId, "InformalLeaseFiscalWarning", informalContent, lease.Id);
+
+                    _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
+                    {
+                        LeaseId = lease.Id,
+                        CommunicationType = "InformalLeaseFiscalWarning",
+                        SenderId = Guid.Empty,
+                        RecipientId = lease.LandlordId,
+                        Content = informalContent,
+                        SentAt = now,
+                        SenderIpAddress = "system",
+                        ContentHash = ComputeSha256(informalContent)
+                    });
+                    logsAdded = true;
+
+                    _logger.LogInformation(
+                        "Persistent informal lease fiscal warning sent for lease {LeaseId} to landlord {LandlordId}",
+                        lease.Id, lease.LandlordId);
+                }
             }
         }
+
+        if (logsAdded)
+            await _db.SaveChangesAsync();
     }
 }

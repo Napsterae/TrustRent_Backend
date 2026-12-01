@@ -28,6 +28,8 @@ public class DocumentPromptsTests
         Assert.Contains("matrixArticle", result);
         Assert.Contains("propertyFraction", result);
         Assert.Contains("parishConcelho", result);
+        Assert.Contains("ownerName", result);
+        Assert.Contains("ownerNif", result);
     }
 
     [Fact]

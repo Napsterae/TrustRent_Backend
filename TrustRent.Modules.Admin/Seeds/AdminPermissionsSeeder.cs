@@ -55,6 +55,7 @@ public static class AdminPermissionsSeeder
         {
             PermissionCodes.PaymentsRead, PermissionCodes.PaymentsRefund, PermissionCodes.PaymentsManualCharge,
             PermissionCodes.PaymentsManualMarkPaid, PermissionCodes.PaymentsViewStripe, PermissionCodes.PaymentsManageStripeAccounts,
+            PermissionCodes.PaymentsDac7Export,
             PermissionCodes.LeasesRead, PermissionCodes.AuditRead
         });
 

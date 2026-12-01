@@ -407,7 +407,7 @@ public static class LeaseEndpoints
                 // Proteção dos 3 anos — Art. 1097.º/3 CC
                 // O senhorio não se pode opor à renovação antes de perfazer 3 anos de vigência.
                 // O inquilino pode sempre opor-se à renovação (Art. 1098.º CC).
-                if (dto.Response == "Cancel" && lease.LeaseRegime == "PermanentHousing" && userId == lease.LandlordId)
+                if (dto.Response == "Cancel" && lease.LeaseRegime == LeaseRegime.PermanentHousing && userId == lease.LandlordId)
                 {
                     var totalMonthsOccupied = (int)((lease.EndDate - lease.CreatedAt).TotalDays / 30.44);
                     if (totalMonthsOccupied < 36)
@@ -478,7 +478,7 @@ public static class LeaseEndpoints
                         var renewalMonths = lease.DurationMonths;
 
                         // Proteção dos 3 anos (Art. 1096.º CC)
-                        if (lease.LeaseRegime == "PermanentHousing")
+                        if (lease.LeaseRegime == LeaseRegime.PermanentHousing)
                         {
                             var totalMonthsSoFar = (int)((lease.EndDate - lease.CreatedAt).TotalDays / 30.44);
                             if (totalMonthsSoFar < 36)
@@ -988,7 +988,7 @@ public static class LeaseEndpoints
                         "apenas a contratos de duração indeterminada (sem prazo). Nos contratos com prazo certo, " +
                         "o senhorio dispõe da oposição à renovação (Art. 1097.º CC).");
 
-                if (string.Equals(lease.HousingPurpose, nameof(LeaseRegime.NonPermanentHousing), StringComparison.OrdinalIgnoreCase))
+                if (lease.HousingPurpose == LeaseRegime.NonPermanentHousing)
                     return Results.BadRequest(
                         "A denúncia para necessidade de habitação (Art. 1102.º CC) aplica-se apenas a contratos com finalidade de habitação permanente.");
 

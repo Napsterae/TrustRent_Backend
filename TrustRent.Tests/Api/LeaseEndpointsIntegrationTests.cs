@@ -241,7 +241,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m,
-            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
             durationMonths: 0, allowsRenewal: false);
 
         var response = await harness.Client.PostAsJsonAsync(
@@ -296,7 +296,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m,
-            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
             durationMonths: 0, allowsRenewal: false);
 
         var response = await harness.Client.PostAsJsonAsync(
@@ -324,7 +324,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m,
-            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
             durationMonths: 0, allowsRenewal: false);
 
         // A plataforma não regista a data de aquisição do imóvel (Art. 1102.º n.º 1 CC exige
@@ -354,7 +354,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m,
-            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
             durationMonths: 0, allowsRenewal: false);
 
         var response = await harness.Client.PostAsJsonAsync(
@@ -383,7 +383,7 @@ public class LeaseEndpointsIntegrationTests
         var leaseId = Guid.NewGuid();
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
-        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m, leaseRegime: "PermanentHousing");
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m, leaseRegime: LeaseRegime.PermanentHousing);
 
         var response = await harness.Client.PostAsJsonAsync(
             $"/api/leases/{leaseId}/request-housing-need",
@@ -413,7 +413,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m,
-            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.NonPermanentHousing),
+            leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.NonPermanentHousing,
             durationMonths: 0, allowsRenewal: false);
 
         var response = await harness.Client.PostAsJsonAsync(
@@ -444,7 +444,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
-            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
             durationMonths: 0, startDate: startDate, allowsRenewal: false);
 
         var response = await harness.Client.GetAsync($"/api/leases/{leaseId}/early-termination-info");
@@ -473,7 +473,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
-            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
             durationMonths: 0, startDate: startDate, allowsRenewal: false);
 
         var response = await harness.Client.GetAsync($"/api/leases/{leaseId}/early-termination-info");
@@ -497,7 +497,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
-            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
             durationMonths: 0, startDate: DateTime.UtcNow.AddMonths(-2), allowsRenewal: false);
 
         var response = await harness.Client.PostAsJsonAsync(
@@ -521,7 +521,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
-            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
             durationMonths: 0, startDate: DateTime.UtcNow.AddMonths(-8), allowsRenewal: false);
 
         var response = await harness.Client.PostAsJsonAsync(
@@ -546,7 +546,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
-            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
             durationMonths: 0, startDate: DateTime.UtcNow.AddMonths(-8), allowsRenewal: false);
 
         var proposed = DateTime.UtcNow.Date.AddDays(120);
@@ -605,7 +605,7 @@ public class LeaseEndpointsIntegrationTests
                 MonthlyRent = monthlyRent,
                 Deposit = deposit,
                 DurationMonths = 12,
-                LeaseRegime = "PermanentHousing",
+                LeaseRegime = LeaseRegime.PermanentHousing,
                 StartDate = DateTime.UtcNow.AddMonths(-11),
                 EndDate = DateTime.UtcNow.AddMonths(1),
                 CreatedAt = DateTime.UtcNow.AddMonths(-11)
@@ -621,13 +621,13 @@ public class LeaseEndpointsIntegrationTests
         }
 
         public async Task SeedActiveLeaseAsync(Guid leaseId, Guid landlordId, Guid tenantId,
-            decimal monthlyRent, string leaseRegime = "PermanentHousing", string? housingPurpose = null,
+            decimal monthlyRent, LeaseRegime leaseRegime = LeaseRegime.PermanentHousing, LeaseRegime? housingPurpose = null,
             int durationMonths = 24, DateTime? startDate = null, bool allowsRenewal = true)
         {
             using var scope = _app.Services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
             var effectiveStart = startDate ?? DateTime.UtcNow.AddMonths(-13);
-            var isOpenEnded = string.Equals(leaseRegime, nameof(LeaseRegime.OpenEnded), StringComparison.OrdinalIgnoreCase);
+            var isOpenEnded = leaseRegime == LeaseRegime.OpenEnded;
             db.Leases.Add(new Lease
             {
                 Id = leaseId,

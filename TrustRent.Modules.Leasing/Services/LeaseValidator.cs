@@ -27,7 +27,7 @@ public static class LeaseValidator
         return durationMonths > MaxFixedTermMonths ? MaxFixedTermMonths : durationMonths;
     }
 
-    public static void ValidateInitiate(int applicationStatus, DateTime proposedStartDate, int durationMonths = 0, string? leaseRegime = null, bool isOpenEnded = false)
+    public static void ValidateInitiate(int applicationStatus, DateTime proposedStartDate, int durationMonths = 0, LeaseRegime? leaseRegime = null, bool isOpenEnded = false)
     {
         if (applicationStatus != (int)ApplicationStatus.Accepted)
             throw new InvalidOperationException("Só é possível iniciar um arrendamento em candidaturas com status 'Accepted'.");
@@ -38,10 +38,13 @@ public static class LeaseValidator
         if (durationMonths < 0)
             throw new ArgumentException("A duração do contrato não pode ser negativa.");
 
-        var openEnded = isOpenEnded || string.Equals(leaseRegime, nameof(LeaseRegime.OpenEnded), StringComparison.OrdinalIgnoreCase);
+        if (leaseRegime.HasValue && !Enum.IsDefined(leaseRegime.Value))
+            throw new ArgumentException("O regime de arrendamento indicado é inválido.");
+
+        var openEnded = isOpenEnded || leaseRegime == LeaseRegime.OpenEnded;
 
         // Lei do Arrendamento (Art. 1095.º/2 CC): Habitação Permanente (prazo certo) requer duração mínima de 1 ano (12 meses)
-        if (!openEnded && leaseRegime == nameof(LeaseRegime.PermanentHousing) && durationMonths > 0 && durationMonths < 12)
+        if (!openEnded && leaseRegime == LeaseRegime.PermanentHousing && durationMonths > 0 && durationMonths < 12)
             throw new ArgumentException("Nos termos da Lei do Arrendamento (Art. 1095.º do Código Civil), contratos de Habitação Permanente têm uma duração mínima obrigatória de 1 ano (12 meses).");
     }
 

@@ -102,7 +102,7 @@ public class DailyMaintenanceJobNoticeMatrixTests
             StartDate = now.AddYears(-6).AddDays(245),
             EndDate = now.AddDays(245), // dentro da janela de 240 + 14 dias
             ContractType = "Official",
-            LeaseRegime = "PermanentHousing"
+            LeaseRegime = LeaseRegime.PermanentHousing
         };
         db.Leases.Add(lease);
         await db.SaveChangesAsync();
@@ -135,7 +135,7 @@ public class DailyMaintenanceJobNoticeMatrixTests
             StartDate = now.AddYears(-2).AddDays(125),
             EndDate = now.AddDays(125), // dentro da janela de 120 + 14 dias
             ContractType = "Official",
-            LeaseRegime = "PermanentHousing"
+            LeaseRegime = LeaseRegime.PermanentHousing
         };
         db.Leases.Add(lease);
         await db.SaveChangesAsync();
@@ -167,7 +167,7 @@ public class DailyMaintenanceJobNoticeMatrixTests
             StartDate = now.AddYears(-2).AddDays(125),
             EndDate = now.AddDays(125),
             ContractType = "Official",
-            LeaseRegime = "PermanentHousing"
+            LeaseRegime = LeaseRegime.PermanentHousing
         };
         var existingDeadline = now.AddDays(65);
         db.Leases.Add(lease);

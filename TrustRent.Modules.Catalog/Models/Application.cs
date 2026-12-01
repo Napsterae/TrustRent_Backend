@@ -27,6 +27,8 @@ public class Application
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
+    public DateTime? RejectedAt { get; set; }
+    public DateTime? DataPurgedAt { get; set; }
 
     public List<ApplicationHistory> History { get; set; } = new();
     public Property? Property { get; set; }

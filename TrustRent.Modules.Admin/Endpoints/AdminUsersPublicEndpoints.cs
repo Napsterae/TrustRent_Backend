@@ -8,7 +8,11 @@ using System.Text.Json;
 using TrustRent.Modules.Admin.Authorization;
 using TrustRent.Modules.Admin.Contracts;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
+using TrustRent.Modules.Admin.Contracts.Database;
+using TrustRent.Modules.Admin.Models;
+using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Identity.Contracts.Database;
+using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Shared.Security;
 
 namespace TrustRent.Modules.Admin.Endpoints;
@@ -154,5 +158,245 @@ public static class AdminUsersPublicEndpoints
             await audit.WriteAsync(GetAdminId(ctx), "user.anonymize", "User", id.ToString(), before, null, req.Reason, ctx);
             return Results.Ok(new { message = "Utilizador anonimizado com sucesso." });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.UsersAnonymize));
+
+        // GET /api/admin/users/{id}/rgpd-export — GDPR arts. 15/20 data export.
+        // Aggregates the user's personal data across Identity, Catalog, Leasing and Admin
+        // (consents + audit) into a structured JSON package. Blind-indexed fields are never
+        // exposed raw: they are reported as "indexed": true markers instead.
+        g.MapGet("/{id:guid}/rgpd-export", async (Guid id, IdentityDbContext idb, CatalogDbContext cdb, LeasingDbContext ldb, AdminDbContext adb, IAuditLogService audit, HttpContext ctx) =>
+        {
+            var u = await idb.Users.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id);
+            if (u is null) return Results.NotFound(new { error = "Utilizador não encontrado." });
+
+            var profile = new
+            {
+                u.Id,
+                u.Name,
+                u.Email,
+                emailIndexed = !string.IsNullOrEmpty(u.EmailBlindIndex),
+                u.Nif,
+                nifIndexed = !string.IsNullOrEmpty(u.NifBlindIndex),
+                u.CitizenCardNumber,
+                citizenCardIndexed = !string.IsNullOrEmpty(u.CitizenCardNumberBlindIndex),
+                u.Address,
+                u.PostalCode,
+                u.ProfilePictureUrl,
+                u.StripeCustomerId,
+                u.TrustScore,
+                u.CreatedAt,
+                u.IsSuspended,
+                u.SuspendedAt,
+                u.SuspendedReason,
+                u.AnonymizedAt
+            };
+
+            var contact = new
+            {
+                u.PhoneCountryCode,
+                u.PhoneNumber,
+                phoneIndexed = !string.IsNullOrEmpty(u.PhoneNumberBlindIndex),
+                u.PhoneContactPlatform,
+                u.IsPhoneNumberVerified,
+                u.PhoneNumberVerifiedAt,
+                u.PendingPhoneCountryCode,
+                u.PendingPhoneNumber,
+                u.PendingPhoneContactPlatform,
+                u.TelegramChatId,
+                u.TelegramUsername,
+                u.TelegramLinkedAt,
+                // Stored as a SHA256 hash — exposed only as an "indexed" marker.
+                telegramPendingVerificationTokenIndexed = !string.IsNullOrEmpty(u.TelegramPendingVerificationToken),
+                u.EmailNotificationsEnabled,
+                u.WhatsAppNotificationsEnabled
+            };
+
+            var verifications = new
+            {
+                u.IsIdentityVerified,
+                u.IdentityExpiryDate,
+                u.IsNoDebtVerified,
+                u.NoDebtExpiryDate,
+                u.IsAddressVerified,
+                u.AddressVerifiedAt
+            };
+
+            var applications = await cdb.Applications.AsNoTracking()
+                .Where(a => a.TenantId == id || a.CoTenantUserId == id)
+                .OrderBy(a => a.CreatedAt)
+                .Select(a => new
+                {
+                    a.Id,
+                    a.PropertyId,
+                    Role = a.TenantId == id ? "Tenant" : "CoTenant",
+                    Status = a.Status.ToString(),
+                    a.DurationMonths,
+                    TenantNif = a.TenantId == id ? a.TenantNif : null,
+                    Message = a.TenantId == id ? a.Message : null,
+                    ShareProfile = a.TenantId == id ? (bool?)a.ShareProfile : null,
+                    a.WantsVisit,
+                    IncomeRangeLabel = a.TenantId == id && a.IncomeRange != null ? a.IncomeRange.Label : null,
+                    CoTenantIncomeRangeLabel = a.CoTenantUserId == id && a.CoTenantIncomeRange != null ? a.CoTenantIncomeRange.Label : null,
+                    IsIncomeValidationRequested = a.TenantId == id ? (bool?)a.IsIncomeValidationRequested : null,
+                    IncomeValidatedAt = a.TenantId == id ? a.IncomeValidatedAt : null,
+                    IsCoTenantIncomeValidationRequested = a.CoTenantUserId == id ? (bool?)a.IsCoTenantIncomeValidationRequested : null,
+                    CoTenantIncomeValidatedAt = a.CoTenantUserId == id ? a.CoTenantIncomeValidatedAt : null,
+                    EmploymentType = a.TenantId == id ? a.EmploymentType : null,
+                    EmployerName = a.TenantId == id ? a.EmployerName : null,
+                    a.IsGuarantorRequired,
+                    GuarantorRequirementStatus = a.GuarantorRequirementStatus.ToString(),
+                    a.LeaseId,
+                    a.CreatedAt,
+                    a.UpdatedAt
+                })
+                .ToListAsync();
+
+            var properties = await cdb.Properties.AsNoTracking()
+                .Where(p => p.LandlordId == id)
+                .OrderBy(p => p.CreatedAt)
+                .Select(p => new
+                {
+                    p.Id,
+                    p.Title,
+                    p.Price,
+                    p.PropertyType,
+                    p.Typology,
+                    p.District,
+                    p.Municipality,
+                    p.Parish,
+                    p.Street,
+                    p.DoorNumber,
+                    p.PostalCode,
+                    p.IsPublic,
+                    p.ModerationStatus,
+                    p.IsBlocked,
+                    p.CreatedAt
+                })
+                .ToListAsync();
+
+            var leases = await ldb.Leases.AsNoTracking()
+                .Where(l => l.TenantId == id || l.LandlordId == id || l.CoTenantId == id || l.GuarantorUserId == id)
+                .OrderBy(l => l.StartDate)
+                .Select(l => new
+                {
+                    l.Id,
+                    l.PropertyId,
+                    Role = l.TenantId == id ? "Tenant"
+                        : l.LandlordId == id ? "Landlord"
+                        : l.CoTenantId == id ? "CoTenant" : "Guarantor",
+                    l.TenantId,
+                    l.LandlordId,
+                    l.CoTenantId,
+                    l.GuarantorUserId,
+                    l.StartDate,
+                    l.EndDate,
+                    l.DurationMonths,
+                    l.MonthlyRent,
+                    l.Deposit,
+                    l.AdvanceRentMonths,
+                    l.LeaseRegime,
+                    l.HousingPurpose,
+                    l.ContractType,
+                    Status = l.Status.ToString(),
+                    l.IsRegisteredWithTaxAuthority,
+                    l.TaxRegistrationDate,
+                    l.TaxRegistrationReference,
+                    // Mora / arrears-related state (Arts. 1041.º, 1083.º, 1084.º CC)
+                    l.LateSince,
+                    l.BreachCureUsed,
+                    l.BreachCureUsedAt,
+                    l.RegisteredLatePaymentNoticeSentAt,
+                    l.CreatedAt
+                })
+                .ToListAsync();
+
+            var payments = await ldb.Payments.AsNoTracking()
+                .Where(p => p.TenantId == id || p.LandlordId == id)
+                .OrderBy(p => p.CreatedAt)
+                .Select(p => new
+                {
+                    p.Id,
+                    p.LeaseId,
+                    Role = p.TenantId == id ? "Tenant" : "Landlord",
+                    Type = p.Type.ToString(),
+                    p.Amount,
+                    p.PlatformFee,
+                    p.LandlordAmount,
+                    p.RentAmount,
+                    p.DepositAmount,
+                    p.AdvanceRentAmount,
+                    p.Currency,
+                    Status = p.Status.ToString(),
+                    p.MarkedLateAt,
+                    p.PaidAt,
+                    p.CreatedAt
+                })
+                .ToListAsync();
+
+            var leaseIds = leases.Select(l => l.Id).ToList();
+            var terminationRequests = await ldb.LeaseTerminationRequests.AsNoTracking()
+                .Where(t => t.RequestedById == id || leaseIds.Contains(t.LeaseId))
+                .OrderBy(t => t.RequestedAt)
+                .Select(t => new
+                {
+                    t.Id,
+                    t.LeaseId,
+                    RequestedByMe = t.RequestedById == id,
+                    t.TerminationType,
+                    Reason = t.RequestedById == id ? t.Reason : null,
+                    t.RequestedAt,
+                    t.Status,
+                    t.ProcessedAt,
+                    t.IndemnificationAmount,
+                    t.CureDeadline,
+                    t.CuredAt
+                })
+                .ToListAsync();
+
+            var consents = await adb.ConsentRecords.AsNoTracking()
+                .Where(c => c.OpenedByUserId == id)
+                .OrderBy(c => c.CreatedAt)
+                .Select(c => new
+                {
+                    c.Id,
+                    c.ConsentStatus,
+                    c.PurposesJson,
+                    c.Mechanism,
+                    c.BannerVersion,
+                    c.PrivacyPolicyVersion,
+                    c.SourceUrl,
+                    c.Language,
+                    c.CreatedAt
+                })
+                .ToListAsync();
+
+            var adminAuditEntries = await adb.AuditLogs.AsNoTracking()
+                .Where(a => a.EntityType == "User" && a.EntityId == id.ToString())
+                .OrderBy(a => a.CreatedAt)
+                .Select(a => new { a.Id, a.Action, a.Reason, a.CreatedAt })
+                .ToListAsync();
+
+            var sections = new[] { "profile", "contact", "verifications", "applications", "properties", "leases", "payments", "terminationRequests", "consents", "adminAuditEntries" };
+
+            await audit.WriteAsync(GetAdminId(ctx), "user.rgpd_export", "User", id.ToString(), null,
+                JsonSerializer.Serialize(new { sections }), null, ctx);
+
+            return Results.Ok(new
+            {
+                format = "trustrent-rgpd-export/v1",
+                generatedAt = DateTime.UtcNow,
+                subject = new { u.Id, u.Name, u.Email },
+                profile,
+                contact,
+                verifications,
+                applications,
+                properties,
+                leases,
+                payments,
+                terminationRequests,
+                consents,
+                adminAuditEntries
+            });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.UsersRgpdExport));
     }
 }
+

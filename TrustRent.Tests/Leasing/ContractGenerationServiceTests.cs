@@ -42,8 +42,8 @@ public class ContractGenerationServiceTests
                 MonthlyRent = 950m,
                 Deposit = 1900m,
                 AdvanceRentMonths = 1,
-                LeaseRegime = nameof(LeaseRegime.OpenEnded),
-                HousingPurpose = nameof(LeaseRegime.PermanentHousing),
+                LeaseRegime = LeaseRegime.OpenEnded,
+                HousingPurpose = LeaseRegime.PermanentHousing,
                 ContractType = "Official",
                 Status = LeaseStatus.GeneratingContract
             };

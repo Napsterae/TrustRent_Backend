@@ -46,7 +46,7 @@ public class MultiSignatureFlowTests
             Price = 800m,
             Deposit = 1600m,
             AdvanceRentMonths = 0,
-            LeaseRegime = "PermanentHousing",
+            LeaseRegime = LeaseRegime.PermanentHousing,
             HasOfficialContract = false,
             CoTenantUserId = coTenant,
             GuarantorUserId = guarantor,

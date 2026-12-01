@@ -73,6 +73,8 @@ public static class PropertyEndpoints
                     MatrixArticle = form["matrixArticle"].ToString(),
                     PropertyFraction = form["propertyFraction"].ToString(),
                     ParishConcelho = form["parishConcelho"].ToString(),
+                    CadernetaOwnerName = FirstNonEmpty(form["cadernetaOwnerName"].ToString(), form["ownerName"].ToString()),
+                    CadernetaOwnerNif = FirstNonEmpty(form["cadernetaOwnerNif"].ToString(), form["ownerNif"].ToString()),
                     EnergyClass = form["energyClass"].ToString(),
                     EnergyCertificateNumber = form["energyCertificateNumber"].ToString(),
                     EnergyCertificateExpiryDate = form["energyCertificateExpiryDate"].ToString(),
@@ -101,6 +103,9 @@ public static class PropertyEndpoints
                 if (string.IsNullOrWhiteSpace(dto.LeaseRegime))
                     return Results.BadRequest(new { Error = "Seleciona se o imóvel é habitacao permanente ou habitacao nao permanente." });
 
+                if (!LeaseRegimeExtensions.TryParse(dto.LeaseRegime, out var parsedLeaseRegime))
+                    return Results.BadRequest(new { Error = "O regime de arrendamento indicado é inválido." });
+
                 // Validação de publicação
                 if (dto.IsPublic)
                 {
@@ -109,7 +114,7 @@ public static class PropertyEndpoints
                     if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
                         return Results.BadRequest(new { Error = "É necessário configurar um meio de recebimento de pagamentos antes de publicar o imóvel." });
 
-                    if (dto.LeaseRegime == "NonPermanentHousing" && string.IsNullOrEmpty(dto.NonPermanentReason))
+                    if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrEmpty(dto.NonPermanentReason))
                         return Results.BadRequest(new { Error = "O motivo é obrigatório para regime não permanente." });
                 }
 
@@ -157,7 +162,8 @@ public static class PropertyEndpoints
                 {
                     Message = "Imóvel criado com sucesso!",
                     PropertyId = creationResult.PropertyId,
-                    Warning = creationResult.ModerationWarning
+                    Warning = creationResult.ModerationWarning,
+                    OwnershipWarning = creationResult.OwnershipWarning
                 });
             }
             catch (Exception ex)
@@ -334,6 +340,8 @@ public static class PropertyEndpoints
                     MatrixArticle = form["matrixArticle"].ToString(),
                     PropertyFraction = form["propertyFraction"].ToString(),
                     ParishConcelho = form["parishConcelho"].ToString(),
+                    CadernetaOwnerName = FirstNonEmpty(form["cadernetaOwnerName"].ToString(), form["ownerName"].ToString()),
+                    CadernetaOwnerNif = FirstNonEmpty(form["cadernetaOwnerNif"].ToString(), form["ownerNif"].ToString()),
                     EnergyClass = form["energyClass"].ToString(),
                     EnergyCertificateNumber = form["energyCertificateNumber"].ToString(),
                     EnergyCertificateExpiryDate = form["energyCertificateExpiryDate"].ToString(),
@@ -362,6 +370,9 @@ public static class PropertyEndpoints
                 if (string.IsNullOrWhiteSpace(dto.LeaseRegime))
                     return Results.BadRequest(new { Error = "Seleciona se o imóvel é habitacao permanente ou habitacao nao permanente." });
 
+                if (!LeaseRegimeExtensions.TryParse(dto.LeaseRegime, out var parsedLeaseRegime))
+                    return Results.BadRequest(new { Error = "O regime de arrendamento indicado é inválido." });
+
                 // Validação de publicação
                 if (dto.IsPublic)
                 {
@@ -375,7 +386,7 @@ public static class PropertyEndpoints
                     if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
                         return Results.BadRequest(new { Error = "É necessário configurar um meio de recebimento de pagamentos antes de publicar o imóvel." });
 
-                    if (dto.LeaseRegime == "NonPermanentHousing" && string.IsNullOrEmpty(dto.NonPermanentReason))
+                    if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrEmpty(dto.NonPermanentReason))
                         return Results.BadRequest(new { Error = "O motivo é obrigatório para regime não permanente." });
 
                     // Regra de ocupação: imóvel com arrendamento em curso/finalização não pode ser publicado,
@@ -599,6 +610,9 @@ public static class PropertyEndpoints
                 MatrixArticle = canSeeDocuments ? property.MatrixArticle : null,
                 PropertyFraction = canSeeDocuments ? property.PropertyFraction : null,
                 ParishConcelho = canSeeDocuments ? property.ParishConcelho : null,
+                OwnershipVerificationStatus = property.OwnershipVerificationStatus.ToString(),
+                OwnershipVerifiedAt = property.OwnershipVerifiedAt,
+                OwnershipVerificationWarning = currentUserId == property.LandlordId ? property.OwnershipVerificationWarning : null,
                 property.EnergyClass,
                 EnergyCertificateNumber = canSeeDocuments ? property.EnergyCertificateNumber : null,
                 EnergyCertificateExpiryDate = property.EnergyCertificateExpiryDate,
@@ -713,6 +727,16 @@ public static class PropertyEndpoints
         }
 
         return false;
+    }
+
+    private static string? FirstNonEmpty(params string?[] candidates)
+    {
+        foreach (var c in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(c))
+                return c.Trim();
+        }
+        return null;
     }
 
     private static Guid? TryGetCurrentUserId(ClaimsPrincipal userClaims)

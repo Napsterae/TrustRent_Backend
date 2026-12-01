@@ -45,7 +45,7 @@ public class CatalogAccessService : ICatalogAccessService
                 Price = a.Property.Price,
                 Deposit = a.Property.Deposit,
                 AdvanceRentMonths = a.Property.AdvanceRentMonths,
-                LeaseRegime = a.Property.LeaseRegime.HasValue ? a.Property.LeaseRegime.Value.ToString() : null,
+                LeaseRegime = a.Property.LeaseRegime,
                 HasOfficialContract = a.Property.HasOfficialContract,
                 AllowsRenewal = true,
                 CondominiumFeesPaidBy = a.Property.CondominiumFeesPaidBy,

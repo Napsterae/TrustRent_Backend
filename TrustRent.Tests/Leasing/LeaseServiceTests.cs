@@ -580,7 +580,7 @@ public class LeaseServiceTests
         Guid tenantId,
         Guid landlordId,
         int durationMonths = 12,
-        string? leaseRegime = "PermanentHousing",
+        LeaseRegime? leaseRegime = LeaseRegime.PermanentHousing,
         bool hasOfficialContract = false,
         decimal price = 1000m,
         bool pre1951Exempt = false)
@@ -659,7 +659,7 @@ public class LeaseServiceTests
         var landlordId = Guid.NewGuid();
 
         _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
-            .ReturnsAsync(CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, durationMonths: 0, leaseRegime: "PermanentHousing"));
+            .ReturnsAsync(CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, durationMonths: 0, leaseRegime: LeaseRegime.PermanentHousing));
 
         var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
         {
@@ -669,7 +669,7 @@ public class LeaseServiceTests
 
         Assert.True(result.IsOpenEnded);
         Assert.Equal("OpenEnded", result.DurationType);
-        Assert.Equal(nameof(LeaseRegime.OpenEnded), result.LeaseRegime);
+        Assert.Equal(LeaseRegime.OpenEnded, result.LeaseRegime);
         Assert.Equal(0, result.DurationMonths);
         Assert.False(result.AllowsRenewal);
         Assert.Null(result.EndDate);
@@ -677,7 +677,7 @@ public class LeaseServiceTests
         var persisted = await context.Leases.FindAsync(result.Id);
         Assert.NotNull(persisted);
         Assert.Equal(Lease.OpenEndedSentinelEndDate, persisted!.EndDate);
-        Assert.Equal("PermanentHousing", persisted.HousingPurpose);
+        Assert.Equal(LeaseRegime.PermanentHousing, persisted.HousingPurpose);
 
         context.Dispose();
     }
@@ -991,6 +991,33 @@ public class LeaseServiceTests
             {
                 ProposedStartDate = DateTime.UtcNow.AddDays(10)
             }));
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task InitiateLeaseProcedureAsync_OpenEnded_WithNonPermanentPurpose_PreservesHousingPurpose()
+    {
+        var (service, context) = CreateService();
+        var appId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
+            .ReturnsAsync(CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, durationMonths: 6, leaseRegime: LeaseRegime.NonPermanentHousing));
+
+        var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
+        {
+            ProposedStartDate = DateTime.UtcNow.AddDays(10),
+            IsOpenEnded = true
+        });
+
+        Assert.True(result.IsOpenEnded);
+        Assert.Equal(LeaseRegime.OpenEnded, result.LeaseRegime);
+
+        var persisted = await context.Leases.FindAsync(result.Id);
+        Assert.NotNull(persisted);
+        Assert.Equal(LeaseRegime.OpenEnded, persisted!.LeaseRegime);
+        Assert.Equal(LeaseRegime.NonPermanentHousing, persisted.HousingPurpose);
 
         context.Dispose();
     }

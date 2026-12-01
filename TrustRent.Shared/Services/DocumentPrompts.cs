@@ -27,11 +27,14 @@ public static class DocumentPrompts
         - matrixArticle: O número do artigo matricial. Pode aparecer como "Artigo Matricial", "ARTIGO", "Art." seguido de um número. Geralmente é um número inteiro (ex: "1234", "567").
         - propertyFraction: A fração autónoma do imóvel. Aparece como "Fração", "Fracção", "Fr." seguido de uma ou mais letras maiúsculas (ex: "A", "B", "AB", "BL"). Em prédios sem frações pode não existir — nesse caso devolve null.
         - parishConcelho: A freguesia e concelho onde o imóvel se situa. Pode aparecer como "Freguesia", "Concelho", "Localização", ou no cabeçalho. Devolve no formato "Freguesia / Concelho" ou "Freguesia, Concelho". Se só encontrares um dos dois, devolve o que encontrares.
+        - ownerName: O nome completo do titular/proprietário do imóvel indicado na secção "TITULARES". Se houver vários titulares (comproprietários/cônjuges), devolve o primeiro nome de titular listado. Se não existir secção de titulares visível, devolve null.
+        - ownerNif: O NIF (Número de Identificação Fiscal, 9 dígitos sem espaços nem símbolos) do titular indicado na secção "TITULARES" / "Identificação fiscal". Se houver vários titulares, devolve o NIF do primeiro titular listado (mesmo titular de ownerName). Se não constar, devolve null.
 
         DICAS DE LOCALIZAÇÃO:
         - O artigo matricial costuma estar no cabeçalho ou na primeira secção do documento, muitas vezes numa tabela
         - A fração está normalmente próxima do artigo matricial, pode estar na mesma linha ou logo abaixo
         - Freguesia/Concelho aparece geralmente no cabeçalho do documento ou numa secção "LOCALIZAÇÃO"
+        - Os dados do titular (nome e NIF) encontram-se na secção "TITULARES" (colunas "Identificação fiscal" e "Nome" ou "Morada/Nome")
         - O documento pode ter o logótipo da AT/Finanças e cabeçalho "CADERNETA PREDIAL URBANA" ou "CADERNETA PREDIAL RÚSTICA"
 
         SCHEMA JSON DE RESPOSTA:
@@ -42,7 +45,9 @@ public static class DocumentPrompts
             "allFieldsExtracted": boolean,
             "matrixArticle": string | null,
             "propertyFraction": string | null,
-            "parishConcelho": string | null
+            "parishConcelho": string | null,
+            "ownerName": string | null,
+            "ownerNif": string | null
         }
         """;
 

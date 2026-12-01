@@ -222,6 +222,8 @@ builder.Services.AddScoped<IGuarantorService, GuarantorService>();
 builder.Services.AddScoped<IApplicationParticipantService, ApplicationParticipantService>();
 builder.Services.AddScoped<IApplicationStatusValidator, ApplicationStatusValidator>();
 builder.Services.AddScoped<IIncomeValidationService, IncomeValidationService>();
+builder.Services.AddScoped<IRejectedApplicantRetentionService, RejectedApplicantRetentionService>();
+builder.Services.AddScoped<ISystemAuditLogService, TrustRent.Modules.Admin.Services.SystemAuditLogService>();
 
 /* LEASING */
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ILeaseService, TrustRent.Modules.Leasing.Services.LeaseService>();
@@ -824,6 +826,7 @@ app.MapAdminAuditEndpoints();
 app.MapAdminUsersPublicEndpoints();
 app.MapAdminPropertiesEndpoints();
 app.MapAdminLeasingEndpoints();
+app.MapAdminDac7Endpoints();
 app.MapAdminTicketsReviewsEndpoints();
 app.MapSupportTicketsEndpoints();
 app.MapConsentEndpoints();

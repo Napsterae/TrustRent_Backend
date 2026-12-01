@@ -9,6 +9,8 @@ using TrustRent.Modules.Identity.Contracts.Interfaces;
 using TrustRent.Shared.Contracts.DTOs;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
+using TrustRent.Shared.Services;
+using TrustRent.Shared.Validation;
 
 namespace TrustRent.Modules.Catalog.Services;
 
@@ -93,6 +95,7 @@ public class PropertyService : IPropertyService
         }
 
         var moderationWarning = ApplyListingModeration(property);
+        await ApplyOwnershipVerificationAsync(property, landlordId, cadernetaChanged: true);
 
         property.IsUnderMaintenance = true;
         await _uow.Properties.AddAsync(property);
@@ -102,7 +105,7 @@ public class PropertyService : IPropertyService
             job.ProcessCreationAsync(property.Id, landlordId, savedFilePaths, imageCategories.ToList(), mainImageIndex)
         );
 
-        return new PropertyCreationResult(property.Id, moderationWarning); // Devolvemos o ID para o Frontend poder redirecionar o utilizador
+        return new PropertyCreationResult(property.Id, moderationWarning, property.OwnershipVerificationWarning); // Devolvemos o ID para o Frontend poder redirecionar o utilizador
     }
 
     public async Task<IEnumerable<PropertySummaryDto>> GetPropertiesByLandlordAsync(Guid landlordId)
@@ -212,9 +215,16 @@ public class PropertyService : IPropertyService
         if (property == null) throw new Exception("Imóvel não encontrado ou não te pertence.");
 
         // 2. Atualizar campos de texto (Usando o Mapper)
+        var cadernetaChanged =
+            !string.Equals(property.MatrixArticle, dto.MatrixArticle, StringComparison.Ordinal) ||
+            !string.Equals(property.PropertyFraction, dto.PropertyFraction, StringComparison.Ordinal) ||
+            !string.Equals(NifValidator.Normalize(property.CadernetaOwnerNif), NifValidator.Normalize(dto.CadernetaOwnerNif), StringComparison.Ordinal) ||
+            !string.Equals(property.CadernetaOwnerName?.Trim(), dto.CadernetaOwnerName?.Trim(), StringComparison.Ordinal);
+
         dto.UpdateEntity(property);
         property.UpdatedAt = DateTime.UtcNow;
         var moderationWarning = ApplyListingModeration(property);
+        await ApplyOwnershipVerificationAsync(property, landlordId, cadernetaChanged);
         AmenityCatalog.ApplyPropertyFeatureFlags(property, normalizedAmenityIds);
 
         // 3. Atualizar Comodidades (Amenities) de forma rastreada
@@ -387,6 +397,107 @@ public class PropertyService : IPropertyService
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Cross-checks the Caderneta Predial titular (name + NIF) against the landlord's verified
+    /// identity. Mismatch or unverified never blocks publication (P0 gate is separate); it
+    /// records status + warning for the landlord and backoffice review.
+    /// </summary>
+    /// <remarks>
+    /// Re-evaluating auto-verified (NIF/name-match) properties on every update is intentional:
+    /// automatic verification reflects the landlord's current identity state, whereas an explicit
+    /// admin verification (<see cref="Property.OwnershipVerifiedByAdminId"/>) is authoritative
+    /// and preserved unless Caderneta fields change.
+    /// </remarks>
+    private async Task ApplyOwnershipVerificationAsync(Property property, Guid landlordId, bool cadernetaChanged)
+    {
+        if (!cadernetaChanged
+            && property.OwnershipVerificationStatus == OwnershipVerificationStatus.Verified
+            && property.OwnershipVerifiedByAdminId.HasValue)
+        {
+            return;
+        }
+
+        var extractedNif = NifValidator.Normalize(property.CadernetaOwnerNif);
+        var extractedName = string.IsNullOrWhiteSpace(property.CadernetaOwnerName)
+            ? null
+            : property.CadernetaOwnerName.Trim();
+
+        property.OwnershipVerifiedByAdminId = null;
+
+        if (extractedNif == null && extractedName == null)
+        {
+            property.OwnershipVerificationStatus = OwnershipVerificationStatus.Unverified;
+            property.OwnershipVerifiedAt = null;
+            property.OwnershipVerificationWarning = "Titularidade não verificada: dados do titular da Caderneta Predial não foram fornecidos.";
+            return;
+        }
+
+        var landlord = await _userService.GetProfileAsync(landlordId);
+        if (landlord == null || !landlord.IsIdentityVerified)
+        {
+            var unverifiedLandlordNif = NifValidator.Normalize(landlord?.Nif);
+            if (extractedNif != null && unverifiedLandlordNif != null && !string.Equals(extractedNif, unverifiedLandlordNif, StringComparison.Ordinal))
+            {
+                property.OwnershipVerificationStatus = OwnershipVerificationStatus.Mismatch;
+                property.OwnershipVerifiedAt = null;
+                property.OwnershipVerificationWarning = "O NIF do titular na Caderneta Predial não coincide com o NIF do senhorio.";
+                return;
+            }
+
+            property.OwnershipVerificationStatus = OwnershipVerificationStatus.Unverified;
+            property.OwnershipVerifiedAt = null;
+            property.OwnershipVerificationWarning = "Titularidade não verificada: a identidade do senhorio ainda não está verificada.";
+            return;
+        }
+
+        var verifiedNif = NifValidator.Normalize(landlord.Nif);
+        var verifiedName = string.IsNullOrWhiteSpace(landlord.Name) ? null : landlord.Name.Trim();
+
+        if (extractedNif != null)
+        {
+            if (verifiedNif == null)
+            {
+                property.OwnershipVerificationStatus = OwnershipVerificationStatus.Unverified;
+                property.OwnershipVerifiedAt = null;
+                property.OwnershipVerificationWarning = "Titularidade não verificada: o perfil verificado do senhorio não tem NIF associado.";
+                return;
+            }
+
+            if (!string.Equals(extractedNif, verifiedNif, StringComparison.Ordinal))
+            {
+                property.OwnershipVerificationStatus = OwnershipVerificationStatus.Mismatch;
+                property.OwnershipVerifiedAt = null;
+                property.OwnershipVerificationWarning = "O NIF do titular na Caderneta Predial não coincide com o NIF verificado do senhorio.";
+                return;
+            }
+
+            if (extractedName != null && verifiedName != null && !NameMatcher.IsLikelySame(extractedName, verifiedName))
+            {
+                property.OwnershipVerificationStatus = OwnershipVerificationStatus.Mismatch;
+                property.OwnershipVerifiedAt = null;
+                property.OwnershipVerificationWarning = "O nome do titular na Caderneta Predial não coincide com o nome verificado do senhorio.";
+                return;
+            }
+
+            property.OwnershipVerificationStatus = OwnershipVerificationStatus.Verified;
+            property.OwnershipVerifiedAt = DateTime.UtcNow;
+            property.OwnershipVerificationWarning = null;
+            return;
+        }
+
+        if (verifiedName != null && NameMatcher.IsLikelySame(extractedName, verifiedName))
+        {
+            property.OwnershipVerificationStatus = OwnershipVerificationStatus.Verified;
+            property.OwnershipVerifiedAt = DateTime.UtcNow;
+            property.OwnershipVerificationWarning = null;
+            return;
+        }
+
+        property.OwnershipVerificationStatus = OwnershipVerificationStatus.Mismatch;
+        property.OwnershipVerifiedAt = null;
+        property.OwnershipVerificationWarning = "O nome do titular na Caderneta Predial não coincide com o nome verificado do senhorio.";
     }
 
     private static void ValidateFinancialTerms(CreatePropertyDto dto)

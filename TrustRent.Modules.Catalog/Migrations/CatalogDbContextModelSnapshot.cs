@@ -245,6 +245,9 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("DataPurgedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<int>("DurationMonths")
                         .HasColumnType("integer");
 
@@ -323,6 +326,9 @@ namespace TrustRent.Modules.Catalog.Migrations
 
                     b.Property<Guid>("PropertyId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("RejectedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<bool>("ShareProfile")
                         .HasColumnType("boolean");
@@ -629,6 +635,14 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<Guid?>("BlockedByAdminId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("CadernetaOwnerName")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)");
+
+                    b.Property<string>("CadernetaOwnerNif")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)");
+
                     b.Property<string>("CondominiumFeesPaidBy")
                         .IsRequired()
                         .HasColumnType("text");
@@ -743,6 +757,23 @@ namespace TrustRent.Modules.Catalog.Migrations
 
                     b.Property<string>("NonPermanentReason")
                         .HasColumnType("text");
+
+                    b.Property<string>("OwnershipVerificationStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("Unverified");
+
+                    b.Property<string>("OwnershipVerificationWarning")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("OwnershipVerifiedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("OwnershipVerifiedByAdminId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("Parish")
                         .IsRequired()

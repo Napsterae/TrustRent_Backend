@@ -63,6 +63,8 @@ public static class PropertyMappers
             MatrixArticle = dto.MatrixArticle,
             PropertyFraction = dto.PropertyFraction,
             ParishConcelho = dto.ParishConcelho,
+            CadernetaOwnerName = dto.CadernetaOwnerName,
+            CadernetaOwnerNif = dto.CadernetaOwnerNif,
 
             // Certificado Energético
             EnergyClass = dto.EnergyClass,
@@ -130,6 +132,8 @@ public static class PropertyMappers
         property.MatrixArticle = dto.MatrixArticle;
         property.PropertyFraction = dto.PropertyFraction;
         property.ParishConcelho = dto.ParishConcelho;
+        property.CadernetaOwnerName = dto.CadernetaOwnerName;
+        property.CadernetaOwnerNif = dto.CadernetaOwnerNif;
 
         // Certificado Energético
         property.EnergyClass = dto.EnergyClass;

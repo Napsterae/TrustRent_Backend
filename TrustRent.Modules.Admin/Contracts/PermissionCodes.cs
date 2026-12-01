@@ -17,6 +17,7 @@ public static class PermissionCodes
     public const string UsersSuspend = "users.suspend";
     public const string UsersUnsuspend = "users.unsuspend";
     public const string UsersAnonymize = "users.anonymize";
+    public const string UsersRgpdExport = "users.rgpd_export";
     public const string UsersEdit = "users.edit";
     public const string UsersAdjustTrustScore = "users.adjust_trustscore";
     public const string UsersForceReverify = "users.force_reverify";
@@ -51,6 +52,7 @@ public static class PermissionCodes
     public const string PaymentsManualCharge = "payments.manual_charge";
     public const string PaymentsManualMarkPaid = "payments.manual_mark_paid";
     public const string PaymentsViewStripe = "payments.view_stripe";
+    public const string PaymentsDac7Export = "payments.dac7_export";
     public const string PaymentsManageStripeAccounts = "payments.manage_stripe_accounts";
 
     // Tickets - maintenance
@@ -114,6 +116,7 @@ public static class PermissionCodes
         (UsersSuspend, "Suspender utilizadores", "Utilizadores"),
         (UsersUnsuspend, "Anular suspensão", "Utilizadores"),
         (UsersAnonymize, "Anonimizar utilizadores (RGPD)", "Utilizadores"),
+        (UsersRgpdExport, "Exportar dados pessoais do utilizador (RGPD arts. 15/20)", "Utilizadores"),
         (UsersEdit, "Editar dados de utilizadores", "Utilizadores"),
         (UsersAdjustTrustScore, "Ajustar TrustScore manualmente", "Utilizadores"),
         (UsersForceReverify, "Forçar reverificação", "Utilizadores"),
@@ -144,6 +147,7 @@ public static class PermissionCodes
         (PaymentsManualCharge, "Cobrança manual", "Pagamentos"),
         (PaymentsManualMarkPaid, "Marcar pagamento como pago", "Pagamentos"),
         (PaymentsViewStripe, "Ver dados Stripe", "Pagamentos"),
+        (PaymentsDac7Export, "Exportar relatório anual DAC7", "Pagamentos"),
         (PaymentsManageStripeAccounts, "Gerir contas Stripe", "Pagamentos"),
 
         (TicketsMaintenanceRead, "Ler tickets de manutenção", "Tickets"),
