@@ -5,7 +5,29 @@ namespace TrustRent.Modules.Leasing.Services;
 
 public static class LeaseValidator
 {
-    public static void ValidateInitiate(int applicationStatus, DateTime proposedStartDate, int durationMonths = 0, string? leaseRegime = null)
+    public const int DefaultFixedTermMonths = 60;       // CC art. 1094.º n.º 3 (5 anos)
+    public const int MaxFixedTermMonths = 360;          // CC art. 1095.º n.º 2 (30 anos)
+    public const int OpenEndedMinimumMonths = 6;        // CC art. 1100.º n.º 1 (6 meses)
+    public const int OpenEndedTenantNoticeDays = 120;   // CC art. 1100.º n.º 1 (120 dias)
+    public const decimal NewContractMaxRentMultiplier = 1.02m; // Art. 34.º n.º 1 Lei 56/2023 (+2%)
+
+    /// <summary>
+    /// Normaliza a duração de um contrato com prazo certo segundo o Código Civil:
+    /// - Sem duração estipulada (0): presume-se 5 anos / 60 meses (CC art. 1094.º n.º 3).
+    /// - Duração superior a 30 anos (&gt; 360 meses): reduz-se automaticamente a 30 anos / 360 meses (CC art. 1095.º n.º 2).
+    /// </summary>
+    public static int NormalizeFixedTermDurationMonths(int durationMonths)
+    {
+        if (durationMonths < 0)
+            throw new ArgumentException("A duração do contrato não pode ser negativa.");
+
+        if (durationMonths == 0)
+            return DefaultFixedTermMonths;
+
+        return durationMonths > MaxFixedTermMonths ? MaxFixedTermMonths : durationMonths;
+    }
+
+    public static void ValidateInitiate(int applicationStatus, DateTime proposedStartDate, int durationMonths = 0, string? leaseRegime = null, bool isOpenEnded = false)
     {
         if (applicationStatus != (int)ApplicationStatus.Accepted)
             throw new InvalidOperationException("Só é possível iniciar um arrendamento em candidaturas com status 'Accepted'.");
@@ -13,9 +35,62 @@ public static class LeaseValidator
         if (proposedStartDate.Date <= DateTime.UtcNow.Date)
             throw new ArgumentException("A data de início deve ser no futuro.");
 
-        // Lei do Arrendamento (Art. 1095.º/2 CC): Habitação Permanente requer duração mínima de 1 ano (12 meses)
-        if (leaseRegime == "PermanentHousing" && durationMonths > 0 && durationMonths < 12)
+        if (durationMonths < 0)
+            throw new ArgumentException("A duração do contrato não pode ser negativa.");
+
+        var openEnded = isOpenEnded || string.Equals(leaseRegime, nameof(LeaseRegime.OpenEnded), StringComparison.OrdinalIgnoreCase);
+
+        // Lei do Arrendamento (Art. 1095.º/2 CC): Habitação Permanente (prazo certo) requer duração mínima de 1 ano (12 meses)
+        if (!openEnded && leaseRegime == nameof(LeaseRegime.PermanentHousing) && durationMonths > 0 && durationMonths < 12)
             throw new ArgumentException("Nos termos da Lei do Arrendamento (Art. 1095.º do Código Civil), contratos de Habitação Permanente têm uma duração mínima obrigatória de 1 ano (12 meses).");
+    }
+
+    /// <summary>
+    /// B5: Contratos oficiais exigem Licença de Utilização válida (número, data de emissão e entidade emitente)
+    /// ou declaração de isenção para edifícios anteriores a 07/08/1951 (CC art. 1070.º; DL 160/2006, art. 5.º).
+    /// </summary>
+    public static void ValidateUsageLicense(
+        bool hasOfficialContract,
+        string? usageLicenseNumber,
+        string? usageLicenseDate,
+        string? usageLicenseIssuer,
+        bool usageLicensePre1951Exempt)
+    {
+        if (!hasOfficialContract || usageLicensePre1951Exempt)
+            return;
+
+        if (string.IsNullOrWhiteSpace(usageLicenseNumber)
+            || string.IsNullOrWhiteSpace(usageLicenseDate)
+            || string.IsNullOrWhiteSpace(usageLicenseIssuer))
+        {
+            throw new InvalidOperationException(
+                "Não é possível iniciar um contrato oficial sem Licença de Utilização válida " +
+                "(número, data de emissão e entidade emitente) ou declaração de isenção pré-1951 " +
+                "(Art. 1070.º do Código Civil; DL 160/2006, art. 5.º).");
+        }
+    }
+
+    /// <summary>
+    /// A3: Valida o teto de 2% à renda inicial em novos contratos para imóveis com contrato anterior
+    /// terminado nos últimos 5 anos (Art. 34.º da Lei n.º 56/2023, em vigor em nov. 2026),
+    /// acrescido dos coeficientes do INE não aplicados nos últimos 3 anos.
+    /// Decisão block-vs-warn: validação bloqueante (lança ArgumentException, tal como ValidateDepositCap),
+    /// impedindo a celebração do contrato acima do teto legal na iniciação.
+    /// Nota: a exceção para obras profundas certificadas (até 15%/ano, art. 34.º n.º 3) está fora
+    /// de âmbito em P1 por ausência de metadados certificados de obras na propriedade.
+    /// </summary>
+    public static void ValidateNewContractRentCap(decimal proposedRent, decimal priorRent, decimal omittedIneCoefficient = 1.0m)
+    {
+        var effectiveMultiplier = NewContractMaxRentMultiplier * omittedIneCoefficient;
+        var maxAllowedRent = RentIncreaseRequest.CalculateNewRent(priorRent, effectiveMultiplier);
+
+        if (proposedRent > maxAllowedRent)
+        {
+            throw new ArgumentException(
+                $"Nos termos do Art. 34.º da Lei n.º 56/2023, existindo contrato anterior terminado nos últimos 5 anos, " +
+                $"a renda inicial ({proposedRent:F2}€) não pode exceder a renda anterior acrescida de 2% e atualizações legais omitidas " +
+                $"(limite máximo: {maxAllowedRent:F2}€; renda anterior: {priorRent:F2}€).");
+        }
     }
 
     /// <summary>
@@ -136,8 +211,31 @@ public static class LeaseValidator
     }
 
     /// <summary>
-    /// Valida denúncia antecipada pelo inquilino (Art. 1098.º do Código Civil).
-    /// O inquilino pode denunciar após 1/3 da duração do contrato.
+    /// Prazo legal de pré-aviso (em dias) para denúncia pelo inquilino:
+    /// - Duração indeterminada / sem prazo: 120 dias (Art. 1100.º n.º 1 CC).
+    /// - Prazo certo ≥ 12 meses: 120 dias; &lt; 12 meses: 60 dias (Art. 1098.º n.ºs 3–5 CC).
+    /// </summary>
+    public static int GetTenantDenunciaNoticeDays(Lease lease)
+        => lease.IsOpenEnded ? OpenEndedTenantNoticeDays : (lease.DurationMonths >= 12 ? 120 : 60);
+
+    /// <summary>
+    /// Data mínima a partir da qual o inquilino pode exercer a denúncia:
+    /// - Duração indeterminada / sem prazo: após 6 meses de duração efetiva (Art. 1100.º n.º 1 CC).
+    /// - Prazo certo: após 1/3 da duração do contrato (Art. 1098.º n.º 3 CC).
+    /// </summary>
+    public static DateTime GetTenantDenunciaEarliestEligibilityDate(Lease lease)
+    {
+        if (lease.IsOpenEnded)
+            return lease.StartDate.AddMonths(OpenEndedMinimumMonths);
+
+        var oneThirdDays = lease.DurationMonths * 30.44 / 3;
+        return lease.StartDate.AddDays(oneThirdDays);
+    }
+
+    /// <summary>
+    /// Valida denúncia antecipada pelo inquilino:
+    /// - Prazo certo (Art. 1098.º CC): após 1/3 da duração do contrato.
+    /// - Duração indeterminada / sem prazo (Art. 1100.º n.º 1 CC): após 6 meses de duração efetiva, com 120 dias de pré-aviso.
     /// </summary>
     public static void ValidateEarlyTermination(Lease lease, Guid userId)
     {
@@ -147,13 +245,54 @@ public static class LeaseValidator
             throw new InvalidOperationException("Apenas contratos ativos podem ser denunciados.");
 
         if (userId != lease.TenantId)
+        {
+            // TODO (P2): Landlord-side open-ended denúncia grounds (CC arts. 1101.º–1103.º:
+            // own habitation with 1-year rent indemnity, demolition/deep works >= 25% VPT,
+            // or ad nutum with 5-year notice) are explicitly out of scope for P1.
             throw new InvalidOperationException("Apenas o inquilino pode efetuar denúncia antecipada. O senhorio deve utilizar os mecanismos de resolução por justa causa ou necessidade de habitação.");
+        }
 
-        var oneThirdDays = lease.DurationMonths * 30.44 / 3;
-        var oneThirdDate = lease.StartDate.AddDays(oneThirdDays);
-        if (DateTime.UtcNow < oneThirdDate)
+        var earliestDate = GetTenantDenunciaEarliestEligibilityDate(lease);
+        if (DateTime.UtcNow < earliestDate)
+        {
+            if (lease.IsOpenEnded)
+                throw new InvalidOperationException(
+                    $"Nos termos do Art. 1100.º n.º 1 do Código Civil, num contrato de duração indeterminada a denúncia pelo inquilino só é possível após 6 meses de duração (a partir de {earliestDate:dd/MM/yyyy}), com pré-aviso de {OpenEndedTenantNoticeDays} dias.");
+
             throw new InvalidOperationException(
-                $"Nos termos do Art. 1098.º do CC, a denúncia só é possível após {oneThirdDate:dd/MM/yyyy} (1/3 da duração do contrato).");
+                $"Nos termos do Art. 1098.º do CC, a denúncia só é possível após {earliestDate:dd/MM/yyyy} (1/3 da duração do contrato).");
+        }
+    }
+
+    /// <summary>
+    /// Valida denúncia de contrato de duração indeterminada pelo inquilino com verificação do pré-aviso mínimo de 120 dias (CC art. 1100.º n.º 1).
+    /// </summary>
+    public static void ValidateTenantOpenEndedDenuncia(Lease lease, Guid userId, DateTime proposedTerminationDate, DateTime? asOfUtc = null)
+    {
+        EnsureParticipant(lease, userId);
+
+        if (!lease.IsOpenEnded)
+            throw new InvalidOperationException("Esta validação aplica-se apenas a contratos de duração indeterminada (sem prazo).");
+
+        if (lease.Status != LeaseStatus.Active)
+            throw new InvalidOperationException("Apenas contratos ativos podem ser denunciados.");
+
+        if (userId != lease.TenantId)
+        {
+            // TODO (P2): Landlord-side open-ended denúncia grounds (CC arts. 1101.º–1103.º) are out of scope for P1.
+            throw new InvalidOperationException("Apenas o inquilino pode denunciar o contrato ao abrigo do Art. 1100.º do Código Civil.");
+        }
+
+        var now = (asOfUtc ?? DateTime.UtcNow).ToUniversalTime();
+        var minEligibilityDate = GetTenantDenunciaEarliestEligibilityDate(lease).ToUniversalTime();
+        if (now < minEligibilityDate)
+            throw new InvalidOperationException(
+                $"Nos termos do Art. 1100.º n.º 1 do Código Civil, a denúncia pelo inquilino só é possível após 6 meses de duração (a partir de {minEligibilityDate:dd/MM/yyyy}).");
+
+        var minNoticeDate = now.Date.AddDays(OpenEndedTenantNoticeDays);
+        if (proposedTerminationDate.ToUniversalTime().Date < minNoticeDate)
+            throw new ArgumentException(
+                $"Nos termos do Art. 1100.º n.º 1 do Código Civil, a denúncia pelo inquilino exige um pré-aviso mínimo de {OpenEndedTenantNoticeDays} dias (data mínima: {minNoticeDate:dd/MM/yyyy}).");
     }
 
     /// <summary>

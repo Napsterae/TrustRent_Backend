@@ -711,7 +711,7 @@ public static class LeaseEndpoints
                 return Results.Ok(logs);
             }).RequireAuthorization();
 
-        // ── Denúncia Antecipada (Art. 1098.º CC) ──
+        // ── Denúncia Antecipada (Art. 1098.º CC) / Denúncia Sem Prazo (Art. 1100.º CC) ──
 
         group.MapGet("/{leaseId:guid}/early-termination-info",
             async (Guid leaseId, LeasingDbContext db, ClaimsPrincipal user) =>
@@ -725,11 +725,13 @@ public static class LeaseEndpoints
                 if (userId != lease.TenantId && userId != lease.LandlordId)
                     return Results.Forbid();
 
-                var oneThirdDays = lease.DurationMonths * 30.44 / 3;
-                var oneThirdDate = lease.StartDate.AddDays(oneThirdDays);
-                var canTerminate = userId == lease.TenantId && DateTime.UtcNow >= oneThirdDate && lease.Status == LeaseStatus.Active;
-                var noticeDays = lease.DurationMonths >= 12 ? 120 : 60;
-                var earliestDate = DateTime.UtcNow.AddDays(noticeDays);
+                var now = DateTime.UtcNow;
+                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease);
+                var canTerminate = userId == lease.TenantId && now >= eligibilityDate && lease.Status == LeaseStatus.Active;
+                var noticeDays = LeaseValidator.GetTenantDenunciaNoticeDays(lease);
+                var earliestDate = lease.IsOpenEnded && now < eligibilityDate
+                    ? eligibilityDate.AddDays(noticeDays)
+                    : now.AddDays(noticeDays);
 
                 // Calcular indemnização potencial se saísse hoje + notice
                 decimal? potentialIndemnification = null;
@@ -748,9 +750,11 @@ public static class LeaseEndpoints
                 {
                     LeaseId = leaseId,
                     LeaseStartDate = lease.StartDate,
-                    LeaseEndDate = lease.EndDate,
+                    LeaseEndDate = lease.IsOpenEnded ? null : lease.EndDate,
                     DurationMonths = lease.DurationMonths,
-                    OneThirdDate = oneThirdDate,
+                    IsOpenEnded = lease.IsOpenEnded,
+                    DurationType = lease.IsOpenEnded ? "OpenEnded" : "FixedTerm",
+                    OneThirdDate = eligibilityDate,
                     CanTerminateNow = canTerminate,
                     RequiredNoticeDays = noticeDays,
                     EarliestTerminationDate = earliestDate,
@@ -773,10 +777,20 @@ public static class LeaseEndpoints
                 var lease = await db.Leases.FindAsync(leaseId);
                 if (lease == null) return Results.NotFound("Arrendamento não encontrado.");
 
-                // Validação completa
+                var now = DateTime.UtcNow;
+                var proposedDate = dto.ProposedTerminationDate.ToUniversalTime();
+
+                // Validação completa (prazo certo: Art. 1098.º CC; duração indeterminada: Art. 1100.º n.º 1 CC)
                 try
                 {
-                    LeaseValidator.ValidateEarlyTermination(lease, userId);
+                    if (lease.IsOpenEnded)
+                        LeaseValidator.ValidateTenantOpenEndedDenuncia(lease, userId, proposedDate, now);
+                    else
+                        LeaseValidator.ValidateEarlyTermination(lease, userId);
+                }
+                catch (ArgumentException ex)
+                {
+                    return Results.BadRequest(ex.Message);
                 }
                 catch (InvalidOperationException ex)
                 {
@@ -797,22 +811,22 @@ public static class LeaseEndpoints
                 var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
 
                 // Cálculos legais
-                var oneThirdDays = lease.DurationMonths * 30.44 / 3;
-                var oneThirdDate = lease.StartDate.AddDays(oneThirdDays);
-                var noticeDays = lease.DurationMonths >= 12 ? 120 : 60;
-                var earliestDate = DateTime.UtcNow.AddDays(noticeDays);
+                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease);
+                var noticeDays = LeaseValidator.GetTenantDenunciaNoticeDays(lease);
+                var earliestDate = lease.IsOpenEnded
+                    ? now.Date.AddDays(noticeDays)
+                    : now.AddDays(noticeDays);
 
-                // A data proposta não pode ser antes do fim do contrato em caso de denúncia antecipada
-                var proposedDate = dto.ProposedTerminationDate.ToUniversalTime();
-                if (proposedDate > lease.EndDate)
+                // A data proposta não pode ser posterior ao fim do contrato em contratos com prazo certo
+                if (!lease.IsOpenEnded && proposedDate > lease.EndDate)
                     return Results.BadRequest("A data proposta não pode ser posterior à data de término do contrato. Utilize a oposição à renovação em vez da denúncia antecipada.");
 
-                // Calcular indemnização
+                // Calcular indemnização (em contratos sem prazo, ValidateTenantOpenEndedDenuncia já impõe ≥120 dias)
                 decimal? indemnification = null;
                 var indemnificationRequired = false;
                 string? indemnificationReason = null;
 
-                if (proposedDate < earliestDate)
+                if (!lease.IsOpenEnded && proposedDate < earliestDate)
                 {
                     var missingDays = (earliestDate - proposedDate).TotalDays;
                     var dailyRent = lease.MonthlyRent / 30m;
@@ -831,8 +845,8 @@ public static class LeaseEndpoints
                     RequiredNoticeDays = noticeDays,
                     EarliestTerminationDate = earliestDate,
                     ProposedTerminationDate = proposedDate,
-                    OneThirdDate = oneThirdDate,
-                    HasPassedOneThird = DateTime.UtcNow >= oneThirdDate,
+                    OneThirdDate = eligibilityDate,
+                    HasPassedOneThird = now >= eligibilityDate,
                     IndemnificationAmount = indemnification,
                     IndemnificationRequired = indemnificationRequired,
                     IndemnificationReason = indemnificationReason,
@@ -842,13 +856,18 @@ public static class LeaseEndpoints
                 db.LeaseTerminationRequests.Add(terminationRequest);
 
                 // Criar comunicação legal
-                var content = $"Denúncia antecipada do contrato de arrendamento (Art. 1098.º CC). " +
-                    $"O inquilino comunicou a sua intenção de terminar o contrato em {proposedDate:dd/MM/yyyy}. " +
-                    $"Pré-aviso legal: {noticeDays} dias. " +
-                    (indemnificationRequired
-                        ? $"Indemnização devida: {indemnification:F2}€. "
-                        : "Sem indemnização (pré-aviso cumprido). ") +
-                    $"Motivo: {dto.Reason}";
+                var content = lease.IsOpenEnded
+                    ? $"Denúncia do contrato de arrendamento de duração indeterminada (Art. 1100.º n.º 1 CC). " +
+                      $"O inquilino comunicou a sua intenção de terminar o contrato em {proposedDate:dd/MM/yyyy}. " +
+                      $"Pré-aviso legal: {noticeDays} dias. Sem indemnização (pré-aviso cumprido). " +
+                      $"Motivo: {dto.Reason}"
+                    : $"Denúncia antecipada do contrato de arrendamento (Art. 1098.º CC). " +
+                      $"O inquilino comunicou a sua intenção de terminar o contrato em {proposedDate:dd/MM/yyyy}. " +
+                      $"Pré-aviso legal: {noticeDays} dias. " +
+                      (indemnificationRequired
+                          ? $"Indemnização devida: {indemnification:F2}€. "
+                          : "Sem indemnização (pré-aviso cumprido). ") +
+                      $"Motivo: {dto.Reason}";
 
                 var legalLog = new LegalCommunicationLog
                 {
@@ -935,6 +954,135 @@ public static class LeaseEndpoints
                     .ToListAsync();
 
                 return Results.Ok(requests);
+            }).RequireAuthorization();
+
+        // ── Necessidade de Habitação (Art. 1102.º CC) — denúncia pelo senhorio ──
+
+        // POST /api/leases/{leaseId}/request-housing-need — denúncia pelo senhorio para
+        // habitação própria permanente (ou descendente de 1.º grau): pré-aviso de 6 meses +
+        // indemnização de 12 rendas mensais (Art. 1102.º CC).
+        // LIMITAÇÃO: o modelo Property não regista a data de aquisição/propriedade, pelo que o
+        // requisito de propriedade há ≥2 anos (Art. 1102.º n.º 1 CC) não é verificável
+        // automaticamente — o senhorio declara-o expressamente no pedido
+        // (DeclaresOwnershipOverTwoYears); a verificação documental fica para uma fase posterior.
+        group.MapPost("/{leaseId:guid}/request-housing-need",
+            async (Guid leaseId, [FromBody] RequestHousingNeedDto dto,
+                   LeasingDbContext db, INotificationService notificationService,
+                   HttpContext httpContext, ClaimsPrincipal user) =>
+            {
+                if (!TryGetUserId(user, out var userId))
+                    return Results.Unauthorized();
+
+                var lease = await db.Leases.FindAsync(leaseId);
+                if (lease == null) return Results.NotFound("Arrendamento não encontrado.");
+
+                if (userId != lease.LandlordId)
+                    return Results.Json(new { error = "Apenas o senhorio pode denunciar o contrato para necessidade de habitação (Art. 1102.º CC)." }, statusCode: 403);
+
+                if (lease.Status != LeaseStatus.Active)
+                    return Results.BadRequest("Apenas contratos ativos podem ser denunciados para necessidade de habitação (Art. 1102.º CC).");
+
+                if (!lease.IsOpenEnded)
+                    return Results.BadRequest(
+                        "Nos termos do Art. 1102.º do Código Civil, a denúncia para necessidade de habitação aplica-se " +
+                        "apenas a contratos de duração indeterminada (sem prazo). Nos contratos com prazo certo, " +
+                        "o senhorio dispõe da oposição à renovação (Art. 1097.º CC).");
+
+                if (string.Equals(lease.HousingPurpose, nameof(LeaseRegime.NonPermanentHousing), StringComparison.OrdinalIgnoreCase))
+                    return Results.BadRequest(
+                        "A denúncia para necessidade de habitação (Art. 1102.º CC) aplica-se apenas a contratos com finalidade de habitação permanente.");
+
+                var beneficiaryName = dto.BeneficiaryName?.Trim();
+                if (string.IsNullOrEmpty(beneficiaryName))
+                    return Results.BadRequest("Indica o nome do beneficiário da habitação (Art. 1102.º CC).");
+
+                var relation = dto.BeneficiaryRelation?.Trim();
+                if (relation is not ("Self" or "FirstDegreeDescendant"))
+                    return Results.BadRequest("O beneficiário da habitação tem de ser o próprio senhorio ou um descendente de 1.º grau (Art. 1102.º CC).");
+
+                if (!dto.DeclaresOwnershipOverTwoYears)
+                    return Results.BadRequest(
+                        "Nos termos do Art. 1102.º n.º 1 do Código Civil, a denúncia para necessidade de habitação exige " +
+                        "propriedade do prédio há mais de 2 anos. A plataforma não regista a data de aquisição do imóvel, " +
+                        "pelo que este requisito não pode ser verificado automaticamente e exige a declaração expressa do senhorio.");
+
+                if (!dto.DeclaresNoOwnHomeOverOneYear)
+                    return Results.BadRequest(
+                        "Nos termos do Art. 1102.º n.º 1 b) do Código Civil, a denúncia para necessidade de habitação exige " +
+                        "que o senhorio não tenha, há mais de 1 ano, outra casa própria que satisfaça as necessidades " +
+                        "de habitação própria ou do seu descendente, pelo que é necessária a declaração expressa deste requisito.");
+
+                var hasPending = await db.LeaseTerminationRequests
+                    .AnyAsync(r => r.LeaseId == leaseId && r.Status == "Pending");
+                if (hasPending)
+                    return Results.BadRequest("Já existe um pedido de terminação pendente para este contrato.");
+
+                var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
+                var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
+
+                var now = DateTime.UtcNow;
+                var proposedDate = now.AddMonths(6);
+                const int noticeDays = 180;
+                var indemnification = Math.Round(lease.MonthlyRent * 12m, 2, MidpointRounding.AwayFromZero);
+
+                var terminationRequest = new LeaseTerminationRequest
+                {
+                    LeaseId = leaseId,
+                    RequestedById = userId,
+                    TerminationType = "HousingNeed",
+                    Reason = dto.Reason ?? string.Empty,
+                    RequiredNoticeDays = noticeDays,
+                    EarliestTerminationDate = proposedDate,
+                    ProposedTerminationDate = proposedDate,
+                    DeclaresNoAlternativeHousing = dto.DeclaresNoOwnHomeOverOneYear,
+                    BeneficiaryName = beneficiaryName,
+                    BeneficiaryRelation = relation,
+                    IndemnificationAmount = indemnification,
+                    IndemnificationRequired = true,
+                    IndemnificationReason = $"Indemnização de 12 rendas mensais (Art. 1102.º n.º 1 CC): {lease.MonthlyRent:F2}€ × 12 = {indemnification:F2}€.",
+                    RequesterIpAddress = ipAddress,
+                    RequesterUserAgent = userAgent
+                };
+                db.LeaseTerminationRequests.Add(terminationRequest);
+
+                var content = $"Denúncia do contrato pelo senhorio para necessidade de habitação (Art. 1102.º do Código Civil). " +
+                    $"O senhorio comunica a denúncia para habitação própria permanente do beneficiário {beneficiaryName} " +
+                    $"({(relation == "Self" ? "próprio senhorio" : "descendente de 1.º grau")}). " +
+                    $"Requisitos legais do Art. 1102.º n.º 1 CC (propriedade há ≥2 anos e ausência de outra habitação própria há ≥1 ano): declaração do senhorio, não verificada pela plataforma. " +
+                    $"Pré-aviso legal: 6 meses — o contrato termina em {proposedDate:dd/MM/yyyy}. " +
+                    $"Indemnização devida ao inquilino: 12 rendas mensais = {indemnification:F2}€ (Art. 1102.º n.º 1 CC).";
+
+                db.LegalCommunicationLogs.Add(new LegalCommunicationLog
+                {
+                    LeaseId = leaseId,
+                    TerminationRequestId = terminationRequest.Id,
+                    CommunicationType = "HousingNeedNotice",
+                    SenderId = userId,
+                    RecipientId = lease.TenantId,
+                    Content = content,
+                    SentAt = now,
+                    SenderIpAddress = ipAddress,
+                    SenderUserAgent = userAgent,
+                    ContentHash = ComputeSha256(content)
+                });
+
+                await db.SaveChangesAsync();
+
+                await notificationService.SendNotificationAsync(
+                    lease.TenantId, "HousingNeed",
+                    $"O senhorio denunciou o contrato para necessidade de habitação (Art. 1102.º CC). " +
+                    $"O contrato termina em {proposedDate:dd/MM/yyyy} e é devida indemnização de 12 rendas ({indemnification:F2}€).",
+                    lease.Id);
+
+                return Results.Ok(new
+                {
+                    TerminationRequestId = terminationRequest.Id,
+                    ProposedTerminationDate = proposedDate,
+                    RequiredNoticeDays = noticeDays,
+                    IndemnificationAmount = indemnification,
+                    IndemnificationRequired = true,
+                    Status = "Pending"
+                });
             }).RequireAuthorization();
 
         // ── Atualização de Renda (Art. 1077.º CC + Art. 24.º NRAU) ──
@@ -1443,7 +1591,9 @@ public static class LeaseEndpoints
             }).RequireAuthorization();
 
         // POST /api/leases/{leaseId}/request-breach-resolution — resolução por incumprimento
-        // (Art. 1083.º n.º 2 a) CC): ≥3 meses de rendas em mora = justa causa.
+        // (Art. 1083.º CC). Fundamento "ArrearsMonths" (n.º 3): ≥3 meses de rendas em mora.
+        // Fundamento "LateFrequency" (n.º 4): repetição de atrasos (mais de 4 em 12 meses) com
+        // aviso escrito por registo (n.º 6) — sem prazo de sanação.
         group.MapPost("/{leaseId:guid}/request-breach-resolution",
             async (Guid leaseId,
                    [FromServices] IArrearsService arrearsService, HttpContext httpContext, ClaimsPrincipal user) =>
@@ -1455,10 +1605,18 @@ public static class LeaseEndpoints
                 var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
                 var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
 
+                var ground = BreachResolutionGround.ArrearsMonths;
+                if (!string.IsNullOrWhiteSpace(dto?.Ground))
+                {
+                    if (!Enum.TryParse<BreachResolutionGround>(dto.Ground, ignoreCase: true, out var parsedGround))
+                        return Results.BadRequest("Fundo de resolução inválido. Valores aceites: ArrearsMonths, LateFrequency.");
+                    ground = parsedGround;
+                }
+
                 try
                 {
                     var request = await arrearsService.RequestBreachResolutionAsync(
-                        leaseId, userId, dto?.Reason, ipAddress, userAgent);
+                        leaseId, userId, dto?.Reason, ipAddress, userAgent, isAdmin: false, ground);
 
                     return Results.Ok(new
                     {
@@ -1596,8 +1754,18 @@ public static class LeaseEndpoints
 
     public record VerifyPinRequest(string Code);
 
-    public record RequestBreachResolutionDto(string? Reason);
+    public record RequestBreachResolutionDto(string? Reason, string? Ground);
     public record CureBreachResolutionDto(string? Note);
+
+    /// <summary>
+    /// Pedido de denúncia pelo senhorio para necessidade de habitação (Art. 1102.º CC).
+    /// </summary>
+    public record RequestHousingNeedDto(
+        string BeneficiaryName,
+        string BeneficiaryRelation,
+        bool DeclaresOwnershipOverTwoYears,
+        bool DeclaresNoOwnHomeOverOneYear,
+        string? Reason);
 
     private sealed class MalformedJsonBodyException(string message) : Exception(message);
 

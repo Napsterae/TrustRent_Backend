@@ -770,4 +770,89 @@ public class ApplicationServiceTests
 
         context.Dispose();
     }
+
+    // --- B4: Duração padrão (5 anos), teto 30 anos e contratos sem prazo ---
+
+    [Fact]
+    public async Task SubmitApplicationAsync_ZeroDuration_DefaultsTo60Months()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        property.LeaseRegime = LeaseRegime.PermanentHousing;
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+
+        var result = await service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
+        {
+            Message = "Candidatura sem duração explícita",
+            TenantNif = "234567899",
+            DurationMonths = 0
+        });
+
+        Assert.Equal(60, result.DurationMonths);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task SubmitApplicationAsync_DurationAbove360Months_ClampsTo360Months()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        property.LeaseRegime = LeaseRegime.PermanentHousing;
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+
+        var result = await service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
+        {
+            Message = "Candidatura acima de 30 anos",
+            TenantNif = "234567899",
+            DurationMonths = 480
+        });
+
+        Assert.Equal(360, result.DurationMonths);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task SubmitApplicationAsync_NegativeDuration_ThrowsException()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<Exception>(() => service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
+        {
+            Message = "Duração negativa",
+            TenantNif = "234567899",
+            DurationMonths = -6
+        }));
+
+        Assert.Contains("duração válida", ex.Message);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task SubmitApplicationAsync_OpenEndedRegime_SetsDurationZero()
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        property.LeaseRegime = LeaseRegime.OpenEnded;
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+
+        var result = await service.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
+        {
+            Message = "Contrato sem prazo",
+            TenantNif = "234567899",
+            DurationMonths = 24
+        });
+
+        Assert.Equal(0, result.DurationMonths);
+
+        context.Dispose();
+    }
 }

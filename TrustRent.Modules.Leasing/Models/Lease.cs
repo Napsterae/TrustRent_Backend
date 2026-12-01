@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using TrustRent.Shared.Models;
 
 namespace TrustRent.Modules.Leasing.Models;
@@ -26,6 +27,18 @@ public class Lease
     public bool AllowsRenewal { get; set; }
     public DateTime? RenewalDate { get; set; }
 
+    /// <summary>
+    /// Valor sentinela de EndDate para contratos sem prazo (duração indeterminada, CC art. 1094.º n.º 1).
+    /// Mantém compatibilidade com consultas de cobrança e mora (EndDate &gt; hoje) sem expiração automática.
+    /// </summary>
+    public static readonly DateTime OpenEndedSentinelEndDate = new(9999, 12, 31, 23, 59, 59, DateTimeKind.Utc);
+
+    /// <summary>
+    /// Indica se o contrato é de duração indeterminada / sem prazo (CC art. 1094.º n.º 1).
+    /// </summary>
+    [NotMapped]
+    public bool IsOpenEnded => string.Equals(LeaseRegime, nameof(Shared.Models.LeaseRegime.OpenEnded), StringComparison.OrdinalIgnoreCase);
+
     // Condições financeiras (copiadas da Property no momento da criação)
     public decimal MonthlyRent { get; set; }
     public decimal? Deposit { get; set; }
@@ -34,6 +47,14 @@ public class Lease
 
     // Regime e tipo de contrato
     public string? LeaseRegime { get; set; }
+
+    /// <summary>
+    /// Snapshot do regime/finalidade habitacional do imóvel no momento da iniciação do contrato
+    /// (ex.: "PermanentHousing", "NonPermanentHousing", "OpenEnded"), preservado quando
+    /// LeaseRegime é definido como "OpenEnded" (duração indeterminada).
+    /// </summary>
+    public string? HousingPurpose { get; set; }
+
     public string ContractType { get; set; } = "Informal"; // "Official" ou "Informal"
 
     // Registo nas Finanças (Autoridade Tributária)
@@ -94,6 +115,14 @@ public class Lease
     /// </summary>
     public bool BreachCureUsed { get; set; } = false;
     public DateTime? BreachCureUsedAt { get; set; }
+
+    /// <summary>
+    /// Art. 1083.º n.º 6 CC: aviso escrito ao inquilino, por registo, após o 3.º atraso
+    /// no pagamento da renda (atraso superior ao período de tolerância). Pré-requisito para a
+    /// resolução por repetição de atrasos (Art. 1083.º n.º 4 CC). Null = aviso ainda não enviado.
+    /// Mantido pelo ArrearsService (DailyMaintenanceJob).
+    /// </summary>
+    public DateTime? RegisteredLatePaymentNoticeSentAt { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }

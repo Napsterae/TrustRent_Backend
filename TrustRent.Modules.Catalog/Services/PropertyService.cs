@@ -173,7 +173,7 @@ public class PropertyService : IPropertyService
                 Status = lease.Status,
                 IsCurrent = false
             })
-            .OrderByDescending(lease => lease.EndDate)
+            .OrderByDescending(lease => lease.EndDate ?? lease.StartDate)
             .ToList();
 
         return new PropertyTenantManagementDto

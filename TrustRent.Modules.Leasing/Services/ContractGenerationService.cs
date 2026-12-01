@@ -53,7 +53,9 @@ public class ContractGenerationService : IContractGenerationService
                             {
                                 c.Item().Text("CONTRATO DE ARRENDAMENTO HABITACIONAL")
                                     .FontSize(16).Bold().FontColor("#1e3a8a");
-                                c.Item().Text(lease.ContractType == "Official" ? "Com Prazo Certo" : "Informal / Proposta")
+                                c.Item().Text(lease.ContractType == "Official"
+                                    ? (lease.IsOpenEnded ? "Duração Indeterminada (Sem Prazo)" : "Com Prazo Certo")
+                                    : "Informal / Proposta")
                                     .FontSize(10).FontColor(Colors.Grey.Darken1);
                             });
                             row.ConstantItem(100).AlignRight().Text("WeKaza")
@@ -131,11 +133,22 @@ public class ContractGenerationService : IContractGenerationService
                             DrawTableRow(table, "Rendas Antecipadas:", $"{lease.AdvanceRentMonths} {(lease.AdvanceRentMonths == 1 ? "mês" : "meses")} ({(lease.MonthlyRent * lease.AdvanceRentMonths).ToString("C2", ptCulture)})");
                             
                         DrawTableRow(table, "Data de Início:", lease.StartDate.ToString("dd 'de' MMMM 'de' yyyy", ptCulture));
-                        DrawTableRow(table, "Duração Inicial:", $"{lease.DurationMonths} meses (Termo: {lease.EndDate.ToString("dd/MM/yyyy", ptCulture)})");
-                        DrawTableRow(table, "Renovação:", "Automática por regra legal, salvo oposição válida nos prazos de pré-aviso.");
-                        
-                        if (!string.IsNullOrEmpty(lease.LeaseRegime))
-                            DrawTableRow(table, "Regime Legal:", lease.LeaseRegime == "PermanentHousing" ? "Habitação Permanente" : "Habitação Não Permanente");
+                        if (lease.IsOpenEnded)
+                        {
+                            DrawTableRow(table, "Duração Inicial:", "Duração indeterminada (sem prazo)");
+                            DrawTableRow(table, "Renovação:", "Sem renovação automática — denúncia nos termos legais (Arts. 1099.º a 1102.º CC).");
+                            var openEndedRegimeLabel = string.Equals(lease.HousingPurpose, "PermanentHousing", StringComparison.OrdinalIgnoreCase)
+                                ? "Habitação Permanente (Duração Indeterminada)"
+                                : "Habitação (Duração Indeterminada)";
+                            DrawTableRow(table, "Regime Legal:", openEndedRegimeLabel);
+                        }
+                        else
+                        {
+                            DrawTableRow(table, "Duração Inicial:", $"{lease.DurationMonths} meses (Termo: {lease.EndDate.ToString("dd/MM/yyyy", ptCulture)})");
+                            DrawTableRow(table, "Renovação:", "Automática por regra legal, salvo oposição válida nos prazos de pré-aviso.");
+                            if (!string.IsNullOrEmpty(lease.LeaseRegime))
+                                DrawTableRow(table, "Regime Legal:", lease.LeaseRegime == "PermanentHousing" ? "Habitação Permanente" : "Habitação Não Permanente");
+                        }
                     });
 
                     // === DESPESAS E ENCARGOS ===

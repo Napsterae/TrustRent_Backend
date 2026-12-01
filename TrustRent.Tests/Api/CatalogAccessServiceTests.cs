@@ -77,6 +77,37 @@ public class CatalogAccessServiceTests
         Assert.Equal(property.Price, result.Price);
         Assert.Equal(property.Deposit, result.Deposit);
         Assert.Equal(12, result.DurationMonths);
+        Assert.False(result.UsageLicensePre1951Exempt);
+    }
+
+    [Fact]
+    public async Task GetApplicationContextAsync_Pre1951ExemptProperty_MapsUsageLicensePre1951Exempt()
+    {
+        using var context = CreateContext();
+        var property = CreateTestProperty();
+        property.UsageLicenseNumber = null;
+        property.UsageLicenseDate = null;
+        property.UsageLicenseIssuer = null;
+        property.UsageLicensePre1951Exempt = true;
+        context.Properties.Add(property);
+
+        var app = new Application
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = property.Id,
+            TenantId = Guid.NewGuid(),
+            DurationMonths = 12,
+            Status = ApplicationStatus.Accepted,
+            Property = property
+        };
+        context.Applications.Add(app);
+        await context.SaveChangesAsync();
+
+        var sut = new CatalogAccessService(context);
+        var result = await sut.GetApplicationContextAsync(app.Id);
+
+        Assert.NotNull(result);
+        Assert.True(result!.UsageLicensePre1951Exempt);
     }
 
     [Fact]

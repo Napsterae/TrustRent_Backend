@@ -10,8 +10,10 @@ public class EarlyTerminationInfoDto
 {
     public Guid LeaseId { get; set; }
     public DateTime LeaseStartDate { get; set; }
-    public DateTime LeaseEndDate { get; set; }
+    public DateTime? LeaseEndDate { get; set; }
     public int DurationMonths { get; set; }
+    public bool IsOpenEnded { get; set; }
+    public string DurationType { get; set; } = "FixedTerm";
     public DateTime OneThirdDate { get; set; }
     public bool CanTerminateNow { get; set; }
     public int RequiredNoticeDays { get; set; }

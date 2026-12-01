@@ -67,6 +67,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         await _reviewService.ProcessExpiredReviewsAsync();
         await ProcessRenewalDecisions();
         await ProcessTerminationRequests();
+        await ProcessHousingNeedReminders();
         await ProcessRentIncreases();
         await ProcessTaxRegistrationAlerts();
 
@@ -492,32 +493,34 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     }
 
     /// <summary>
-    /// Portuguese law: notification deadlines based on contract duration.
+    /// Prazos legais de oposição à renovação para o senhorio (Art. 1097.º n.º 1 CC):
+    /// ≥ 6 anos (≥ 72 meses): 240 dias; 1 a 6 anos (12–71 meses): 120 dias;
+    /// 6 meses a 1 ano (6–11 meses): 60 dias; &lt; 6 meses: 1/3 da duração.
     /// </summary>
-    /// <summary>
-    /// Prazos de oposição à renovação para o senhorio (Art. 1097.º CC).
-    /// </summary>
-    private static int GetLandlordNoticeDays(int durationMonths)
-    {
-        return durationMonths switch
-        {
-            < 6 => (int)Math.Ceiling(durationMonths * 30.44 / 3),  // 1/3 da duração
-            >= 6 and < 12 => 30,    // 6 meses a 1 ano
-            >= 12 and < 72 => 60,   // 1 a 6 anos
-            >= 72 => 120,           // 6+ anos
-        };
-    }
-
-    /// <summary>
-    /// Prazos de oposição à renovação para o inquilino (Art. 1098.º CC).
-    /// </summary>
-    private static int GetTenantNoticeDays(int durationMonths)
+    public static int GetLandlordNoticeDays(int durationMonths)
     {
         return durationMonths switch
         {
             < 6 => (int)Math.Ceiling(durationMonths * 30.44 / 3),  // 1/3 da duração
             >= 6 and < 12 => 60,    // 6 meses a 1 ano
-            >= 12 => 120,           // 1+ anos
+            >= 12 and < 72 => 120,  // 1 a 6 anos
+            >= 72 => 240,           // 6+ anos
+        };
+    }
+
+    /// <summary>
+    /// Prazos legais de oposição à renovação para o inquilino (Art. 1098.º n.º 1 CC):
+    /// ≥ 6 anos (≥ 72 meses): 120 dias; 1 a 6 anos (12–71 meses): 90 dias;
+    /// 6 meses a 1 ano (6–11 meses): 60 dias; &lt; 6 meses: 1/3 da duração.
+    /// </summary>
+    public static int GetTenantNoticeDays(int durationMonths)
+    {
+        return durationMonths switch
+        {
+            < 6 => (int)Math.Ceiling(durationMonths * 30.44 / 3),  // 1/3 da duração
+            >= 6 and < 12 => 60,    // 6 meses a 1 ano
+            >= 12 and < 72 => 90,   // 1 a 6 anos
+            >= 72 => 120,           // 6+ anos
         };
     }
 
@@ -525,13 +528,14 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     /// Retorna o MAIOR dos dois prazos (senhorio e inquilino) para garantir que a notificação
     /// é enviada com antecedência suficiente para ambas as partes.
     /// </summary>
-    private static int GetLegalNotificationDays(int durationMonths)
+    public static int GetLegalNotificationDays(int durationMonths)
     {
         return Math.Max(GetLandlordNoticeDays(durationMonths), GetTenantNoticeDays(durationMonths));
     }
 
     /// <summary>
-    /// Processa pedidos de denúncia antecipada cuja data proposta de término já passou.
+    /// Processa pedidos de denúncia antecipada (EarlyTermination) e de necessidade de habitação
+    /// (HousingNeed, Art. 1102.º CC) cuja data proposta de término já passou.
     /// Altera o estado do contrato para TerminatedEarly.
     /// Resoluções por incumprimento (BreachResolution) são processadas pelo
     /// ProcessBreachResolutions — aqui ficam de fora.
@@ -539,7 +543,8 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     private async Task ProcessTerminationRequests()
     {
         var dueRequests = await _db.LeaseTerminationRequests
-            .Where(r => r.Status == "Pending" && r.TerminationType == "EarlyTermination"
+            .Where(r => r.Status == "Pending"
+                && (r.TerminationType == "EarlyTermination" || r.TerminationType == "HousingNeed")
                 && r.ProposedTerminationDate <= DateTime.UtcNow)
             .ToListAsync();
 
@@ -554,21 +559,34 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                 continue;
             }
 
+            var isHousingNeed = request.TerminationType == "HousingNeed";
+
             lease.Status = LeaseStatus.TerminatedEarly;
             lease.UpdatedAt = DateTime.UtcNow;
 
             request.Status = "Completed";
             request.ProcessedAt = DateTime.UtcNow;
-            request.ProcessedByNote = "Denúncia antecipada processada automaticamente na data proposta.";
+            request.ProcessedByNote = isHousingNeed
+                ? "Denúncia para necessidade de habitação processada automaticamente na data comunicada (Art. 1102.º CC)."
+                : "Denúncia antecipada processada automaticamente na data proposta.";
 
-            var content = $"Denúncia antecipada concluída. O contrato de arrendamento (Lease ID: {lease.Id}) " +
-                $"foi terminado antecipadamente em {request.ProposedTerminationDate:dd/MM/yyyy} " +
-                $"por pedido do inquilino (Art. 1098.º CC).";
+            var completionType = isHousingNeed ? "HousingNeedCompleted" : "EarlyTerminationCompleted";
+
+            var content = isHousingNeed
+                ? $"Denúncia para necessidade de habitação concluída (Art. 1102.º do Código Civil). " +
+                  $"O contrato de arrendamento (Lease ID: {lease.Id}) terminou em {request.ProposedTerminationDate:dd/MM/yyyy} " +
+                  $"por denúncia do senhorio para habitação própria. " +
+                  (request.IndemnificationAmount.HasValue && request.IndemnificationAmount.Value > 0
+                      ? $"Indemnização devida ao inquilino: {request.IndemnificationAmount.Value:F2}€ (12 rendas mensais — Art. 1102.º n.º 1 CC)."
+                      : "Sem indemnização registada.")
+                : $"Denúncia antecipada concluída. O contrato de arrendamento (Lease ID: {lease.Id}) " +
+                  $"foi terminado antecipadamente em {request.ProposedTerminationDate:dd/MM/yyyy} " +
+                  $"por pedido do inquilino (Art. 1098.º CC).";
 
             _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
             {
                 LeaseId = lease.Id,
-                CommunicationType = "EarlyTerminationCompleted",
+                CommunicationType = completionType,
                 SenderId = Guid.Empty,
                 RecipientId = lease.LandlordId,
                 Content = content,
@@ -579,7 +597,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
             _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
             {
                 LeaseId = lease.Id,
-                CommunicationType = "EarlyTerminationCompleted",
+                CommunicationType = completionType,
                 SenderId = Guid.Empty,
                 RecipientId = lease.TenantId,
                 Content = content,
@@ -588,20 +606,98 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                 ContentHash = ComputeSha256(content)
             });
 
-            await _notificationService.SendNotificationAsync(
-                lease.LandlordId, "LeaseTerminatedEarly",
-                $"O contrato foi terminado antecipadamente em {request.ProposedTerminationDate:dd/MM/yyyy}.",
-                lease.Id);
-            await _notificationService.SendNotificationAsync(
-                lease.TenantId, "LeaseTerminatedEarly",
-                $"O contrato foi terminado antecipadamente em {request.ProposedTerminationDate:dd/MM/yyyy}.",
-                lease.Id);
+            var completedMessage = isHousingNeed
+                ? $"O contrato terminou em {request.ProposedTerminationDate:dd/MM/yyyy} (denúncia para necessidade de habitação — Art. 1102.º CC)."
+                : $"O contrato foi terminado antecipadamente em {request.ProposedTerminationDate:dd/MM/yyyy}.";
 
-            _logger.LogInformation("Early termination processed for lease {LeaseId}, effective {Date}",
-                lease.Id, request.ProposedTerminationDate);
+            await _notificationService.SendNotificationAsync(
+                lease.LandlordId, "LeaseTerminatedEarly", completedMessage, lease.Id);
+            await _notificationService.SendNotificationAsync(
+                lease.TenantId, "LeaseTerminatedEarly", completedMessage, lease.Id);
+
+            _logger.LogInformation("{TerminationType} processed for lease {LeaseId}, effective {Date}",
+                request.TerminationType, lease.Id, request.ProposedTerminationDate);
         }
 
         if (dueRequests.Count > 0)
+            await _db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// Art. 1102.º CC: lembrete da terminação por necessidade de habitação (30 dias antes),
+    /// com a indemnização de 12 rendas registada no pedido. Idempotente por pedido: só envia se
+    /// ainda não existir registo HousingNeedUpcomingTermination associado ao pedido.
+    /// </summary>
+    private async Task ProcessHousingNeedReminders()
+    {
+        var now = DateTime.UtcNow;
+        var upcoming = await _db.LeaseTerminationRequests
+            .Where(r => r.Status == "Pending" && r.TerminationType == "HousingNeed"
+                && r.ProposedTerminationDate > now
+                && r.ProposedTerminationDate <= now.AddDays(30))
+            .ToListAsync();
+
+        foreach (var request in upcoming)
+        {
+            var lease = await _db.Leases.FindAsync(request.LeaseId);
+            if (lease == null || lease.Status != LeaseStatus.Active)
+                continue;
+
+            var requestIdToken = request.Id.ToString();
+            var alreadyNotified = await _db.LegalCommunicationLogs
+                .AnyAsync(l => l.LeaseId == lease.Id
+                    && l.CommunicationType == "HousingNeedUpcomingTermination"
+                    && (l.TerminationRequestId == request.Id || l.Content.Contains(requestIdToken)));
+            if (alreadyNotified)
+                continue;
+
+            var daysLeft = Math.Max(0, (request.ProposedTerminationDate - now).Days);
+            var indemnity = request.IndemnificationAmount ?? 0m;
+
+            var content = $"Lembrete de terminação por necessidade de habitação (Art. 1102.º CC; Pedido: {request.Id}). " +
+                $"O contrato termina em {request.ProposedTerminationDate:dd/MM/yyyy} (faltam {daysLeft} dias). " +
+                $"Indemnização devida ao inquilino: {indemnity:F2}€ (12 rendas mensais — Art. 1102.º n.º 1 CC).";
+
+            _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
+            {
+                LeaseId = lease.Id,
+                TerminationRequestId = request.Id,
+                CommunicationType = "HousingNeedUpcomingTermination",
+                SenderId = Guid.Empty,
+                RecipientId = lease.TenantId,
+                Content = content,
+                SentAt = now,
+                SenderIpAddress = "system",
+                ContentHash = ComputeSha256(content)
+            });
+            _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
+            {
+                LeaseId = lease.Id,
+                TerminationRequestId = request.Id,
+                CommunicationType = "HousingNeedUpcomingTermination",
+                SenderId = Guid.Empty,
+                RecipientId = lease.LandlordId,
+                Content = content,
+                SentAt = now,
+                SenderIpAddress = "system",
+                ContentHash = ComputeSha256(content)
+            });
+
+            await _notificationService.SendNotificationAsync(
+                lease.TenantId, "HousingNeedUpcomingTermination",
+                $"Lembrete: o contrato termina em {request.ProposedTerminationDate:dd/MM/yyyy} (necessidade de habitação — Art. 1102.º CC). Indemnização devida: {indemnity:F2}€.",
+                lease.Id);
+            await _notificationService.SendNotificationAsync(
+                lease.LandlordId, "HousingNeedUpcomingTermination",
+                $"Lembrete: o contrato termina em {request.ProposedTerminationDate:dd/MM/yyyy} (necessidade de habitação — Art. 1102.º CC).",
+                lease.Id);
+
+            _logger.LogInformation(
+                "HousingNeed reminder sent for lease {LeaseId}, termination {Date}",
+                lease.Id, request.ProposedTerminationDate);
+        }
+
+        if (upcoming.Count > 0)
             await _db.SaveChangesAsync();
     }
 
@@ -727,7 +823,8 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     }
 
     /// <summary>
-    /// Processa resoluções por incumprimento (Art. 1083.º n.º 2 a) CC) cujo prazo de
+    /// <summary>
+    /// Processa resoluções por incumprimento (Art. 1083.º n.º 3 CC) cujo prazo de
     /// sanação de 1 mês (Art. 1084.º CC) expirou sem pagamento: a resolução produz efeitos
     /// e o contrato termina. Se todas as rendas em atraso foram pagas antes da efetivação
     /// e o direito de sanação ainda não foi usado, sana automaticamente em vez de terminar.
@@ -801,7 +898,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                 ? "Resolução por incumprimento efetivada: prazo de sanação de 1 mês (Art. 1084.º CC) expirou sem pagamento das rendas em atraso."
                 : "Resolução por incumprimento efetivada: direito de sanação (Art. 1084.º CC) já havia sido utilizado anteriormente.";
 
-            var content = $"Resolução por incumprimento concluída (Art. 1083.º n.º 2 a) do Código Civil). " +
+            var content = $"Resolução por incumprimento concluída (Art. 1083.º n.º 3 do Código Civil). " +
                 $"O contrato de arrendamento (Lease ID: {lease.Id}) foi resolvido pelo senhorio com fundamento " +
                 $"em rendas em mora. " +
                 $"A resolução produz efeitos a partir de {effectiveDate:dd/MM/yyyy}.";

@@ -52,7 +52,7 @@ public class LeaseTerminationRequest
 
     /// <summary>
     /// JSON com o mapa de rendas em atraso (meses, valores, datas) que fundamenta a
-    /// resolução — prova documental do incumprimento (Art. 1083.º n.º 2 a) CC).
+    /// resolução — prova documental do incumprimento (Art. 1083.º n.º 3 e n.º 4 CC).
     /// </summary>
     public string? ArrearsEvidence { get; set; }
 

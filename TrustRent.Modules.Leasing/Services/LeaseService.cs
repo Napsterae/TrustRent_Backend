@@ -30,6 +30,7 @@ public class LeaseService : ILeaseService
     private readonly IEmailService _emailService;
     private readonly IBackgroundJobClient _backgroundJobs;
     private readonly IConfiguration? _configuration;
+    private readonly IIneCoefficientService _ineCoefficientService;
 
     public LeaseService(
         LeasingDbContext context,
@@ -42,7 +43,8 @@ public class LeaseService : ILeaseService
         ICommunicationContentService communicationContentService,
         IEmailService emailService,
         IBackgroundJobClient backgroundJobs,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        IIneCoefficientService? ineCoefficientService = null)
     {
         _context = context;
         _catalogAccess = catalogAccess;
@@ -55,6 +57,7 @@ public class LeaseService : ILeaseService
         _emailService = emailService;
         _backgroundJobs = backgroundJobs;
         _configuration = configuration;
+        _ineCoefficientService = ineCoefficientService ?? new IneCoefficientService(configuration);
     }
 
     public async Task<LeaseDto> InitiateLeaseProcedureAsync(Guid applicationId, Guid userId, InitiateLeaseProcedureDto dto)
@@ -67,12 +70,32 @@ public class LeaseService : ILeaseService
         if (userId != appContext.TenantId && userId != appContext.LandlordId)
             throw new UnauthorizedAccessException("Apenas o proprietário ou o inquilino podem iniciar o procedimento de arrendamento.");
 
-        LeaseValidator.ValidateInitiate(appContext.Status, dto.ProposedStartDate, appContext.DurationMonths, appContext.LeaseRegime);
+        var isOpenEnded = dto.IsOpenEnded
+            || string.Equals(appContext.LeaseRegime, nameof(LeaseRegime.OpenEnded), StringComparison.OrdinalIgnoreCase);
+
+        LeaseValidator.ValidateInitiate(appContext.Status, dto.ProposedStartDate, appContext.DurationMonths, appContext.LeaseRegime, isOpenEnded);
+
+        // B5: Licença de utilização obrigatória para contratos oficiais (CC art. 1070.º; DL 160/2006 art. 5.º)
+        LeaseValidator.ValidateUsageLicense(
+            appContext.HasOfficialContract,
+            appContext.UsageLicenseNumber,
+            appContext.UsageLicenseDate,
+            appContext.UsageLicenseIssuer,
+            appContext.UsageLicensePre1951Exempt);
+
+        // A3: Teto de 2% à renda inicial quando o imóvel teve contrato terminado nos últimos 5 anos (Art. 34.º Lei 56/2023)
+        await ValidateNewContractRentCapAsync(appContext.PropertyId, appContext.Price);
 
         // Art. 1076.º n.º 2 do CC (Lei 56/2023): a caução não pode exceder 2 rendas mensais.
         LeaseValidator.ValidateDepositCap(appContext.Price, appContext.Deposit);
 
-        var endDate = dto.ProposedStartDate.AddMonths(appContext.DurationMonths);
+        var effectiveDurationMonths = isOpenEnded
+            ? 0
+            : LeaseValidator.NormalizeFixedTermDurationMonths(appContext.DurationMonths);
+
+        var endDate = isOpenEnded
+            ? Lease.OpenEndedSentinelEndDate
+            : dto.ProposedStartDate.AddMonths(effectiveDurationMonths).ToUniversalTime();
 
         var lease = new Lease
         {
@@ -85,13 +108,14 @@ public class LeaseService : ILeaseService
             GuarantorUserId = appContext.GuarantorUserId,
             GuarantorRecordId = appContext.GuarantorRecordId,
             StartDate = dto.ProposedStartDate.ToUniversalTime(),
-            EndDate = endDate.ToUniversalTime(),
-            DurationMonths = appContext.DurationMonths,
-            AllowsRenewal = true,
+            EndDate = endDate,
+            DurationMonths = effectiveDurationMonths,
+            AllowsRenewal = !isOpenEnded,
             MonthlyRent = appContext.Price,
             Deposit = appContext.Deposit,
             AdvanceRentMonths = appContext.AdvanceRentMonths,
-            LeaseRegime = appContext.LeaseRegime,
+            LeaseRegime = isOpenEnded ? nameof(Shared.Models.LeaseRegime.OpenEnded) : appContext.LeaseRegime,
+            HousingPurpose = appContext.LeaseRegime,
             ContractType = appContext.HasOfficialContract ? "Official" : "Informal",
             CondominiumFeesPaidBy = appContext.CondominiumFeesPaidBy,
             WaterPaidBy = appContext.WaterPaidBy,
@@ -134,12 +158,14 @@ public class LeaseService : ILeaseService
         }
         lease.RequiredSignaturesCount = lease.Signatures.Count;
 
+        var durationLabel = isOpenEnded ? "Duração indeterminada (sem prazo)" : $"{effectiveDurationMonths} meses";
+
         lease.History.Add(new LeaseHistory
         {
             LeaseId = lease.Id,
             ActorId = userId,
             Action = "LeaseInitiated",
-            Message = $"Procedimento de arrendamento iniciado. Data proposta: {dto.ProposedStartDate:dd/MM/yyyy}, Duração: {appContext.DurationMonths} meses."
+            Message = $"Procedimento de arrendamento iniciado. Data proposta: {dto.ProposedStartDate:dd/MM/yyyy}, Duração: {durationLabel}."
         });
 
         _context.Leases.Add(lease);
@@ -148,7 +174,7 @@ public class LeaseService : ILeaseService
         // Update application status via cross-module access
         await _catalogAccess.UpdateApplicationStatusAsync(applicationId, (int)ApplicationStatus.LeaseStartDateProposed, userId,
             "Procedimento de Arrendamento Iniciado",
-            $"Data proposta: {dto.ProposedStartDate:dd/MM/yyyy}, Duração: {appContext.DurationMonths} meses.");
+            $"Data proposta: {dto.ProposedStartDate:dd/MM/yyyy}, Duração: {durationLabel}.");
 
         var recipientId = userId == appContext.LandlordId ? appContext.TenantId : appContext.LandlordId;
         await _notificationService.SendNotificationAsync(recipientId, "lease",
@@ -197,16 +223,28 @@ public class LeaseService : ILeaseService
         LeaseValidator.ValidateConfirmStartDate(lease, userId, dto.StartDate);
 
         lease.StartDate = dto.StartDate.ToUniversalTime();
-        lease.EndDate = dto.StartDate.AddMonths(appContext.DurationMonths).ToUniversalTime();
-        lease.DurationMonths = appContext.DurationMonths;
+        if (lease.IsOpenEnded)
+        {
+            lease.EndDate = Lease.OpenEndedSentinelEndDate;
+            lease.DurationMonths = 0;
+            lease.AllowsRenewal = false;
+        }
+        else
+        {
+            var effectiveDurationMonths = LeaseValidator.NormalizeFixedTermDurationMonths(appContext.DurationMonths);
+            lease.EndDate = dto.StartDate.AddMonths(effectiveDurationMonths).ToUniversalTime();
+            lease.DurationMonths = effectiveDurationMonths;
+        }
         lease.UpdatedAt = DateTime.UtcNow;
+
+        var durationLabel = lease.IsOpenEnded ? "Duração indeterminada (sem prazo)" : $"{lease.DurationMonths} meses";
 
         lease.History.Add(new LeaseHistory
         {
             LeaseId = lease.Id,
             ActorId = userId,
             Action = "StartDateConfirmed",
-            Message = $"Data de início confirmada: {dto.StartDate:dd/MM/yyyy}, Duração: {appContext.DurationMonths} meses."
+            Message = $"Data de início confirmada: {dto.StartDate:dd/MM/yyyy}, Duração: {durationLabel}."
         });
 
         // Generate contract if official (background job) or move to signatures
@@ -221,6 +259,10 @@ public class LeaseService : ILeaseService
 
         await _context.SaveChangesAsync();
 
+        var periodHistoryLabel = lease.IsOpenEnded
+            ? $"Data: {dto.StartDate:dd/MM/yyyy}, Duração indeterminada (sem prazo)"
+            : $"Data: {dto.StartDate:dd/MM/yyyy}, Fim: {lease.EndDate:dd/MM/yyyy}";
+
         if (lease.ContractType == "Official")
         {
             // Enqueue PDF generation as a background job
@@ -228,7 +270,7 @@ public class LeaseService : ILeaseService
 
             await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.GeneratingContract, userId,
                 "Data de Início Confirmada",
-                $"Data: {dto.StartDate:dd/MM/yyyy}, Fim: {lease.EndDate:dd/MM/yyyy}. A gerar contrato...");
+                $"{periodHistoryLabel}. A gerar contrato...");
 
             var recipientId = userId == lease.LandlordId ? lease.TenantId : lease.LandlordId;
             await _notificationService.SendNotificationAsync(recipientId, "lease",
@@ -238,7 +280,7 @@ public class LeaseService : ILeaseService
         {
             await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.ContractPendingSignature, userId,
                 "Data de Início Confirmada",
-                $"Data: {dto.StartDate:dd/MM/yyyy}, Fim: {lease.EndDate:dd/MM/yyyy}");
+                periodHistoryLabel);
 
             var recipientId = userId == lease.LandlordId ? lease.TenantId : lease.LandlordId;
             var nextSignature = GetNextPendingSignature(lease);
@@ -287,23 +329,35 @@ public class LeaseService : ILeaseService
         LeaseValidator.ValidateCounterProposeStartDate(lease, userId, dto.StartDate);
 
         lease.StartDate = dto.StartDate.ToUniversalTime();
-        lease.EndDate = dto.StartDate.AddMonths(appContext.DurationMonths).ToUniversalTime();
-        lease.DurationMonths = appContext.DurationMonths;
+        if (lease.IsOpenEnded)
+        {
+            lease.EndDate = Lease.OpenEndedSentinelEndDate;
+            lease.DurationMonths = 0;
+            lease.AllowsRenewal = false;
+        }
+        else
+        {
+            var effectiveDurationMonths = LeaseValidator.NormalizeFixedTermDurationMonths(appContext.DurationMonths);
+            lease.EndDate = dto.StartDate.AddMonths(effectiveDurationMonths).ToUniversalTime();
+            lease.DurationMonths = effectiveDurationMonths;
+        }
         lease.UpdatedAt = DateTime.UtcNow;
+
+        var durationLabel = lease.IsOpenEnded ? "Duração indeterminada (sem prazo)" : $"{lease.DurationMonths} meses";
 
         lease.History.Add(new LeaseHistory
         {
             LeaseId = lease.Id,
             ActorId = userId,
             Action = "StartDateCounterProposed",
-            Message = $"Nova data proposta: {dto.StartDate:dd/MM/yyyy}, Duração: {appContext.DurationMonths} meses."
+            Message = $"Nova data proposta: {dto.StartDate:dd/MM/yyyy}, Duração: {durationLabel}."
         });
 
         await _context.SaveChangesAsync();
 
         await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.LeaseStartDateProposed, userId,
             "Nova Data de Arrendamento Proposta",
-            $"Data proposta: {dto.StartDate:dd/MM/yyyy}, Duração: {appContext.DurationMonths} meses.");
+            $"Data proposta: {dto.StartDate:dd/MM/yyyy}, Duração: {durationLabel}.");
 
         var recipientId = userId == lease.LandlordId ? lease.TenantId : lease.LandlordId;
         await _notificationService.SendNotificationAsync(recipientId, "lease",
@@ -842,6 +896,76 @@ public class LeaseService : ILeaseService
             Guid.Empty,
             "payment",
             "O contrato foi aceite por todas as partes e entrou em fase de pagamento inicial.");
+    }
+
+    /// <summary>
+    /// A3: Aplica o teto de 2% à renda inicial de novos contratos quando o imóvel teve um contrato
+    /// terminado nos últimos 5 anos (Art. 34.º da Lei n.º 56/2023, em vigor em nov. 2026),
+    /// acrescentando os coeficientes do INE omitidos nos últimos 3 anos.
+    /// Obras profundas certificadas (até 15%/ano, art. 34.º n.º 3) estão fora de âmbito P1
+    /// por ausência de metadados certificados no modelo Property.
+    /// </summary>
+    private async Task ValidateNewContractRentCapAsync(Guid propertyId, decimal proposedRent)
+    {
+        var now = DateTime.UtcNow;
+        var fiveYearsAgo = now.AddYears(-5);
+
+        var endedLeases = await _context.Leases
+            .AsNoTracking()
+            .Where(l => l.PropertyId == propertyId
+                && (l.Status == LeaseStatus.Expired || l.Status == LeaseStatus.TerminatedEarly))
+            .ToListAsync();
+
+        if (endedLeases.Count == 0)
+            return;
+
+        var mostRecentPrior = endedLeases
+            .Select(l => new
+            {
+                Lease = l,
+                EffectiveEndDate = GetEffectiveLeaseEndDate(l)
+            })
+            .OrderByDescending(x => x.EffectiveEndDate)
+            .First();
+
+        if (mostRecentPrior.EffectiveEndDate < fiveYearsAgo)
+            return;
+
+        var priorLease = mostRecentPrior.Lease;
+        var lastAppliedIncrease = await _context.RentIncreaseRequests
+            .AsNoTracking()
+            .Where(r => r.LeaseId == priorLease.Id && r.Applied)
+            .OrderByDescending(r => r.CoefficientYear)
+            .FirstOrDefaultAsync();
+
+        var lastUpdateYear = lastAppliedIncrease != null
+            ? (lastAppliedIncrease.CoefficientYear > 0
+                ? lastAppliedIncrease.CoefficientYear
+                : lastAppliedIncrease.ProcessedAt?.Year ?? priorLease.StartDate.Year)
+            : priorLease.StartDate.Year;
+        var omittedIneCoefficient = 1.0m;
+        if (lastUpdateYear < now.Year)
+        {
+            var (accumulated, _) = _ineCoefficientService.GetAccumulatedCoefficient(lastUpdateYear);
+            omittedIneCoefficient = accumulated;
+        }
+
+        LeaseValidator.ValidateNewContractRentCap(proposedRent, priorLease.MonthlyRent, omittedIneCoefficient);
+    }
+
+    private static DateTime GetEffectiveLeaseEndDate(Lease lease)
+    {
+        if (lease.IsOpenEnded)
+            return lease.UpdatedAt ?? lease.CreatedAt;
+
+        if (lease.Status == LeaseStatus.TerminatedEarly
+            && lease.UpdatedAt.HasValue
+            && lease.UpdatedAt.Value < lease.EndDate)
+        {
+            return lease.UpdatedAt.Value;
+        }
+
+        return lease.EndDate;
     }
 
     /// <summary>

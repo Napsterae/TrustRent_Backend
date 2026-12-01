@@ -6,7 +6,8 @@ namespace TrustRent.Modules.Leasing.Contracts.Interfaces;
 /// <summary>
 /// Motor legal de rendas em atraso (mora) — CC arts. 1041.º, 1083.º e 1084.º:
 /// período de tolerância de 8 dias, indemnização de 20%, mapa de mora por contrato,
-/// resolução por incumprimento com prazo de sanação de 1 mês (usável uma vez por contrato).
+/// resolução por incumprimento com prazo de sanação de 1 mês (usável uma vez por contrato),
+/// e resolução por repetição de atrasos (Art. 1083.º n.º 4 e n.º 6 CC) com aviso escrito por registo.
 /// </summary>
 public interface IArrearsService
 {
@@ -27,12 +28,15 @@ public interface IArrearsService
     Task UpdateLateStatesAsync(DateTime? asOfUtc = null);
 
     /// <summary>
-    /// Cria um pedido de resolução por incumprimento (Art. 1083.º n.º 2 a) CC) a partir do
-    /// mapa de mora, com prova documental anexa e prazo de sanação de 1 mês (Art. 1084.º CC).
-    /// Requer ≥3 meses de rendas em mora. Senhorio (endpoint público) ou administrador (backoffice).
+    /// Cria um pedido de resolução por incumprimento (Art. 1083.º CC) a partir do mapa de mora,
+    /// com prova documental anexa. Senhorio (endpoint público) ou administrador (backoffice).
+    /// Fundamento "ArrearsMonths" (n.º 3): ≥3 meses de rendas em mora, com prazo de sanação
+    /// de 1 mês (Art. 1084.º CC). Fundamento "LateFrequency" (n.º 4): mais de 4 atrasos além da
+    /// tolerância em 12 meses com aviso escrito por registo (n.º 6) — sem prazo de sanação.
     /// </summary>
     Task<LeaseTerminationRequest> RequestBreachResolutionAsync(Guid leaseId, Guid requestedBy, string? reason,
-        string? requesterIpAddress, string? requesterUserAgent, bool isAdmin = false);
+        string? requesterIpAddress, string? requesterUserAgent, bool isAdmin = false,
+        BreachResolutionGround ground = BreachResolutionGround.ArrearsMonths);
 
     /// <summary>
     /// Sana a resolução por incumprimento (Art. 1084.º CC): o inquilino paga as rendas em atraso

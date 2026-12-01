@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
@@ -183,7 +184,7 @@ public class LeaseEndpointsIntegrationTests
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains("inválido", body);
         harness.ArrearsService.Verify(
-            s => s.RequestBreachResolutionAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<bool>()),
+            s => s.RequestBreachResolutionAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<BreachResolutionGround>()),
             Times.Never);
     }
 
@@ -195,7 +196,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(userId);
         harness.ArrearsService
-            .Setup(s => s.RequestBreachResolutionAsync(leaseId, userId, null, It.IsAny<string?>(), It.IsAny<string?>(), false))
+            .Setup(s => s.RequestBreachResolutionAsync(leaseId, userId, null, It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths))
             .ReturnsAsync(new LeaseTerminationRequest { Id = Guid.NewGuid(), LeaseId = leaseId });
 
         var response = await harness.Client.PostAsync(
@@ -204,7 +205,7 @@ public class LeaseEndpointsIntegrationTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         harness.ArrearsService.Verify(
-            s => s.RequestBreachResolutionAsync(leaseId, userId, null, It.IsAny<string?>(), It.IsAny<string?>(), false),
+            s => s.RequestBreachResolutionAsync(leaseId, userId, null, It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths),
             Times.Once);
     }
 
@@ -216,7 +217,7 @@ public class LeaseEndpointsIntegrationTests
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(userId);
         harness.ArrearsService
-            .Setup(s => s.RequestBreachResolutionAsync(leaseId, userId, "Três rendas em mora", It.IsAny<string?>(), It.IsAny<string?>(), false))
+            .Setup(s => s.RequestBreachResolutionAsync(leaseId, userId, "Três rendas em mora", It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths))
             .ReturnsAsync(new LeaseTerminationRequest { Id = Guid.NewGuid(), LeaseId = leaseId });
 
         var response = await harness.Client.PostAsJsonAsync(
@@ -225,8 +226,346 @@ public class LeaseEndpointsIntegrationTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         harness.ArrearsService.Verify(
-            s => s.RequestBreachResolutionAsync(leaseId, userId, "Três rendas em mora", It.IsAny<string?>(), It.IsAny<string?>(), false),
+            s => s.RequestBreachResolutionAsync(leaseId, userId, "Três rendas em mora", It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths),
             Times.Once);
+    }
+
+    // ── Necessidade de Habitação (Art. 1102.º CC) ──
+
+    [Fact]
+    public async Task RequestHousingNeed_WhenLandlordOnOpenEndedLease_CreatesRequestWith6MonthNoticeAnd12RentIndemnity()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m,
+            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            durationMonths: 0, allowsRenewal: false);
+
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/request-housing-need",
+            new
+            {
+                beneficiaryName = "Maria Silva",
+                beneficiaryRelation = "Self",
+                declaresOwnershipOverTwoYears = true,
+                declaresNoOwnHomeOverOneYear = true,
+                reason = "Habitação própria"
+            });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var payload = await response.Content.ReadFromJsonAsync<JsonDocument>();
+        Assert.NotNull(payload);
+        Assert.Equal(10200m, payload!.RootElement.GetProperty("indemnificationAmount").GetDecimal()); // 12 × 850
+        Assert.True(payload.RootElement.GetProperty("indemnificationRequired").GetBoolean());
+        Assert.Equal(180, payload.RootElement.GetProperty("requiredNoticeDays").GetInt32());
+        Assert.Equal("Pending", payload.RootElement.GetProperty("status").GetString());
+
+        var proposed = payload.RootElement.GetProperty("proposedTerminationDate").GetDateTime();
+        var expected = DateTime.UtcNow.AddMonths(6);
+        Assert.True((proposed - expected).Duration() < TimeSpan.FromDays(2)); // pré-aviso de 6 meses
+
+        var (request, logs) = await harness.GetTerminationStateAsync(leaseId);
+        Assert.NotNull(request);
+        Assert.Equal("HousingNeed", request!.TerminationType);
+        Assert.Equal("Pending", request.Status);
+        Assert.Equal("Maria Silva", request.BeneficiaryName);
+        Assert.Equal("Self", request.BeneficiaryRelation);
+        Assert.True(request.DeclaresNoAlternativeHousing);
+        Assert.Equal(10200m, request.IndemnificationAmount);
+        Assert.True(request.IndemnificationRequired);
+        Assert.Contains("1102", request.IndemnificationReason);
+
+        var noticeLogs = logs.Where(l => l.CommunicationType == "HousingNeedNotice").ToList();
+        var noticeLog = Assert.Single(noticeLogs);
+        Assert.Equal(64, noticeLog.ContentHash!.Length);
+        Assert.Contains("1102", noticeLog.Content);
+        Assert.Contains("declaração do senhorio, não verificada pela plataforma", noticeLog.Content);
+        Assert.Equal(request.Id, noticeLog.TerminationRequestId);
+    }
+
+    [Fact]
+    public async Task RequestHousingNeed_WhenNotLandlord_ReturnsForbidden()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m,
+            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            durationMonths: 0, allowsRenewal: false);
+
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/request-housing-need",
+            new
+            {
+                beneficiaryName = "Maria Silva",
+                beneficiaryRelation = "Self",
+                declaresOwnershipOverTwoYears = true,
+                declaresNoOwnHomeOverOneYear = true
+            });
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+
+        var (request, _) = await harness.GetTerminationStateAsync(leaseId);
+        Assert.Null(request);
+    }
+
+    [Fact]
+    public async Task RequestHousingNeed_WhenOwnershipOverTwoYearsNotDeclared_ReturnsBadRequest()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m,
+            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            durationMonths: 0, allowsRenewal: false);
+
+        // A plataforma não regista a data de aquisição do imóvel (Art. 1102.º n.º 1 CC exige
+        // propriedade há ≥2 anos) — sem a declaração expressa do senhorio, o pedido é recusado.
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/request-housing-need",
+            new
+            {
+                beneficiaryName = "Maria Silva",
+                beneficiaryRelation = "Self",
+                declaresOwnershipOverTwoYears = false,
+                declaresNoOwnHomeOverOneYear = true
+            });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+        var (request, _) = await harness.GetTerminationStateAsync(leaseId);
+        Assert.Null(request);
+    }
+
+    [Fact]
+    public async Task RequestHousingNeed_WhenNoOwnHomeOverOneYearNotDeclared_ReturnsBadRequest()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m,
+            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            durationMonths: 0, allowsRenewal: false);
+
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/request-housing-need",
+            new
+            {
+                beneficiaryName = "Maria Silva",
+                beneficiaryRelation = "Self",
+                declaresOwnershipOverTwoYears = true,
+                declaresNoOwnHomeOverOneYear = false
+            });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("1102", body);
+
+        var (request, _) = await harness.GetTerminationStateAsync(leaseId);
+        Assert.Null(request);
+    }
+
+    [Fact]
+    public async Task RequestHousingNeed_WhenFixedTermPermanentHousing_ReturnsBadRequestCitingArt1102()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m, leaseRegime: "PermanentHousing");
+
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/request-housing-need",
+            new
+            {
+                beneficiaryName = "Maria Silva",
+                beneficiaryRelation = "Self",
+                declaresOwnershipOverTwoYears = true,
+                declaresNoOwnHomeOverOneYear = true
+            });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("1102", body);
+        Assert.Contains("duração indeterminada", body);
+
+        var (request, _) = await harness.GetTerminationStateAsync(leaseId);
+        Assert.Null(request);
+    }
+
+    [Fact]
+    public async Task RequestHousingNeed_WhenOpenEndedNonPermanentPurpose_ReturnsBadRequest()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(landlordId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 850m,
+            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.NonPermanentHousing),
+            durationMonths: 0, allowsRenewal: false);
+
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/request-housing-need",
+            new
+            {
+                beneficiaryName = "Maria Silva",
+                beneficiaryRelation = "Self",
+                declaresOwnershipOverTwoYears = true,
+                declaresNoOwnHomeOverOneYear = true
+            });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+        var (request, _) = await harness.GetTerminationStateAsync(leaseId);
+        Assert.Null(request);
+    }
+
+    // ── Denúncia sem prazo pelo inquilino (Art. 1100.º n.º 1 CC) ──
+
+    [Fact]
+    public async Task GetEarlyTerminationInfo_OpenEndedBefore6Months_ReturnsCannotTerminateAndNullEndDate()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+        var startDate = DateTime.UtcNow.AddMonths(-2);
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
+            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            durationMonths: 0, startDate: startDate, allowsRenewal: false);
+
+        var response = await harness.Client.GetAsync($"/api/leases/{leaseId}/early-termination-info");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var payload = await response.Content.ReadFromJsonAsync<JsonDocument>();
+        Assert.NotNull(payload);
+        var root = payload!.RootElement;
+        Assert.False(root.GetProperty("canTerminateNow").GetBoolean());
+        Assert.Equal(120, root.GetProperty("requiredNoticeDays").GetInt32());
+        Assert.True(root.GetProperty("isOpenEnded").GetBoolean());
+        Assert.Equal("OpenEnded", root.GetProperty("durationType").GetString());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("leaseEndDate").ValueKind);
+
+        var eligibilityDate = root.GetProperty("oneThirdDate").GetDateTime();
+        Assert.True((eligibilityDate - startDate.AddMonths(6)).Duration() < TimeSpan.FromDays(1));
+    }
+
+    [Fact]
+    public async Task GetEarlyTerminationInfo_OpenEndedAfter6Months_ReturnsCanTerminateAnd120NoticeDays()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+        var startDate = DateTime.UtcNow.AddMonths(-8);
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
+            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            durationMonths: 0, startDate: startDate, allowsRenewal: false);
+
+        var response = await harness.Client.GetAsync($"/api/leases/{leaseId}/early-termination-info");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var payload = await response.Content.ReadFromJsonAsync<JsonDocument>();
+        Assert.NotNull(payload);
+        var root = payload!.RootElement;
+        Assert.True(root.GetProperty("canTerminateNow").GetBoolean());
+        Assert.Equal(120, root.GetProperty("requiredNoticeDays").GetInt32());
+        Assert.True(root.GetProperty("isOpenEnded").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("leaseEndDate").ValueKind);
+    }
+
+    [Fact]
+    public async Task RequestEarlyTermination_OpenEndedBefore6Months_ReturnsBadRequest()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
+            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            durationMonths: 0, startDate: DateTime.UtcNow.AddMonths(-2), allowsRenewal: false);
+
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/request-early-termination",
+            new { reason = "Mudança de cidade", proposedTerminationDate = DateTime.UtcNow.AddDays(130) });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("1100", body);
+
+        var (request, _) = await harness.GetTerminationStateAsync(leaseId);
+        Assert.Null(request);
+    }
+
+    [Fact]
+    public async Task RequestEarlyTermination_OpenEndedWith60DayNotice_ReturnsBadRequest()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
+            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            durationMonths: 0, startDate: DateTime.UtcNow.AddMonths(-8), allowsRenewal: false);
+
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/request-early-termination",
+            new { reason = "Mudança de cidade", proposedTerminationDate = DateTime.UtcNow.AddDays(60) });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("1100", body);
+        Assert.Contains("120", body);
+
+        var (request, _) = await harness.GetTerminationStateAsync(leaseId);
+        Assert.Null(request);
+    }
+
+    [Fact]
+    public async Task RequestEarlyTermination_OpenEndedWith120DayNotice_Succeeds()
+    {
+        var landlordId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
+            leaseRegime: nameof(LeaseRegime.OpenEnded), housingPurpose: nameof(LeaseRegime.PermanentHousing),
+            durationMonths: 0, startDate: DateTime.UtcNow.AddMonths(-8), allowsRenewal: false);
+
+        var proposed = DateTime.UtcNow.Date.AddDays(120);
+        var response = await harness.Client.PostAsJsonAsync(
+            $"/api/leases/{leaseId}/request-early-termination",
+            new { reason = "Mudança de emprego", proposedTerminationDate = proposed });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var payload = await response.Content.ReadFromJsonAsync<JsonDocument>();
+        Assert.NotNull(payload);
+        Assert.Equal(120, payload!.RootElement.GetProperty("requiredNoticeDays").GetInt32());
+        Assert.False(payload.RootElement.GetProperty("indemnificationRequired").GetBoolean());
+
+        var (request, logs) = await harness.GetTerminationStateAsync(leaseId);
+        Assert.NotNull(request);
+        Assert.Equal(120, request!.RequiredNoticeDays);
+        var log = Assert.Single(logs, l => l.CommunicationType == "EarlyTerminationNotice");
+        Assert.Contains("1100", log.Content);
     }
 
     private sealed class LeaseEndpointHarness : IAsyncDisposable
@@ -279,6 +618,48 @@ public class LeaseEndpointsIntegrationTests
                 Processed = false
             });
             await db.SaveChangesAsync();
+        }
+
+        public async Task SeedActiveLeaseAsync(Guid leaseId, Guid landlordId, Guid tenantId,
+            decimal monthlyRent, string leaseRegime = "PermanentHousing", string? housingPurpose = null,
+            int durationMonths = 24, DateTime? startDate = null, bool allowsRenewal = true)
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+            var effectiveStart = startDate ?? DateTime.UtcNow.AddMonths(-13);
+            var isOpenEnded = string.Equals(leaseRegime, nameof(LeaseRegime.OpenEnded), StringComparison.OrdinalIgnoreCase);
+            db.Leases.Add(new Lease
+            {
+                Id = leaseId,
+                PropertyId = Guid.NewGuid(),
+                ApplicationId = Guid.NewGuid(),
+                LandlordId = landlordId,
+                TenantId = tenantId,
+                Status = LeaseStatus.Active,
+                MonthlyRent = monthlyRent,
+                Deposit = monthlyRent * 2,
+                DurationMonths = isOpenEnded ? 0 : durationMonths,
+                LeaseRegime = leaseRegime,
+                HousingPurpose = housingPurpose ?? leaseRegime,
+                StartDate = effectiveStart,
+                EndDate = isOpenEnded ? Lease.OpenEndedSentinelEndDate : effectiveStart.AddMonths(durationMonths),
+                AllowsRenewal = !isOpenEnded && allowsRenewal,
+                CreatedAt = effectiveStart
+            });
+            await db.SaveChangesAsync();
+        }
+
+        public async Task<(LeaseTerminationRequest? Request, List<LegalCommunicationLog> Logs)>
+            GetTerminationStateAsync(Guid leaseId)
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+            var request = await db.LeaseTerminationRequests
+                .FirstOrDefaultAsync(r => r.LeaseId == leaseId);
+            var logs = await db.LegalCommunicationLogs
+                .Where(l => l.LeaseId == leaseId)
+                .ToListAsync();
+            return (request, logs);
         }
 
         public static async Task<LeaseEndpointHarness> CreateAsync(Guid? userId = null, string? environmentName = null)
