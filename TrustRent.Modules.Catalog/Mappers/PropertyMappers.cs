@@ -80,6 +80,8 @@ public static class PropertyMappers
             UsageLicenseNumber = dto.UsageLicenseNumber,
             UsageLicenseDate = dto.UsageLicenseDate,
             UsageLicenseIssuer = dto.UsageLicenseIssuer,
+            UsageLicensePre1951Exempt = dto.UsageLicensePre1951Exempt,
+            UsageLicensePre1951Proof = dto.UsageLicensePre1951Proof,
 
             Deposit = dto.Deposit,
             AdvanceRentMonths = dto.AdvanceRentMonths,
@@ -145,6 +147,8 @@ public static class PropertyMappers
         property.UsageLicenseNumber = dto.UsageLicenseNumber;
         property.UsageLicenseDate = dto.UsageLicenseDate;
         property.UsageLicenseIssuer = dto.UsageLicenseIssuer;
+        property.UsageLicensePre1951Exempt = dto.UsageLicensePre1951Exempt;
+        property.UsageLicensePre1951Proof = dto.UsageLicensePre1951Proof;
 
         property.Deposit = dto.Deposit;
         property.AdvanceRentMonths = dto.AdvanceRentMonths;

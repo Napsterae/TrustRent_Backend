@@ -91,6 +91,10 @@ public class Property
     public string? UsageLicenseDate { get; set; }
     public string? UsageLicenseIssuer { get; set; }
 
+    // Isenção de Licença de Utilização: edifícios construídos antes de 07/08/1951 (DL 160/2006 art. 5.º)
+    public bool UsageLicensePre1951Exempt { get; set; } = false;
+    public string? UsageLicensePre1951Proof { get; set; }
+
     // Caução e Despesas
     public decimal? Deposit { get; set; }
     public int AdvanceRentMonths { get; set; }

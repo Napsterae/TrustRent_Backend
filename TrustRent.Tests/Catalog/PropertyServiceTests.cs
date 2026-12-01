@@ -1,3 +1,4 @@
+using System.Globalization;
 using Hangfire;
 using Hangfire.Common;
 using Hangfire.States;
@@ -200,7 +201,7 @@ public class PropertyServiceTests
         var landlordId = Guid.NewGuid();
         var dto = CreateValidPropertyDto();
 
-        var propertyId = await service.CreatePropertyAsync(
+        var creationResult = await service.CreatePropertyAsync(
             landlordId,
             dto,
             Enumerable.Empty<FileDto>(),
@@ -209,6 +210,7 @@ public class PropertyServiceTests
             Enumerable.Empty<FileDto>(),
             acceptedPeriodicities: CreateValidAcceptedPeriodicities());
 
+        var propertyId = creationResult.PropertyId;
         Assert.NotEqual(Guid.Empty, propertyId);
         _propertyRepoMock.Verify(r => r.AddAsync(It.Is<Property>(p => p.Id == propertyId && p.LandlordId == landlordId && p.IsUnderMaintenance)), Times.Once);
         _uowMock.Verify(u => u.SaveChangesAsync(), Times.Once);
@@ -413,5 +415,355 @@ public class PropertyServiceTests
                 new List<string>(), 0,
                 Enumerable.Empty<FileDto>(),
                 acceptedPeriodicities: CreateValidAcceptedPeriodicities()));
+    }
+
+    // --- Publication compliance gate (DL 101-D/2020; CC art. 1070.º; DL 160/2006) ---
+
+    private static CreatePropertyDto CreatePublishablePropertyDto() => new()
+    {
+        Title = "Test",
+        Description = "Descricao",
+        Price = 500m,
+        PropertyType = "Apartamento",
+        Typology = "T1",
+        Area = 50m,
+        Rooms = 1,
+        Bathrooms = 1,
+        Floor = "1",
+        District = "Lisboa",
+        Municipality = "Lisboa",
+        Parish = "Arroios",
+        DoorNumber = "1",
+        Street = "Rua Teste",
+        PostalCode = "1000-001",
+        AdvanceRentMonths = 0,
+        LeaseRegime = "PermanentHousing",
+        IsPublic = true,
+        EnergyCertificateNumber = "SCE-123456",
+        EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1).ToString("yyyy-MM-dd"),
+        UsageLicenseNumber = "LU-123",
+        UsageLicenseDate = "2020-01-01",
+        UsageLicenseIssuer = "Câmara Municipal de Lisboa"
+    };
+
+    [Fact]
+    public async Task CreatePropertyAsync_PublicWithoutEnergyCertificate_ThrowsException()
+    {
+        var service = CreateService();
+        var dto = CreatePublishablePropertyDto();
+        dto.EnergyCertificateNumber = null;
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.CreatePropertyAsync(Guid.NewGuid(), dto,
+                Enumerable.Empty<FileDto>(),
+                new List<string>(), 0,
+                Enumerable.Empty<FileDto>(),
+                acceptedPeriodicities: CreateValidAcceptedPeriodicities()));
+
+        Assert.Contains("Certificado Energético", exception.Message);
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_PublicWithExpiredEnergyCertificate_ThrowsException()
+    {
+        var service = CreateService();
+        var dto = CreatePublishablePropertyDto();
+        dto.EnergyCertificateExpiryDate = DateTime.UtcNow.AddMonths(-6).ToString("yyyy-MM-dd");
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.CreatePropertyAsync(Guid.NewGuid(), dto,
+                Enumerable.Empty<FileDto>(),
+                new List<string>(), 0,
+                Enumerable.Empty<FileDto>(),
+                acceptedPeriodicities: CreateValidAcceptedPeriodicities()));
+
+        Assert.Contains("caducado", exception.Message);
+    }
+
+    [Fact]
+    public void ParseExpiry_PtPtDates_ParsedDeterministicallyUnderEnUsCulture()
+    {
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+
+            Assert.Equal(new DateTime(2026, 5, 7), PropertyPublicationValidator.ParseExpiry("07/05/2026"));
+            Assert.Equal(new DateTime(2028, 5, 13), PropertyPublicationValidator.ParseExpiry("13/05/2028"));
+            Assert.Equal(new DateTime(2028, 5, 13), PropertyPublicationValidator.ParseExpiry("2028-05-13"));
+            Assert.Null(PropertyPublicationValidator.ParseExpiry("05-13-2028"));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+        }
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_PublicWithPtPtExpiredEnergyCertificate_ThrowsEvenUnderEnUsCulture()
+    {
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+
+            var service = CreateService();
+            var dto = CreatePublishablePropertyDto();
+            dto.EnergyCertificateExpiryDate = "07/05/2026"; // 7 May 2026 (expired), NOT 5 July
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.CreatePropertyAsync(Guid.NewGuid(), dto,
+                    Enumerable.Empty<FileDto>(),
+                    new List<string>(), 0,
+                    Enumerable.Empty<FileDto>(),
+                    acceptedPeriodicities: CreateValidAcceptedPeriodicities()));
+
+            Assert.Contains("caducado", exception.Message);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+        }
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_PublicWithPtPtValidDayOver12EnergyCertificate_AllowsPublicationUnderEnUsCulture()
+    {
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+
+            var service = CreateService();
+            var dto = CreatePublishablePropertyDto();
+            dto.EnergyCertificateExpiryDate = "13/05/2028"; // 13 May 2028
+
+            var result = await service.CreatePropertyAsync(Guid.NewGuid(), dto,
+                Enumerable.Empty<FileDto>(),
+                new List<string>(), 0,
+                Enumerable.Empty<FileDto>(),
+                acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+            Assert.NotEqual(Guid.Empty, result.PropertyId);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+        }
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_PublicWithoutUsageLicense_ThrowsException()
+    {
+        var service = CreateService();
+        var dto = CreatePublishablePropertyDto();
+        dto.UsageLicenseNumber = null;
+        dto.UsageLicenseDate = null;
+        dto.UsageLicenseIssuer = null;
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.CreatePropertyAsync(Guid.NewGuid(), dto,
+                Enumerable.Empty<FileDto>(),
+                new List<string>(), 0,
+                Enumerable.Empty<FileDto>(),
+                acceptedPeriodicities: CreateValidAcceptedPeriodicities()));
+
+        Assert.Contains("Licença de Utilização", exception.Message);
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_PublicWithPre1951Exemption_AllowsPublication()
+    {
+        var service = CreateService();
+        var dto = CreatePublishablePropertyDto();
+        dto.UsageLicenseNumber = null;
+        dto.UsageLicenseDate = null;
+        dto.UsageLicenseIssuer = null;
+        dto.UsageLicensePre1951Exempt = true;
+        dto.UsageLicensePre1951Proof = "Edifício de 1948 — caderneta predial disponível";
+
+        var result = await service.CreatePropertyAsync(
+            Guid.NewGuid(),
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(), 0,
+            Enumerable.Empty<FileDto>(),
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.NotEqual(Guid.Empty, result.PropertyId);
+        Assert.Null(result.ModerationWarning);
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_PublicWithValidDocuments_AllowsPublication()
+    {
+        var service = CreateService();
+        var dto = CreatePublishablePropertyDto();
+
+        var result = await service.CreatePropertyAsync(
+            Guid.NewGuid(),
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(), 0,
+            Enumerable.Empty<FileDto>(),
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.NotEqual(Guid.Empty, result.PropertyId);
+        Assert.Null(result.ModerationWarning);
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_PrivateWithoutDocuments_DoesNotThrow()
+    {
+        var service = CreateService();
+        var dto = CreateValidPropertyDto();
+        dto.IsPublic = false;
+
+        var result = await service.CreatePropertyAsync(
+            Guid.NewGuid(),
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(), 0,
+            Enumerable.Empty<FileDto>(),
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.NotEqual(Guid.Empty, result.PropertyId);
+    }
+
+    [Fact]
+    public async Task UpdatePropertyAsync_PublicWithoutEnergyCertificate_ThrowsException()
+    {
+        var service = CreateService();
+        var propertyId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        _propertyRepoMock
+            .Setup(r => r.GetByIdAndLandlordWithImagesAsync(propertyId, landlordId))
+            .ReturnsAsync(new Property { Id = propertyId, LandlordId = landlordId });
+
+        var dto = CreatePublishablePropertyDto();
+        dto.EnergyCertificateNumber = null;
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.UpdatePropertyAsync(
+                propertyId,
+                landlordId,
+                dto,
+                Enumerable.Empty<FileDto>(),
+                new List<string>(),
+                new List<Guid>(),
+                -1,
+                null,
+                acceptedPeriodicities: CreateValidAcceptedPeriodicities()));
+
+        Assert.Contains("Certificado Energético", exception.Message);
+    }
+
+    // --- Listing text moderation (CC art. 1067.º-A; Lei 13/2017) ---
+
+    [Fact]
+    public async Task CreatePropertyAsync_DiscriminatoryText_HoldsPublicationAndStoresReason()
+    {
+        var service = CreateService();
+        var dto = CreatePublishablePropertyDto();
+        dto.Description = "Ótimo T1 no centro. Sem estudantes, por favor.";
+
+        Property? capturedProperty = null;
+        _propertyRepoMock
+            .Setup(r => r.AddAsync(It.IsAny<Property>()))
+            .Callback<Property>(property => capturedProperty = property)
+            .Returns(Task.CompletedTask);
+
+        var result = await service.CreatePropertyAsync(
+            Guid.NewGuid(),
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(), 0,
+            Enumerable.Empty<FileDto>(),
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.NotNull(result.ModerationWarning);
+        Assert.NotNull(capturedProperty);
+        Assert.False(capturedProperty!.IsPublic);
+        Assert.Equal("flagged", capturedProperty.ModerationStatus);
+        Assert.NotNull(capturedProperty.ModerationReason);
+        Assert.Contains("discriminatória", capturedProperty.ModerationReason!);
+    }
+
+    [Fact]
+    public async Task UpdatePropertyAsync_DiscriminatoryText_ForcesPrivateAndFlags()
+    {
+        var service = CreateService();
+        var propertyId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var property = new Property
+        {
+            Id = propertyId,
+            LandlordId = landlordId,
+            Title = "Original",
+            Description = "Descricao original",
+            IsPublic = true,
+            ModerationStatus = "approved"
+        };
+        _propertyRepoMock
+            .Setup(r => r.GetByIdAndLandlordWithImagesAsync(propertyId, landlordId))
+            .ReturnsAsync(property);
+
+        var dto = CreatePublishablePropertyDto();
+        dto.Title = "T2 só para mulheres";
+
+        var warning = await service.UpdatePropertyAsync(
+            propertyId,
+            landlordId,
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(),
+            new List<Guid>(),
+            -1,
+            null,
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.NotNull(warning);
+        Assert.False(property.IsPublic);
+        Assert.Equal("flagged", property.ModerationStatus);
+        Assert.NotNull(property.ModerationReason);
+    }
+
+    [Fact]
+    public async Task UpdatePropertyAsync_CleanText_ReleasesPreviousFlag()
+    {
+        var service = CreateService();
+        var propertyId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var property = new Property
+        {
+            Id = propertyId,
+            LandlordId = landlordId,
+            Title = "Original",
+            Description = "Descricao original",
+            IsPublic = false,
+            ModerationStatus = "flagged",
+            ModerationReason = "motivo anterior"
+        };
+        _propertyRepoMock
+            .Setup(r => r.GetByIdAndLandlordWithImagesAsync(propertyId, landlordId))
+            .ReturnsAsync(property);
+
+        var dto = CreatePublishablePropertyDto();
+        dto.Description = "Descricao limpa e neutra.";
+
+        var warning = await service.UpdatePropertyAsync(
+            propertyId,
+            landlordId,
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(),
+            new List<Guid>(),
+            -1,
+            null,
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.Null(warning);
+        Assert.Equal("pending", property.ModerationStatus);
+        Assert.Null(property.ModerationReason);
     }
 }

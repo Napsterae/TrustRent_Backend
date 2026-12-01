@@ -56,6 +56,10 @@ public class CreatePropertyDto
     public string? UsageLicenseDate { get; set; }
     public string? UsageLicenseIssuer { get; set; }
 
+    // Isenção de Licença de Utilização (edifícios anteriores a 07/08/1951)
+    public bool UsageLicensePre1951Exempt { get; set; }
+    public string? UsageLicensePre1951Proof { get; set; }
+
     // Caução e Despesas
     public decimal? Deposit { get; set; }
     public int AdvanceRentMonths { get; set; }
@@ -79,3 +83,6 @@ public class CreatePropertyDto
 
 // Pequeno record para transportar os ficheiros do Endpoint para o Serviço sem quebrar o Clean Architecture
 public record FileDto(Stream Content, string FileName);
+
+// Resultado da criação de um imóvel, incluindo um aviso de moderação quando a publicação foi retida.
+public record PropertyCreationResult(Guid PropertyId, string? ModerationWarning);

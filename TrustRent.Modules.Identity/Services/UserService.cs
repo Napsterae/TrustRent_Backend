@@ -220,6 +220,29 @@ public class UserService : IUserService
         await _uow.SaveChangesAsync();
     }
 
+    /// <summary>
+    /// Popula o NIF do perfil do utilizador quando ainda está vazio (ex.: NIF recolhido na candidatura).
+    /// Nunca substitui um NIF existente e respeita a unicidade do NIF.
+    /// </summary>
+    public async Task<bool> PopulateNifIfEmptyAsync(Guid userId, string nif)
+    {
+        var normalized = nif?.Trim();
+        if (string.IsNullOrWhiteSpace(normalized) || normalized.Length != 9 || !normalized.All(char.IsDigit))
+            return false;
+
+        var user = await _uow.Users.GetByIdAsync(userId);
+        if (user == null || !string.IsNullOrWhiteSpace(user.Nif))
+            return false;
+
+        if (!await _uow.Users.IsNifUniqueAsync(normalized, userId))
+            return false;
+
+        user.Nif = normalized;
+        user.NifBlindIndex = EncryptionHelperV2.ComputeBlindIndex(EncryptionHelperV2.NormalizeNif(normalized));
+        await _uow.SaveChangesAsync();
+        return true;
+    }
+
     public async Task<PhoneVerificationRequestResult> RequestPhoneNumberVerificationAsync(Guid userId, RequestPhoneVerificationDto? request, string? sourceIp, string? userAgent, CancellationToken ct = default)
     {
         var user = await _uow.Users.GetByIdAsync(userId) ?? throw new Exception("Utilizador não encontrado.");

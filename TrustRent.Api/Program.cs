@@ -231,9 +231,11 @@ builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ISigne
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Repositories.ILeasingUnitOfWork, TrustRent.Modules.Leasing.Repositories.LeasingUnitOfWork>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ITicketService, TrustRent.Modules.Leasing.Services.TicketService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IReviewService, TrustRent.Modules.Leasing.Services.ReviewService>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IIneCoefficientService, TrustRent.Modules.Leasing.Services.IneCoefficientService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IContractGenerationJob, TrustRent.Modules.Leasing.Jobs.ContractGenerationJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IDailyMaintenanceJob, TrustRent.Modules.Leasing.Jobs.DailyMaintenanceJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IMonthlyRentCollectionJob, TrustRent.Modules.Leasing.Jobs.MonthlyRentCollectionJob>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IArrearsService, TrustRent.Modules.Leasing.Services.ArrearsService>();
 builder.Services.AddScoped<DataRetentionJob>();
 builder.Services.AddScoped<GuarantorTokenCleanupJob>();
 builder.Services.AddScoped<TrustRent.Api.Jobs.KeyRotationJob>();

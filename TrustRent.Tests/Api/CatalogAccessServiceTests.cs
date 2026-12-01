@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
+using Moq;
 using TrustRent.Api.Services;
 using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Catalog.Models;
+using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
 
 namespace TrustRent.Tests.Api;
@@ -38,7 +40,13 @@ public class CatalogAccessServiceTests
         Deposit = 1600m,
         AdvanceRentMonths = 1,
         HasOfficialContract = true,
-        AllowsRenewal = true
+        AllowsRenewal = true,
+        EnergyClass = "B",
+        EnergyCertificateNumber = "SCE123456789",
+        EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(5),
+        UsageLicenseNumber = "LU-123/2020",
+        UsageLicenseDate = "2020-01-15",
+        UsageLicenseIssuer = "Câmara Municipal de Lisboa"
     };
 
     [Fact]
@@ -172,6 +180,49 @@ public class CatalogAccessServiceTests
         var updated = await context.Properties.FindAsync(property.Id);
         Assert.Null(updated!.TenantId);
         Assert.True(updated.IsPublic); // no orphan delisted property after the deal falls through
+    }
+
+    [Fact]
+    public async Task UpdateApplicationStatusAsync_Rejected_WithExpiredEnergyCertificate_KeepsPropertyPrivateAndSurfacesReason()
+    {
+        using var context = CreateContext();
+        var tenantId = Guid.NewGuid();
+        var property = CreateTestProperty();
+        property.TenantId = tenantId;
+        property.IsPublic = false;
+        property.EnergyCertificateExpiryDate = DateTime.UtcNow.AddDays(-1);
+        context.Properties.Add(property);
+
+        var app = new Application
+        {
+            Id = Guid.NewGuid(),
+            PropertyId = property.Id,
+            TenantId = tenantId,
+            Property = property,
+            Status = ApplicationStatus.Accepted
+        };
+        context.Applications.Add(app);
+        await context.SaveChangesAsync();
+
+        var notificationMock = new Mock<INotificationService>();
+        var sut = new CatalogAccessService(context, notificationMock.Object);
+        await sut.UpdateApplicationStatusAsync(app.Id, (int)ApplicationStatus.Rejected, Guid.NewGuid(), "Arrendamento Cancelado");
+
+        var updated = await context.Properties.FindAsync(property.Id);
+        Assert.Null(updated!.TenantId);
+        Assert.False(updated.IsPublic);
+
+        var history = await context.ApplicationHistories
+            .Where(h => h.ApplicationId == app.Id && h.Action == "Republicação Bloqueada")
+            .ToListAsync();
+        var blockedEntry = Assert.Single(history);
+        Assert.Contains("caducado", blockedEntry.Message);
+
+        notificationMock.Verify(n => n.SendNotificationAsync(
+            property.LandlordId,
+            "property",
+            It.Is<string>(msg => msg.Contains("caducado")),
+            property.Id), Times.Once);
     }
 
     [Fact]

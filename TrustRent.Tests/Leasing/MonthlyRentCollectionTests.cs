@@ -4,6 +4,8 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using Hangfire;
 using Stripe;
+using Docnet.Core;
+using Docnet.Core.Models;
 using System.Linq.Expressions;
 using TrustRent.Modules.Identity.Contracts.Interfaces;
 using TrustRent.Modules.Identity.Models;
@@ -2242,6 +2244,87 @@ public class MonthlyRentCollectionTests
         Assert.Contains("Recibo disponível apenas", ex.Message);
 
         context.Dispose();
+    }
+
+    [Fact]
+    public async Task GenerateReceiptAsync_IncludesBothNifsAndFiscalDisclaimer()
+    {
+        // Arrange
+        var lease = CreateTestLease();
+        lease.TenantNif = "234567899";
+        var tenantId = lease.TenantId;
+        var landlordId = lease.LandlordId;
+
+        _userServiceMock.Setup(u => u.GetProfileAsync(tenantId))
+            .ReturnsAsync(new User { Id = tenantId, Name = "Inquilino Teste", Nif = "234567899" });
+        _userServiceMock.Setup(u => u.GetProfileAsync(landlordId))
+            .ReturnsAsync(new User { Id = landlordId, Name = "Senhorio Teste", Nif = "501468617" });
+
+        var (service, context) = CreateTestableService();
+
+        var payment = CreateTestPayment(lease.Id, tenantId, landlordId,
+            status: PaymentStatus.Succeeded, stripePiId: "pi_receipt_nifs");
+        context.Leases.Add(lease);
+        context.Payments.Add(payment);
+        await context.SaveChangesAsync();
+
+        // Act
+        var pdfBytes = await service.GenerateReceiptAsync(payment.Id, tenantId);
+        var text = ExtractPdfText(pdfBytes);
+
+        // Assert
+        Assert.Contains("234567899", text); // tenant NIF
+        Assert.Contains("501468617", text); // landlord NIF
+        // QuestPDF renders the "ti" pair as a ligature glyph, which PDF text extraction
+        // cannot recover, so assert on ligature-free fragments of the disclaimer.
+        Assert.Contains("Documento informa", text);
+        Assert.Contains("Não subs", text);
+        Assert.Contains("recibo de renda eletrónico a emi", text);
+        Assert.Contains("no Portal das Finanças.", text);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task GenerateReceiptAsync_UsesLeaseTenantNifWhenProfileHasNone()
+    {
+        // Arrange
+        var lease = CreateTestLease();
+        lease.TenantNif = "234567899";
+        var tenantId = lease.TenantId;
+        var landlordId = lease.LandlordId;
+
+        _userServiceMock.Setup(u => u.GetProfileAsync(tenantId))
+            .ReturnsAsync(new User { Id = tenantId, Name = "Inquilino Teste" });
+        _userServiceMock.Setup(u => u.GetProfileAsync(landlordId))
+            .ReturnsAsync(new User { Id = landlordId, Name = "Senhorio Teste" });
+
+        var (service, context) = CreateTestableService();
+
+        var payment = CreateTestPayment(lease.Id, tenantId, landlordId,
+            status: PaymentStatus.Succeeded, stripePiId: "pi_receipt_lease_nif");
+        context.Leases.Add(lease);
+        context.Payments.Add(payment);
+        await context.SaveChangesAsync();
+
+        // Act
+        var pdfBytes = await service.GenerateReceiptAsync(payment.Id, tenantId);
+        var text = ExtractPdfText(pdfBytes);
+
+        // Assert — tenant NIF comes from the lease snapshot; landlord without NIF shows a dash
+        Assert.Contains("NIF: 234567899", text);
+        Assert.Contains("NIF: —", text);
+
+        context.Dispose();
+    }
+
+    private static string ExtractPdfText(byte[] pdfBytes)
+    {
+        var lib = DocLib.Instance;
+        using var docReader = lib.GetDocReader(pdfBytes, new PageDimensions(1));
+        using var pageReader = docReader.GetPageReader(0); // Docnet page index is 0-based
+        // Collapse whitespace: QuestPDF wraps long sentences across lines in the PDF.
+        return System.Text.RegularExpressions.Regex.Replace(pageReader.GetText(), @"\s+", " ");
     }
 
     // ===================================================================

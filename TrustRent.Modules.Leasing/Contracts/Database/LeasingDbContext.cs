@@ -160,6 +160,7 @@ public class LeasingDbContext : DbContext
                    .OnDelete(DeleteBehavior.Cascade);
 
             builder.Property(l => l.Status).HasConversion<string>().HasMaxLength(50);
+            builder.Property(l => l.TenantNif).HasMaxLength(9);
             builder.Property(l => l.ContractType).HasMaxLength(50);
             builder.Property(l => l.LeaseRegime).HasMaxLength(100);
             builder.Property(l => l.AdvanceRentMonths).HasDefaultValue(0);

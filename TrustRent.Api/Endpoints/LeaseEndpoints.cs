@@ -29,6 +29,17 @@ public static class LeaseEndpoints
     public static void MapLeaseEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/leases");
+        group.AddEndpointFilter(async (context, next) =>
+        {
+            try
+            {
+                return await next(context);
+            }
+            catch (MalformedJsonBodyException ex)
+            {
+                return Results.BadRequest(ex.Message);
+            }
+        });
 
         var guest = app.MapGroup("/api/guarantor-guest/{token}/lease");
 
@@ -378,6 +389,20 @@ public static class LeaseEndpoints
 
                 var lease = await db.Leases.FindAsync(leaseId);
                 if (lease == null) return Results.NotFound("Arrendamento não encontrado.");
+
+                // Art. 1076.º n.º 2 do CC (Lei 56/2023): a caução não pode exceder 2 rendas mensais,
+                // inclusive à renovação do contrato (aplicado ao senhorio, que pode corrigir a caução).
+                if (dto.Response == "Renew")
+                {
+                    try
+                    {
+                        LeaseValidator.ValidateRenewal(lease, userId);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        return Results.BadRequest(ex.Message);
+                    }
+                }
 
                 // Proteção dos 3 anos — Art. 1097.º/3 CC
                 // O senhorio não se pode opor à renovação antes de perfazer 3 anos de vigência.
@@ -915,7 +940,7 @@ public static class LeaseEndpoints
         // ── Atualização de Renda (Art. 1077.º CC + Art. 24.º NRAU) ──
 
         group.MapGet("/{leaseId:guid}/rent-increase-info",
-            async (Guid leaseId, LeasingDbContext db, ClaimsPrincipal user) =>
+            async (Guid leaseId, LeasingDbContext db, [FromServices] IIneCoefficientService ineCoefficients, ClaimsPrincipal user) =>
             {
                 if (!TryGetUserId(user, out var userId))
                     return Results.Unauthorized();
@@ -954,11 +979,30 @@ public static class LeaseEndpoints
                     cannotReason = "Já existe um pedido de aumento de renda pendente.";
                 }
 
-                // Coeficiente atual
-                var currentCoeff = RentIncreaseRequest.GetCurrentCoefficient();
+                // Coeficiente atual — falha explícita se o ano não tiver coeficiente configurado
+                // (nunca aplicar silenciosamente 1.0; Art. 24.º do NRAU).
                 var currentYear = DateTime.UtcNow.Year;
-                var proposedRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, currentCoeff);
-                var increasePercentage = Math.Round((currentCoeff - 1) * 100, 4);
+                decimal currentCoeff = 0m;
+                decimal proposedRent = 0m;
+                decimal increasePercentage = 0m;
+                string? coefficientError = null;
+
+                try
+                {
+                    currentCoeff = ineCoefficients.GetCurrentCoefficient();
+                }
+                catch (InvalidOperationException ex)
+                {
+                    coefficientError = ex.Message;
+                    canIncreaseNow = false;
+                    cannotReason = ex.Message;
+                }
+
+                if (coefficientError == null)
+                {
+                    proposedRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, currentCoeff);
+                    increasePercentage = Math.Round((currentCoeff - 1) * 100, 4);
+                }
 
                 // Acumulação (se não aumentou nos últimos 3 anos)
                 var lastIncreaseYear = lastIncrease?.CoefficientYear ?? lease.StartDate.Year;
@@ -969,13 +1013,22 @@ public static class LeaseEndpoints
                 decimal? accPercentage = null;
                 string? accDetails = null;
 
-                if (canAccumulate)
+                if (canAccumulate && coefficientError == null)
                 {
-                    var (coefficient, details) = RentIncreaseRequest.GetAccumulatedCoefficient(lastIncreaseYear);
-                    accCoeff = coefficient;
-                    accRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, coefficient);
-                    accPercentage = Math.Round((coefficient - 1) * 100, 4);
-                    accDetails = details;
+                    try
+                    {
+                        var (coefficient, details) = ineCoefficients.GetAccumulatedCoefficient(lastIncreaseYear);
+                        accCoeff = coefficient;
+                        accRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, coefficient);
+                        accPercentage = Math.Round((coefficient - 1) * 100, 4);
+                        accDetails = details;
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        // Ano sem coeficiente configurado — sem no-op silencioso.
+                        canAccumulate = false;
+                        accDetails = ex.Message;
+                    }
                 }
 
                 return Results.Ok(new RentIncreaseInfoDto
@@ -1002,7 +1055,7 @@ public static class LeaseEndpoints
 
         group.MapPost("/{leaseId:guid}/request-rent-increase",
             async (Guid leaseId, [FromBody] RequestRentIncreaseDto dto,
-                   LeasingDbContext db, IdentityDbContext identityDb,
+                   LeasingDbContext db, IdentityDbContext identityDb, [FromServices] IIneCoefficientService ineCoefficients,
                    INotificationService notificationService, IEmailService emailService, ICommunicationContentService communicationContentService,
                    HttpContext httpContext, ClaimsPrincipal user) =>
             {
@@ -1035,21 +1088,29 @@ public static class LeaseEndpoints
                 var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
                 var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
 
-                // Calcular coeficiente
+                // Calcular coeficiente — um ano sem coeficiente configurado rejeita o pedido
+                // em vez de aplicar silenciosamente 1.0 (Art. 24.º do NRAU).
                 decimal coefficient;
                 string details;
                 bool accumulated = false;
 
-                if (dto.UseAccumulated)
+                try
                 {
-                    var lastYear = lastIncrease?.CoefficientYear ?? lease.StartDate.Year;
-                    (coefficient, details) = RentIncreaseRequest.GetAccumulatedCoefficient(lastYear);
-                    accumulated = DateTime.UtcNow.Year - lastYear > 1;
+                    if (dto.UseAccumulated)
+                    {
+                        var lastYear = lastIncrease?.CoefficientYear ?? lease.StartDate.Year;
+                        (coefficient, details) = ineCoefficients.GetAccumulatedCoefficient(lastYear);
+                        accumulated = DateTime.UtcNow.Year - lastYear > 1;
+                    }
+                    else
+                    {
+                        coefficient = ineCoefficients.GetCurrentCoefficient();
+                        details = $"Coeficiente {DateTime.UtcNow.Year}: {coefficient}";
+                    }
                 }
-                else
+                catch (InvalidOperationException ex)
                 {
-                    coefficient = RentIncreaseRequest.GetCurrentCoefficient();
-                    details = $"Coeficiente {DateTime.UtcNow.Year}: {coefficient}";
+                    return Results.BadRequest(ex.Message);
                 }
 
                 var newRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, coefficient);
@@ -1360,6 +1421,92 @@ public static class LeaseEndpoints
                 });
             }).RequireAuthorization();
 
+        // ═══════════════════════════════════════════════════════════════════
+        // ── Mora e Resolução por Incumprimento (Arts. 1041.º, 1083.º e 1084.º CC) ──
+        // Região própria do motor legal de rendas em atraso (IArrearsService).
+        // ═══════════════════════════════════════════════════════════════════
+
+        // GET /api/leases/{leaseId}/arrears — mapa de rendas em atraso (mora) do contrato
+        group.MapGet("/{leaseId:guid}/arrears",
+            async (Guid leaseId, [FromServices] IArrearsService arrearsService, LeasingDbContext db, ClaimsPrincipal user) =>
+            {
+                if (!TryGetUserId(user, out var userId))
+                    return Results.Unauthorized();
+
+                var lease = await db.Leases.FindAsync(leaseId);
+                if (lease == null) return Results.NotFound("Arrendamento não encontrado.");
+                if (userId != lease.TenantId && userId != lease.LandlordId && userId != lease.CoTenantId)
+                    return Results.Forbid();
+
+                var ledger = await arrearsService.GetArrearsLedgerAsync(leaseId);
+                return ledger == null ? Results.NotFound() : Results.Ok(ledger);
+            }).RequireAuthorization();
+
+        // POST /api/leases/{leaseId}/request-breach-resolution — resolução por incumprimento
+        // (Art. 1083.º n.º 2 a) CC): ≥3 meses de rendas em mora = justa causa.
+        group.MapPost("/{leaseId:guid}/request-breach-resolution",
+            async (Guid leaseId,
+                   [FromServices] IArrearsService arrearsService, HttpContext httpContext, ClaimsPrincipal user) =>
+            {
+                if (!TryGetUserId(user, out var userId))
+                    return Results.Unauthorized();
+
+                var dto = await ReadOptionalJsonAsync<RequestBreachResolutionDto>(httpContext);
+                var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
+                var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
+
+                try
+                {
+                    var request = await arrearsService.RequestBreachResolutionAsync(
+                        leaseId, userId, dto?.Reason, ipAddress, userAgent);
+
+                    return Results.Ok(new
+                    {
+                        request.Id,
+                        request.TerminationType,
+                        request.RequestedAt,
+                        request.CureDeadline,
+                        request.ProposedTerminationDate,
+                        request.IndemnificationAmount,
+                        request.Status,
+                        request.ArrearsEvidence
+                    });
+                }
+                catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
+                catch (UnauthorizedAccessException) { return Results.Forbid(); }
+                catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
+            }).RequireAuthorization();
+
+        // POST /api/leases/{leaseId}/cure-breach-resolution — sanação da resolução
+        // (Art. 1084.º CC): pagar rendas em atraso + 20% dentro de 1 mês, uma única vez por contrato.
+        // Aceita pedido do inquilino (após pagamento das rendas) ou confirmação do senhorio.
+        group.MapPost("/{leaseId:guid}/cure-breach-resolution",
+            async (Guid leaseId, [FromServices] IArrearsService arrearsService, HttpContext httpContext, ClaimsPrincipal user) =>
+            {
+                if (!TryGetUserId(user, out var userId))
+                    return Results.Unauthorized();
+
+                var dto = await ReadOptionalJsonAsync<CureBreachResolutionDto>(httpContext);
+                var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
+                var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
+
+                try
+                {
+                    await arrearsService.CureBreachResolutionAsync(
+                        leaseId, userId, ipAddress, userAgent,
+                        isAdmin: false, confirmationNote: dto?.Note);
+
+                    return Results.Ok(new
+                    {
+                        message = "Resolução sanada com sucesso (Art. 1084.º CC). O contrato mantém-se em vigor. " +
+                                  "O direito de sanação foi usado e não pode ser usado novamente neste contrato."
+                    });
+                }
+                catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
+                catch (UnauthorizedAccessException) { return Results.Forbid(); }
+                catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
+            }).RequireAuthorization();
+
         // ── EMBEDDED SIGNING (Phase 1) ──
 
         // Step 1: Request PIN code (authenticated)
@@ -1448,6 +1595,42 @@ public static class LeaseEndpoints
     }
 
     public record VerifyPinRequest(string Code);
+
+    public record RequestBreachResolutionDto(string? Reason);
+    public record CureBreachResolutionDto(string? Note);
+
+    private sealed class MalformedJsonBodyException(string message) : Exception(message);
+
+    private static async Task<T?> ReadOptionalJsonAsync<T>(HttpContext ctx) where T : class
+    {
+        if (ctx.Request.ContentLength == 0 || !ctx.Request.HasJsonContentType())
+            return null;
+
+        try
+        {
+            using var reader = new StreamReader(ctx.Request.Body, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+            var raw = await reader.ReadToEndAsync(ctx.RequestAborted);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                if (ctx.Request.ContentLength > 0)
+                    throw new MalformedJsonBodyException("O corpo JSON do pedido é inválido.");
+                return null;
+            }
+
+            var jsonOptions = ctx.RequestServices.GetService<Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>()?.Value.SerializerOptions
+                ?? new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+
+            return System.Text.Json.JsonSerializer.Deserialize<T>(raw, jsonOptions);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            throw new MalformedJsonBodyException("O corpo JSON do pedido é inválido.");
+        }
+        catch (NotSupportedException)
+        {
+            throw new MalformedJsonBodyException("O corpo JSON do pedido é inválido.");
+        }
+    }
 
     private static bool TryGetUserId(ClaimsPrincipal user, out Guid userId)
     {

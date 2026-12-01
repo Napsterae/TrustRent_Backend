@@ -11,6 +11,7 @@ using TrustRent.Modules.Identity.Contracts.Interfaces;
 using TrustRent.Shared.Communications;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
+using TrustRent.Shared.Validation;
 
 namespace TrustRent.Modules.Catalog.Services;
 
@@ -51,6 +52,13 @@ public class ApplicationService : IApplicationService
         if (dto.DurationMonths <= 0)
             throw new Exception("Indica uma duração válida para o contrato.");
 
+        // NIF obrigatório (DL 160/2006, arts. 2.o-3.o): identificação das partes do contrato e recibos de renda.
+        var tenantNif = NifValidator.Normalize(dto.TenantNif);
+        if (tenantNif == null)
+            throw new Exception("Indica o teu NIF (9 dígitos) — é obrigatório para o contrato de arrendamento e recibos de renda.");
+        if (!NifValidator.IsValid(tenantNif))
+            throw new Exception("NIF inválido: o dígito de controlo não corresponde. Verifica os 9 dígitos.");
+
         if (!property.IsPublic)
             throw new Exception("Este imóvel já não está disponível para novas candidaturas.");
 
@@ -84,6 +92,7 @@ public class ApplicationService : IApplicationService
             Id = Guid.NewGuid(),
             PropertyId = propertyId,
             TenantId = tenantId,
+            TenantNif = tenantNif,
             Message = dto.Message,
             ShareProfile = true,
             WantsVisit = dto.WantsVisit,
@@ -106,6 +115,16 @@ public class ApplicationService : IApplicationService
 
         _context.Applications.Add(application);
         await _context.SaveChangesAsync();
+
+        // Preenche o NIF do perfil do inquilino quando ainda está vazio (best effort, após gravação durável).
+        try
+        {
+            await _userService.PopulateNifIfEmptyAsync(tenantId, tenantNif);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Failed to populate tenant profile NIF for user {UserId}", tenantId);
+        }
 
         // Convite inicial de co-candidato (opcional)
         if (!string.IsNullOrWhiteSpace(dto.CoTenantEmail))

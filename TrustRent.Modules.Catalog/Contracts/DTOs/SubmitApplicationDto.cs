@@ -2,6 +2,12 @@ namespace TrustRent.Modules.Catalog.Contracts.DTOs;
 
 public class SubmitApplicationDto
 {
+    /// <summary>
+    /// NIF do inquilino (obrigatorio). Identificacao das partes do contrato de arrendamento
+    /// (DL 160/2006, arts. 2.o-3.o) e dos recibos de renda.
+    /// </summary>
+    public string TenantNif { get; set; } = string.Empty;
+
     public string Message { get; set; } = string.Empty;
     public bool ShareProfile { get; set; }
     public bool WantsVisit { get; set; }

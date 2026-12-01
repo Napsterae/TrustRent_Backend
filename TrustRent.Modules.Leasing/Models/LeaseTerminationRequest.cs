@@ -41,6 +41,21 @@ public class LeaseTerminationRequest
     public string? BeneficiaryRelation { get; set; }
     public string? BeneficiaryName { get; set; }
 
+    // ── Resolução por incumprimento (Art. 1083.º CC) ──
+
+    /// <summary>
+    /// Prazo de sanação (Art. 1084.º CC): 1 mês a contar da comunicação da resolução.
+    /// Se o inquilino pagar rendas + indemnização de 20% dentro do prazo, a resolução é sanada.
+    /// </summary>
+    public DateTime? CureDeadline { get; set; }
+    public DateTime? CuredAt { get; set; }
+
+    /// <summary>
+    /// JSON com o mapa de rendas em atraso (meses, valores, datas) que fundamenta a
+    /// resolução — prova documental do incumprimento (Art. 1083.º n.º 2 a) CC).
+    /// </summary>
+    public string? ArrearsEvidence { get; set; }
+
     // ── Registo legal ──
     public string? RequesterIpAddress { get; set; }
     public string? RequesterUserAgent { get; set; }

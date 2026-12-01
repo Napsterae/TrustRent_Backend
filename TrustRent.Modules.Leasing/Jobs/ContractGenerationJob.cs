@@ -56,7 +56,9 @@ public class ContractGenerationJob : IContractGenerationJob
             if (string.IsNullOrWhiteSpace(landlordProfile?.Nif) || string.IsNullOrWhiteSpace(landlordProfile?.Address))
                 throw new InvalidOperationException("O contrato não pode ser gerado: o Proprietário não tem o NIF ou a Morada preenchidos no perfil.");
 
-            if (string.IsNullOrWhiteSpace(tenantProfile?.Nif) || string.IsNullOrWhiteSpace(tenantProfile?.Address))
+            // NIF do inquilino: preferir o NIF congelado no lease (recolhido na candidatura); fallback ao perfil.
+            var tenantNif = !string.IsNullOrWhiteSpace(lease.TenantNif) ? lease.TenantNif : tenantProfile?.Nif;
+            if (string.IsNullOrWhiteSpace(tenantNif) || string.IsNullOrWhiteSpace(tenantProfile?.Address))
                 throw new InvalidOperationException("O contrato não pode ser gerado: o Inquilino não tem o NIF ou a Morada preenchidos no perfil.");
 
             if (string.IsNullOrWhiteSpace(appContext.Street) || string.IsNullOrWhiteSpace(appContext.PostalCode) || string.IsNullOrWhiteSpace(appContext.Municipality))
@@ -69,7 +71,6 @@ public class ContractGenerationJob : IContractGenerationJob
                 landlordAddress += $", {landlordProfile.PostalCode}";
 
             var tenantName = tenantProfile?.Name ?? $"Inquilino {lease.TenantId.ToString()[..8]}";
-            var tenantNif = tenantProfile?.Nif ?? "000000000";
             var tenantAddress = tenantProfile?.Address ?? "Morada não definida";
             if (!string.IsNullOrEmpty(tenantProfile?.PostalCode))
                 tenantAddress += $", {tenantProfile.PostalCode}";

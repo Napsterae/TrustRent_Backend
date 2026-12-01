@@ -75,12 +75,15 @@ public static class PropertyEndpoints
                     ParishConcelho = form["parishConcelho"].ToString(),
                     EnergyClass = form["energyClass"].ToString(),
                     EnergyCertificateNumber = form["energyCertificateNumber"].ToString(),
+                    EnergyCertificateExpiryDate = form["energyCertificateExpiryDate"].ToString(),
                     AtRegistrationNumber = form["atRegistrationNumber"].ToString(),
                     PermanentCertNumber = form["permanentCertNumber"].ToString(),
                     PermanentCertOffice = form["permanentCertOffice"].ToString(),
                     UsageLicenseNumber = form["licenseNumber"].ToString(),
                     UsageLicenseDate = form["licenseDate"].ToString(),
                     UsageLicenseIssuer = form["licenseIssuer"].ToString(),
+                    UsageLicensePre1951Exempt = form["usageLicensePre1951Exempt"] == "true",
+                    UsageLicensePre1951Proof = form["usageLicensePre1951Proof"].ToString(),
 
                     // Caução e Despesas
                     Deposit = decimal.TryParse(form["deposit"], out var dep) ? dep : null,
@@ -148,12 +151,13 @@ public static class PropertyEndpoints
                     return Results.BadRequest(new { Error = "Seleciona pelo menos uma periodicidade de arrendamento." });
 
                 // 5. Chamar a nossa lógica de negócio (O motor que criámos no Passo 2)
-                var propertyId = await propertyService.CreatePropertyAsync(userId, dto, imageFiles, imageCategories, mainImageIndex, documentFiles, amenityIds, acceptedPeriodicities);
+                var creationResult = await propertyService.CreatePropertyAsync(userId, dto, imageFiles, imageCategories, mainImageIndex, documentFiles, amenityIds, acceptedPeriodicities);
 
                 return Results.Ok(new
                 {
                     Message = "Imóvel criado com sucesso!",
-                    PropertyId = propertyId
+                    PropertyId = creationResult.PropertyId,
+                    Warning = creationResult.ModerationWarning
                 });
             }
             catch (Exception ex)
@@ -332,12 +336,15 @@ public static class PropertyEndpoints
                     ParishConcelho = form["parishConcelho"].ToString(),
                     EnergyClass = form["energyClass"].ToString(),
                     EnergyCertificateNumber = form["energyCertificateNumber"].ToString(),
+                    EnergyCertificateExpiryDate = form["energyCertificateExpiryDate"].ToString(),
                     AtRegistrationNumber = form["atRegistrationNumber"].ToString(),
                     PermanentCertNumber = form["permanentCertNumber"].ToString(),
                     PermanentCertOffice = form["permanentCertOffice"].ToString(),
                     UsageLicenseNumber = form["licenseNumber"].ToString(),
                     UsageLicenseDate = form["licenseDate"].ToString(),
                     UsageLicenseIssuer = form["licenseIssuer"].ToString(),
+                    UsageLicensePre1951Exempt = form["usageLicensePre1951Exempt"] == "true",
+                    UsageLicensePre1951Proof = form["usageLicensePre1951Proof"].ToString(),
 
                     // Caução e Despesas
                     Deposit = decimal.TryParse(form["deposit"], out var dep) ? dep : null,
@@ -426,9 +433,9 @@ public static class PropertyEndpoints
                 if (!acceptedPeriodicities.Any())
                     return Results.BadRequest(new { Error = "Seleciona pelo menos uma periodicidade de arrendamento." });
 
-                await propertyService.UpdatePropertyAsync(id, userId, dto, newImageFiles, imageCategories, retainedImageIds, mainImageIndex, mainRetainedImageId, amenityIds, acceptedPeriodicities);
+                var moderationWarning = await propertyService.UpdatePropertyAsync(id, userId, dto, newImageFiles, imageCategories, retainedImageIds, mainImageIndex, mainRetainedImageId, amenityIds, acceptedPeriodicities);
 
-                return Results.Ok(new { Message = "Imóvel atualizado com sucesso!" });
+                return Results.Ok(new { Message = "Imóvel atualizado com sucesso!", Warning = moderationWarning });
             }
             catch (Exception ex)
             {
@@ -594,12 +601,15 @@ public static class PropertyEndpoints
                 ParishConcelho = canSeeDocuments ? property.ParishConcelho : null,
                 property.EnergyClass,
                 EnergyCertificateNumber = canSeeDocuments ? property.EnergyCertificateNumber : null,
+                EnergyCertificateExpiryDate = property.EnergyCertificateExpiryDate,
                 AtRegistrationNumber = canSeeDocuments ? property.AtRegistrationNumber : null,
                 PermanentCertNumber = canSeeDocuments ? property.PermanentCertNumber : null,
                 PermanentCertOffice = canSeeDocuments ? property.PermanentCertOffice : null,
                 UsageLicenseNumber = canSeeDocuments ? property.UsageLicenseNumber : null,
                 UsageLicenseDate = canSeeDocuments ? property.UsageLicenseDate : null,
                 UsageLicenseIssuer = canSeeDocuments ? property.UsageLicenseIssuer : null,
+                UsageLicensePre1951Exempt = property.UsageLicensePre1951Exempt,
+                UsageLicensePre1951Proof = canSeeDocuments ? property.UsageLicensePre1951Proof : null,
 
                 property.Deposit,
                 property.AdvanceRentMonths,

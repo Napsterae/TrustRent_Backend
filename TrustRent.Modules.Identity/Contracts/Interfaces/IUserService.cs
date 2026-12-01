@@ -8,6 +8,7 @@ public interface IUserService
     Task<UserProfileDto?> GetProfileDtoAsync(Guid userId);
     Task<PublicUserProfileDto?> GetPublicProfileAsync(Guid userId, Guid viewerUserId);
     Task UpdateProfileAsync(Guid userId, UpdateProfileDto request);
+    Task<bool> PopulateNifIfEmptyAsync(Guid userId, string nif);
     Task<PhoneVerificationRequestResult> RequestPhoneNumberVerificationAsync(Guid userId, RequestPhoneVerificationDto? request, string? sourceIp, string? userAgent, CancellationToken ct = default);
     Task<PhoneVerificationStatusDto> GetPhoneVerificationStatusAsync(Guid userId, CancellationToken ct = default);
     Task VerifyPhoneNumberAsync(Guid userId, string code, CancellationToken ct = default);

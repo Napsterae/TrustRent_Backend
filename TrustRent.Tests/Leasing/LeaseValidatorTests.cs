@@ -328,4 +328,63 @@ public class LeaseValidatorTests
         Assert.Throws<UnauthorizedAccessException>(() =>
             LeaseValidator.ValidateCancel(lease, Guid.NewGuid()));
     }
+
+    // --- ValidateDepositCap (Art. 1076.º n.º 2 do CC, Lei 56/2023) ---
+
+    [Fact]
+    public void ValidateDepositCap_TwoAndHalfTimesRent_ThrowsArgumentException()
+    {
+        var ex = Assert.Throws<ArgumentException>(() =>
+            LeaseValidator.ValidateDepositCap(500m, 1250m));
+        Assert.Contains("1076", ex.Message);
+        Assert.Contains("2 rendas mensais", ex.Message);
+    }
+
+    [Fact]
+    public void ValidateDepositCap_ExactlyTwoTimesRent_DoesNotThrow()
+    {
+        LeaseValidator.ValidateDepositCap(500m, 1000m);
+    }
+
+    [Fact]
+    public void ValidateDepositCap_BelowTwoTimesRent_DoesNotThrow()
+    {
+        LeaseValidator.ValidateDepositCap(500m, 999.99m);
+    }
+
+    [Fact]
+    public void ValidateDepositCap_NullDeposit_DoesNotThrow()
+    {
+        LeaseValidator.ValidateDepositCap(500m, null);
+    }
+
+    [Fact]
+    public void ValidateRenewal_DepositAboveCap_Landlord_ThrowsArgumentException()
+    {
+        var lease = CreateTestLease(LeaseStatus.Active);
+        lease.MonthlyRent = 500m;
+        lease.Deposit = 1250m;
+
+        Assert.Throws<ArgumentException>(() => LeaseValidator.ValidateRenewal(lease, lease.LandlordId));
+    }
+
+    [Fact]
+    public void ValidateRenewal_DepositAboveCap_Tenant_DoesNotThrow()
+    {
+        var lease = CreateTestLease(LeaseStatus.Active);
+        lease.MonthlyRent = 500m;
+        lease.Deposit = 1250m;
+
+        LeaseValidator.ValidateRenewal(lease, lease.TenantId);
+    }
+
+    [Fact]
+    public void ValidateRenewal_DepositWithinCap_Landlord_DoesNotThrow()
+    {
+        var lease = CreateTestLease(LeaseStatus.Active);
+        lease.MonthlyRent = 500m;
+        lease.Deposit = 1000m;
+
+        LeaseValidator.ValidateRenewal(lease, lease.LandlordId);
+    }
 }

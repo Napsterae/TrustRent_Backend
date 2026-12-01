@@ -11,6 +11,7 @@ using TrustRent.Modules.Admin.Contracts;
 using TrustRent.Modules.Admin.Contracts.Database;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Catalog.Contracts.Database;
+using TrustRent.Modules.Catalog.Services;
 using TrustRent.Modules.Identity.Contracts.Database;
 
 namespace TrustRent.Modules.Admin.Endpoints;
@@ -64,7 +65,7 @@ public static class AdminPropertiesEndpoints
                 .Select(p => new
                 {
                     p.Id, p.Title, p.LandlordId, p.Price, p.Municipality, p.District,
-                    p.ModerationStatus, p.IsBlocked, p.IsPublic, p.IsFeatured, p.CreatedAt
+                    p.ModerationStatus, p.ModerationReason, p.IsBlocked, p.IsPublic, p.IsFeatured, p.CreatedAt
                 })
                 .ToListAsync();
 
@@ -86,6 +87,7 @@ public static class AdminPropertiesEndpoints
                     p.Municipality,
                     p.District,
                     p.ModerationStatus,
+                    p.ModerationReason,
                     p.IsBlocked,
                     p.IsPublic,
                     p.IsFeatured,
@@ -361,7 +363,20 @@ public static class AdminPropertiesEndpoints
             p.ModerationReason = req.Reason;
             p.ModeratedAt = DateTime.UtcNow;
             p.ModeratedByAdminId = adminId;
-            if (status == "approved") p.IsPublic = true;
+            if (status == "approved")
+            {
+                // Admin approval publishes the listing: the same legal publication gate applies
+                // (energy certificate + usage license; DL 101-D/2020, CC art. 1070.º).
+                try
+                {
+                    PropertyPublicationValidator.ValidatePublication(p);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return Results.BadRequest(new { error = ex.Message });
+                }
+                p.IsPublic = true;
+            }
             if (status == "rejected") p.IsPublic = false;
             await db.SaveChangesAsync();
             await audit.WriteAsync(adminId, $"property.moderate.{status}", "Property", id.ToString(), before, JsonSerializer.Serialize(new { p.ModerationStatus, p.ModerationReason, p.IsPublic }), req.Reason, ctx);

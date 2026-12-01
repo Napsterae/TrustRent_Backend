@@ -29,7 +29,7 @@ public class PropertyService : IPropertyService
         _leasingAccess = leasingAccess;
     }
 
-    public async Task<Guid> CreatePropertyAsync(
+    public async Task<PropertyCreationResult> CreatePropertyAsync(
         Guid landlordId,
         CreatePropertyDto dto,
         IEnumerable<FileDto> images,
@@ -41,6 +41,8 @@ public class PropertyService : IPropertyService
     {
         ValidateFinancialTerms(dto);
         ValidateLeaseTerms(dto, acceptedPeriodicities);
+        if (dto.IsPublic)
+            PropertyPublicationValidator.ValidatePublication(dto);
 
         var normalizedAmenityIds = AmenityCatalog.NormalizeForPropertyForm(amenityIds, dto);
 
@@ -90,6 +92,8 @@ public class PropertyService : IPropertyService
             }
         }
 
+        var moderationWarning = ApplyListingModeration(property);
+
         property.IsUnderMaintenance = true;
         await _uow.Properties.AddAsync(property);
         await _uow.SaveChangesAsync();
@@ -98,7 +102,7 @@ public class PropertyService : IPropertyService
             job.ProcessCreationAsync(property.Id, landlordId, savedFilePaths, imageCategories.ToList(), mainImageIndex)
         );
 
-        return property.Id; // Devolvemos o ID para o Frontend poder redirecionar o utilizador
+        return new PropertyCreationResult(property.Id, moderationWarning); // Devolvemos o ID para o Frontend poder redirecionar o utilizador
     }
 
     public async Task<IEnumerable<PropertySummaryDto>> GetPropertiesByLandlordAsync(Guid landlordId)
@@ -183,7 +187,7 @@ public class PropertyService : IPropertyService
     }
 
     // Atualiza os dados de texto e adiciona novas imagens se existirem
-    public async Task UpdatePropertyAsync(
+    public async Task<string?> UpdatePropertyAsync(
         Guid propertyId,
         Guid landlordId,
         CreatePropertyDto dto,
@@ -197,6 +201,8 @@ public class PropertyService : IPropertyService
     {
         ValidateFinancialTerms(dto);
         ValidateLeaseTerms(dto, acceptedPeriodicities);
+        if (dto.IsPublic)
+            PropertyPublicationValidator.ValidatePublication(dto);
 
         var normalizedAmenityIds = AmenityCatalog.NormalizeForPropertyForm(amenityIds, dto);
 
@@ -208,6 +214,7 @@ public class PropertyService : IPropertyService
         // 2. Atualizar campos de texto (Usando o Mapper)
         dto.UpdateEntity(property);
         property.UpdatedAt = DateTime.UtcNow;
+        var moderationWarning = ApplyListingModeration(property);
         AmenityCatalog.ApplyPropertyFeatureFlags(property, normalizedAmenityIds);
 
         // 3. Atualizar Comodidades (Amenities) de forma rastreada
@@ -314,6 +321,8 @@ public class PropertyService : IPropertyService
                 job.ProcessEditAsync(propertyId, landlordId, savedFilePaths, imageCategories.ToList(), urlsToDeleteFromCloud, mainImageIndex)
             );
         }
+
+        return moderationWarning;
     }
 
     public async Task<PagedResult<PropertySearchDto>> SearchPropertiesAsync(PropertySearchQuery query, Guid? currentUserId = null)
@@ -356,6 +365,28 @@ public class PropertyService : IPropertyService
     public async Task<IEnumerable<Amenity>> GetAllAmenitiesAsync()
     {
         return await _uow.Properties.GetAllAmenitiesAsync();
+    }
+
+    // Discriminatory text (CC art. 1067.º-A; Lei 93/2017) holds publication:
+    // flagged listings stay private with the reason stored for backoffice review.
+    private static string? ApplyListingModeration(Property property)
+    {
+        if (ListingTextModerationFilter.TryFlag(property.Title, property.Description, property.FurnishedDescription, out var reason))
+        {
+            property.IsPublic = false;
+            property.ModerationStatus = "flagged";
+            property.ModerationReason = reason;
+            return reason;
+        }
+
+        if (property.ModerationStatus == "flagged")
+        {
+            // Text is clean again: release the flag so the landlord can publish.
+            property.ModerationStatus = "pending";
+            property.ModerationReason = null;
+        }
+
+        return null;
     }
 
     private static void ValidateFinancialTerms(CreatePropertyDto dto)

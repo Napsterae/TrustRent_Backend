@@ -8,6 +8,10 @@ public class Application
     public Guid Id { get; set; }
     public Guid PropertyId { get; set; }
     public Guid TenantId { get; set; }
+
+    // NIF do inquilino declarado na candidatura (DL 160/2006, arts. 2.o-3.o: identificacao das partes).
+    public string? TenantNif { get; set; }
+
     public string Message { get; set; } = string.Empty;
     public bool ShareProfile { get; set; }
     public bool WantsVisit { get; set; }
