@@ -1,4 +1,6 @@
+using System.Globalization;
 using TrustRent.Shared.Contracts.DTOs;
+using TrustRent.Modules.Leasing.Jobs;
 using TrustRent.Modules.Leasing.Models;
 
 namespace TrustRent.Modules.Leasing.Mappers;
@@ -49,6 +51,11 @@ public static class LeaseMappers
             IsRegisteredWithTaxAuthority = lease.IsRegisteredWithTaxAuthority,
             TaxRegistrationDate = lease.TaxRegistrationDate,
             TaxRegistrationReference = lease.TaxRegistrationReference,
+            TaxRegistrationDeadline = DailyMaintenanceJob.GetTaxRegistrationDeadline(lease.StartDate),
+            ImpostoDoSeloAmount = DailyMaintenanceJob.CalculateImpostoDoSelo(lease.MonthlyRent),
+            FiscalWarning = !lease.IsRegisteredWithTaxAuthority && lease.ContractType == "Informal"
+                ? $"Contrato informal sem registo na AT: Declaração Modelo 2 e Imposto do Selo ({DailyMaintenanceJob.CalculateImpostoDoSelo(lease.MonthlyRent).ToString("F2", CultureInfo.GetCultureInfo("pt-PT"))}€) devidos até {DailyMaintenanceJob.GetTaxRegistrationDeadline(lease.StartDate).ToString("dd/MM/yyyy", CultureInfo.GetCultureInfo("pt-PT"))} (Portaria n.º 98-A/2015)."
+                : null,
             Status = lease.Status.ToString(),
             CreatedAt = lease.CreatedAt,
             UpdatedAt = lease.UpdatedAt,

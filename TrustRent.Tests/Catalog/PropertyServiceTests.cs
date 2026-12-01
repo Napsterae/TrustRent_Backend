@@ -10,6 +10,7 @@ using TrustRent.Modules.Catalog.Contracts.Interfaces;
 using TrustRent.Modules.Catalog.Models;
 using TrustRent.Modules.Catalog.Services;
 using TrustRent.Modules.Identity.Contracts.Interfaces;
+using TrustRent.Modules.Identity.Models;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
 
@@ -765,5 +766,205 @@ public class PropertyServiceTests
         Assert.Null(warning);
         Assert.Equal("pending", property.ModerationStatus);
         Assert.Null(property.ModerationReason);
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_CadernetaOwnerMatchesVerifiedLandlord_MarksOwnershipVerified()
+    {
+        var service = CreateService();
+        var landlordId = Guid.NewGuid();
+        _userServiceMock.Setup(u => u.GetProfileAsync(landlordId)).ReturnsAsync(new User
+        {
+            Id = landlordId,
+            Name = "Maria João Ferreira",
+            Nif = "123456789",
+            IsIdentityVerified = true
+        });
+
+        Property? captured = null;
+        _propertyRepoMock.Setup(r => r.AddAsync(It.IsAny<Property>()))
+            .Callback<Property>(p => captured = p)
+            .Returns(Task.CompletedTask);
+
+        var dto = CreatePublishablePropertyDto();
+        dto.CadernetaOwnerName = "MARIA FERREIRA";
+        dto.CadernetaOwnerNif = "123 456 789";
+
+        var result = await service.CreatePropertyAsync(
+            landlordId,
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(),
+            0,
+            Enumerable.Empty<FileDto>(),
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.Null(result.OwnershipWarning);
+        Assert.NotNull(captured);
+        Assert.Equal(OwnershipVerificationStatus.Verified, captured!.OwnershipVerificationStatus);
+        Assert.NotNull(captured.OwnershipVerifiedAt);
+        Assert.Null(captured.OwnershipVerificationWarning);
+        Assert.True(captured.IsPublic);
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_CadernetaNifMismatch_MarksMismatchWithWarningAndDoesNotBlockPublication()
+    {
+        var service = CreateService();
+        var landlordId = Guid.NewGuid();
+        _userServiceMock.Setup(u => u.GetProfileAsync(landlordId)).ReturnsAsync(new User
+        {
+            Id = landlordId,
+            Name = "João Pedro Costa",
+            Nif = "123456789",
+            IsIdentityVerified = true
+        });
+
+        Property? captured = null;
+        _propertyRepoMock.Setup(r => r.AddAsync(It.IsAny<Property>()))
+            .Callback<Property>(p => captured = p)
+            .Returns(Task.CompletedTask);
+
+        var dto = CreatePublishablePropertyDto();
+        dto.CadernetaOwnerName = "João Pedro Costa";
+        dto.CadernetaOwnerNif = "987654321";
+
+        var result = await service.CreatePropertyAsync(
+            landlordId,
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(),
+            0,
+            Enumerable.Empty<FileDto>(),
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.NotNull(result.OwnershipWarning);
+        Assert.Contains("NIF", result.OwnershipWarning!);
+        Assert.NotNull(captured);
+        Assert.Equal(OwnershipVerificationStatus.Mismatch, captured!.OwnershipVerificationStatus);
+        Assert.Null(captured.OwnershipVerifiedAt);
+        Assert.NotNull(captured.OwnershipVerificationWarning);
+        Assert.True(captured.IsPublic);
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_CadernetaNameMismatch_MarksMismatchWithWarning()
+    {
+        var service = CreateService();
+        var landlordId = Guid.NewGuid();
+        _userServiceMock.Setup(u => u.GetProfileAsync(landlordId)).ReturnsAsync(new User
+        {
+            Id = landlordId,
+            Name = "Ana Sofia Almeida",
+            Nif = "123456789",
+            IsIdentityVerified = true
+        });
+
+        Property? captured = null;
+        _propertyRepoMock.Setup(r => r.AddAsync(It.IsAny<Property>()))
+            .Callback<Property>(p => captured = p)
+            .Returns(Task.CompletedTask);
+
+        var dto = CreatePublishablePropertyDto();
+        dto.CadernetaOwnerName = "Carlos Manuel Pereira";
+        dto.CadernetaOwnerNif = "123456789";
+
+        var result = await service.CreatePropertyAsync(
+            landlordId,
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(),
+            0,
+            Enumerable.Empty<FileDto>(),
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.NotNull(result.OwnershipWarning);
+        Assert.NotNull(captured);
+        Assert.Equal(OwnershipVerificationStatus.Mismatch, captured!.OwnershipVerificationStatus);
+    }
+
+    [Fact]
+    public async Task CreatePropertyAsync_UnverifiedLandlordWithMatchingNif_RemainsUnverifiedWithWarning()
+    {
+        var service = CreateService();
+        var landlordId = Guid.NewGuid();
+        _userServiceMock.Setup(u => u.GetProfileAsync(landlordId)).ReturnsAsync(new User
+        {
+            Id = landlordId,
+            Name = "Maria Ferreira",
+            Nif = "123456789",
+            IsIdentityVerified = false
+        });
+
+        Property? captured = null;
+        _propertyRepoMock.Setup(r => r.AddAsync(It.IsAny<Property>()))
+            .Callback<Property>(p => captured = p)
+            .Returns(Task.CompletedTask);
+
+        var dto = CreatePublishablePropertyDto();
+        dto.CadernetaOwnerName = "Maria Ferreira";
+        dto.CadernetaOwnerNif = "123456789";
+
+        var result = await service.CreatePropertyAsync(
+            landlordId,
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(),
+            0,
+            Enumerable.Empty<FileDto>(),
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.NotNull(result.OwnershipWarning);
+        Assert.NotNull(captured);
+        Assert.Equal(OwnershipVerificationStatus.Unverified, captured!.OwnershipVerificationStatus);
+        Assert.Null(captured.OwnershipVerifiedAt);
+        Assert.True(captured.IsPublic);
+    }
+
+    [Fact]
+    public async Task UpdatePropertyAsync_PreservesManualAdminVerificationWhenCadernetaUnchanged()
+    {
+        var service = CreateService();
+        var propertyId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var adminId = Guid.NewGuid();
+        var verifiedAt = DateTime.UtcNow.AddDays(-2);
+
+        var property = new Property
+        {
+            Id = propertyId,
+            LandlordId = landlordId,
+            MatrixArticle = "1234",
+            PropertyFraction = "A",
+            CadernetaOwnerName = "Maria Ferreira",
+            CadernetaOwnerNif = "999999999",
+            OwnershipVerificationStatus = OwnershipVerificationStatus.Verified,
+            OwnershipVerifiedAt = verifiedAt,
+            OwnershipVerifiedByAdminId = adminId
+        };
+        _propertyRepoMock
+            .Setup(r => r.GetByIdAndLandlordWithImagesAsync(propertyId, landlordId))
+            .ReturnsAsync(property);
+
+        var dto = CreatePublishablePropertyDto();
+        dto.MatrixArticle = "1234";
+        dto.PropertyFraction = "A";
+        dto.CadernetaOwnerName = "Maria Ferreira";
+        dto.CadernetaOwnerNif = "999999999";
+
+        await service.UpdatePropertyAsync(
+            propertyId,
+            landlordId,
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(),
+            new List<Guid>(),
+            -1,
+            null,
+            acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+
+        Assert.Equal(OwnershipVerificationStatus.Verified, property.OwnershipVerificationStatus);
+        Assert.Equal(adminId, property.OwnershipVerifiedByAdminId);
+        Assert.Equal(verifiedAt, property.OwnershipVerifiedAt);
     }
 }

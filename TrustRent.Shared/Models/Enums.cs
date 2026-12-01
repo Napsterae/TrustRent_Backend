@@ -113,3 +113,13 @@ public enum IncomeValidationMethod
     PayslipsWithEmployerDeclaration = 1,   // 1-2 recibos + declaração da entidade empregadora
     ActivityWithGreenReceipts = 2          // Declaração de início de atividade (Finanças) + recibos verdes
 }
+
+/// <summary>
+/// Estado de verificação da titularidade do imóvel (cruzamento da Caderneta Predial com a identidade do senhorio ou validação manual).
+/// </summary>
+public enum OwnershipVerificationStatus
+{
+    Unverified = 0,
+    Verified = 1,
+    Mismatch = 2
+}

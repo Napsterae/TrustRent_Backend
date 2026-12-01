@@ -39,7 +39,9 @@ public class DocumentExtractionService : IDocumentExtractionService
         return new DocumentExtractionResultDto(
             MatrixArticle: response.MatrixArticle,
             PropertyFraction: response.PropertyFraction,
-            ParishConcelho: response.ParishConcelho
+            ParishConcelho: response.ParishConcelho,
+            OwnerName: response.OwnerName,
+            OwnerNif: response.OwnerNif
         );
     }
 

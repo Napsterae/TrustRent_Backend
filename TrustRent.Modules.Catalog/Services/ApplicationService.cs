@@ -401,6 +401,7 @@ public class ApplicationService : IApplicationService
             case "Reject":
                 if (!isLandlord) throw new UnauthorizedAccessException("Só o senhorio pode rejeitar a candidatura.");
                 application.Status = ApplicationStatus.Rejected;
+                application.RejectedAt = DateTime.UtcNow;
                 history.Action = "Candidatura Rejeitada";
                 recipientId = application.TenantId;
                 notificationMsg = "A tua candidatura foi rejeitada.";
@@ -443,6 +444,7 @@ public class ApplicationService : IApplicationService
                 foreach(var otherApp in otherApplications)
                 {
                     otherApp.Status = ApplicationStatus.Rejected;
+                    otherApp.RejectedAt = DateTime.UtcNow;
                     otherApp.UpdatedAt = DateTime.UtcNow;
                     const string autoRejectedMessage = "Esta candidatura foi automaticamente cancelada porque o imóvel foi arrendado a outro candidato.";
                     _context.ApplicationHistories.Add(new ApplicationHistory

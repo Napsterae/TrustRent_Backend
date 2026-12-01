@@ -417,7 +417,7 @@ public class LeaseValidatorTests
                 (int)ApplicationStatus.Accepted,
                 DateTime.UtcNow.AddDays(7),
                 durationMonths: 6,
-                leaseRegime: "PermanentHousing"));
+                leaseRegime: LeaseRegime.PermanentHousing));
     }
 
     [Fact]
@@ -427,7 +427,7 @@ public class LeaseValidatorTests
             (int)ApplicationStatus.Accepted,
             DateTime.UtcNow.AddDays(7),
             durationMonths: 0,
-            leaseRegime: "OpenEnded",
+            leaseRegime: LeaseRegime.OpenEnded,
             isOpenEnded: true);
     }
 
@@ -435,7 +435,7 @@ public class LeaseValidatorTests
     public void ValidateEarlyTermination_OpenEndedBefore6Months_ThrowsInvalidOperationException()
     {
         var lease = CreateTestLease(LeaseStatus.Active);
-        lease.LeaseRegime = nameof(LeaseRegime.OpenEnded);
+        lease.LeaseRegime = LeaseRegime.OpenEnded;
         lease.DurationMonths = 0;
         lease.StartDate = DateTime.UtcNow.AddMonths(-3);
         lease.EndDate = Lease.OpenEndedSentinelEndDate;
@@ -449,7 +449,7 @@ public class LeaseValidatorTests
     public void ValidateEarlyTermination_OpenEndedAfter6Months_DoesNotThrow()
     {
         var lease = CreateTestLease(LeaseStatus.Active);
-        lease.LeaseRegime = nameof(LeaseRegime.OpenEnded);
+        lease.LeaseRegime = LeaseRegime.OpenEnded;
         lease.DurationMonths = 0;
         lease.StartDate = DateTime.UtcNow.AddMonths(-7);
         lease.EndDate = Lease.OpenEndedSentinelEndDate;
@@ -463,7 +463,7 @@ public class LeaseValidatorTests
     {
         var now = DateTime.UtcNow;
         var lease = CreateTestLease(LeaseStatus.Active);
-        lease.LeaseRegime = nameof(LeaseRegime.OpenEnded);
+        lease.LeaseRegime = LeaseRegime.OpenEnded;
         lease.DurationMonths = 0;
         lease.StartDate = now.AddMonths(-8);
         lease.EndDate = Lease.OpenEndedSentinelEndDate;
@@ -476,7 +476,7 @@ public class LeaseValidatorTests
     {
         var now = DateTime.UtcNow;
         var lease = CreateTestLease(LeaseStatus.Active);
-        lease.LeaseRegime = nameof(LeaseRegime.OpenEnded);
+        lease.LeaseRegime = LeaseRegime.OpenEnded;
         lease.DurationMonths = 0;
         lease.StartDate = now.AddMonths(-8);
         lease.EndDate = Lease.OpenEndedSentinelEndDate;
@@ -530,5 +530,45 @@ public class LeaseValidatorTests
             LeaseValidator.ValidateNewContractRentCap(1021m, 1000m, 1.0m));
         Assert.Contains("34.º", ex.Message);
         Assert.Contains("56/2023", ex.Message);
+    }
+
+    // --- B1: LeaseRegime parse-at-boundary e validação tipada ---
+
+    [Theory]
+    [InlineData("PermanentHousing", LeaseRegime.PermanentHousing)]
+    [InlineData("NonPermanentHousing", LeaseRegime.NonPermanentHousing)]
+    [InlineData("OpenEnded", LeaseRegime.OpenEnded)]
+    [InlineData("permanenthousing", LeaseRegime.PermanentHousing)]
+    [InlineData(" OpenEnded ", LeaseRegime.OpenEnded)]
+    public void LeaseRegimeExtensions_Parse_ValidValues_ReturnsEnum(string input, LeaseRegime expected)
+    {
+        Assert.True(LeaseRegimeExtensions.TryParse(input, out var parsed));
+        Assert.Equal(expected, parsed);
+        Assert.Equal(expected, LeaseRegimeExtensions.Parse(input));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("InvalidRegime")]
+    [InlineData("999")]
+    [InlineData("0")]
+    public void LeaseRegimeExtensions_Parse_InvalidValues_RejectedWithArgumentException(string? input)
+    {
+        Assert.False(LeaseRegimeExtensions.TryParse(input, out _));
+        Assert.Throws<ArgumentException>(() => LeaseRegimeExtensions.Parse(input));
+    }
+
+    [Fact]
+    public void ValidateInitiate_UndefinedLeaseRegimeEnum_ThrowsArgumentException()
+    {
+        var ex = Assert.Throws<ArgumentException>(() =>
+            LeaseValidator.ValidateInitiate(
+                (int)ApplicationStatus.Accepted,
+                DateTime.UtcNow.AddDays(7),
+                durationMonths: 12,
+                leaseRegime: (LeaseRegime)999));
+        Assert.Contains("inválido", ex.Message);
     }
 }

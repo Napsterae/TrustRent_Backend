@@ -37,7 +37,7 @@ public class Lease
     /// Indica se o contrato é de duração indeterminada / sem prazo (CC art. 1094.º n.º 1).
     /// </summary>
     [NotMapped]
-    public bool IsOpenEnded => string.Equals(LeaseRegime, nameof(Shared.Models.LeaseRegime.OpenEnded), StringComparison.OrdinalIgnoreCase);
+    public bool IsOpenEnded => LeaseRegime == Shared.Models.LeaseRegime.OpenEnded;
 
     // Condições financeiras (copiadas da Property no momento da criação)
     public decimal MonthlyRent { get; set; }
@@ -45,15 +45,15 @@ public class Lease
     public int AdvanceRentMonths { get; set; }
     public decimal? TenantSharePercentage { get; set; } // e.g., 50 = 50%, null = 100% (no split)
 
-    // Regime e tipo de contrato
-    public string? LeaseRegime { get; set; }
+    // Regime e tipo de contrato (armazenado como string na BD via HasConversion<string>, sem alteração de schema)
+    public Shared.Models.LeaseRegime? LeaseRegime { get; set; }
 
     /// <summary>
     /// Snapshot do regime/finalidade habitacional do imóvel no momento da iniciação do contrato
-    /// (ex.: "PermanentHousing", "NonPermanentHousing", "OpenEnded"), preservado quando
-    /// LeaseRegime é definido como "OpenEnded" (duração indeterminada).
+    /// (ex.: PermanentHousing, NonPermanentHousing, OpenEnded), preservado quando
+    /// LeaseRegime é definido como OpenEnded (duração indeterminada).
     /// </summary>
-    public string? HousingPurpose { get; set; }
+    public Shared.Models.LeaseRegime? HousingPurpose { get; set; }
 
     public string ContractType { get; set; } = "Informal"; // "Official" ou "Informal"
 

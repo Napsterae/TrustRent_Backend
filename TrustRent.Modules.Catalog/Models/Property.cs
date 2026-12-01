@@ -70,6 +70,14 @@ public class Property
     // Caderneta
     public string? MatrixArticle { get; set; }
     public string? PropertyFraction { get; set; }
+    public string? CadernetaOwnerName { get; set; }
+    public string? CadernetaOwnerNif { get; set; }
+
+    // Verificação de titularidade (Caderneta Predial vs identidade verificada do senhorio ou revisão admin)
+    public OwnershipVerificationStatus OwnershipVerificationStatus { get; set; } = OwnershipVerificationStatus.Unverified;
+    public DateTime? OwnershipVerifiedAt { get; set; }
+    public Guid? OwnershipVerifiedByAdminId { get; set; }
+    public string? OwnershipVerificationWarning { get; set; }
 
     // Certificado Energético
     public string? EnergyClass { get; set; }

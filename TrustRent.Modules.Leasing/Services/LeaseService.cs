@@ -71,7 +71,7 @@ public class LeaseService : ILeaseService
             throw new UnauthorizedAccessException("Apenas o proprietário ou o inquilino podem iniciar o procedimento de arrendamento.");
 
         var isOpenEnded = dto.IsOpenEnded
-            || string.Equals(appContext.LeaseRegime, nameof(LeaseRegime.OpenEnded), StringComparison.OrdinalIgnoreCase);
+            || appContext.LeaseRegime == LeaseRegime.OpenEnded;
 
         LeaseValidator.ValidateInitiate(appContext.Status, dto.ProposedStartDate, appContext.DurationMonths, appContext.LeaseRegime, isOpenEnded);
 
@@ -114,7 +114,7 @@ public class LeaseService : ILeaseService
             MonthlyRent = appContext.Price,
             Deposit = appContext.Deposit,
             AdvanceRentMonths = appContext.AdvanceRentMonths,
-            LeaseRegime = isOpenEnded ? nameof(Shared.Models.LeaseRegime.OpenEnded) : appContext.LeaseRegime,
+            LeaseRegime = isOpenEnded ? Shared.Models.LeaseRegime.OpenEnded : appContext.LeaseRegime,
             HousingPurpose = appContext.LeaseRegime,
             ContractType = appContext.HasOfficialContract ? "Official" : "Informal",
             CondominiumFeesPaidBy = appContext.CondominiumFeesPaidBy,

@@ -52,7 +52,7 @@ public class HousingNeedProcessingTests
             MonthlyRent = 900m,
             Deposit = 1800m,
             DurationMonths = 24,
-            LeaseRegime = "PermanentHousing",
+            LeaseRegime = LeaseRegime.PermanentHousing,
             StartDate = DateTime.UtcNow.AddMonths(-13),
             EndDate = DateTime.UtcNow.AddMonths(11),
             AllowsRenewal = true,

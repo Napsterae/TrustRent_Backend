@@ -35,6 +35,8 @@ public class CreatePropertyDto
     // Caderneta
     public string? MatrixArticle { get; set; }
     public string? PropertyFraction { get; set; }
+    public string? CadernetaOwnerName { get; set; }
+    public string? CadernetaOwnerNif { get; set; }
 
     // Certificado Energético
     public string? EnergyClass { get; set; }
@@ -84,5 +86,5 @@ public class CreatePropertyDto
 // Pequeno record para transportar os ficheiros do Endpoint para o Serviço sem quebrar o Clean Architecture
 public record FileDto(Stream Content, string FileName);
 
-// Resultado da criação de um imóvel, incluindo um aviso de moderação quando a publicação foi retida.
-public record PropertyCreationResult(Guid PropertyId, string? ModerationWarning);
+// Resultado da criação de um imóvel, incluindo avisos de moderação e de titularidade.
+public record PropertyCreationResult(Guid PropertyId, string? ModerationWarning, string? OwnershipWarning = null);

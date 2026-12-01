@@ -13,6 +13,7 @@ using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Catalog.Services;
 using TrustRent.Modules.Identity.Contracts.Database;
+using TrustRent.Shared.Models;
 
 namespace TrustRent.Modules.Admin.Endpoints;
 
@@ -27,13 +28,29 @@ public static class AdminPropertiesEndpoints
     public record ModerateRequest(string Status, string? Reason); // approved|rejected|pending
     public record BlockRequest(string Reason);
     public record FeatureRequest(bool Featured);
+    public record VerifyOwnershipRequest(string? Reason);
+
+    private static async Task<VerifyOwnershipRequest?> TryReadVerifyRequestAsync(HttpContext ctx)
+    {
+        if (ctx.Request.ContentLength == 0 || !ctx.Request.HasJsonContentType())
+            return null;
+
+        try
+        {
+            return await ctx.Request.ReadFromJsonAsync<VerifyOwnershipRequest>();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     public static void MapAdminPropertiesEndpoints(this IEndpointRouteBuilder app)
     {
         var g = app.MapGroup("/api/admin/properties");
 
         g.MapGet("/", async ([FromQuery] string? q, [FromQuery] string? ownerQ, [FromQuery] string? status, [FromQuery] bool? blocked,
-                              [FromQuery] int page, [FromQuery] int pageSize, CatalogDbContext db, IdentityDbContext identityDb) =>
+                              [FromQuery] string? ownershipStatus, [FromQuery] int page, [FromQuery] int pageSize, CatalogDbContext db, IdentityDbContext identityDb) =>
         {
             page = page < 1 ? 1 : page;
             pageSize = pageSize < 1 ? 25 : (pageSize > 200 ? 200 : pageSize);
@@ -58,6 +75,8 @@ public static class AdminPropertiesEndpoints
             }
             if (!string.IsNullOrWhiteSpace(status)) query = query.Where(p => p.ModerationStatus == status);
             if (blocked.HasValue) query = query.Where(p => p.IsBlocked == blocked.Value);
+            if (!string.IsNullOrWhiteSpace(ownershipStatus) && Enum.TryParse<OwnershipVerificationStatus>(ownershipStatus, ignoreCase: true, out var parsedOwnershipStatus))
+                query = query.Where(p => p.OwnershipVerificationStatus == parsedOwnershipStatus);
             var total = await query.CountAsync();
             var items = await query
                 .OrderByDescending(p => p.CreatedAt)
@@ -65,7 +84,8 @@ public static class AdminPropertiesEndpoints
                 .Select(p => new
                 {
                     p.Id, p.Title, p.LandlordId, p.Price, p.Municipality, p.District,
-                    p.ModerationStatus, p.ModerationReason, p.IsBlocked, p.IsPublic, p.IsFeatured, p.CreatedAt
+                    p.ModerationStatus, p.ModerationReason, p.IsBlocked, p.IsPublic, p.IsFeatured, p.CreatedAt,
+                    p.OwnershipVerificationStatus, p.OwnershipVerifiedAt, p.OwnershipVerificationWarning
                 })
                 .ToListAsync();
 
@@ -92,6 +112,9 @@ public static class AdminPropertiesEndpoints
                     p.IsPublic,
                     p.IsFeatured,
                     p.CreatedAt,
+                    OwnershipVerificationStatus = p.OwnershipVerificationStatus.ToString(),
+                    p.OwnershipVerifiedAt,
+                    p.OwnershipVerificationWarning,
                     Landlord = landlords.TryGetValue(p.LandlordId, out var landlord)
                         ? new { landlord.Id, landlord.Name, landlord.Nif }
                         : null,
@@ -149,6 +172,12 @@ public static class AdminPropertiesEndpoints
                     x.BlockReason,
                     x.IsFeatured,
                     x.MatrixArticle,
+                    x.CadernetaOwnerName,
+                    x.CadernetaOwnerNif,
+                    x.OwnershipVerificationStatus,
+                    x.OwnershipVerifiedAt,
+                    x.OwnershipVerifiedByAdminId,
+                    x.OwnershipVerificationWarning,
                     x.PropertyFraction,
                     x.EnergyClass,
                     x.EnergyCertificateNumber,
@@ -271,6 +300,20 @@ public static class AdminPropertiesEndpoints
                     .FirstOrDefaultAsync()
                 : null;
 
+            var ownershipVerifiedByAdmin = p.OwnershipVerifiedByAdminId.HasValue
+                ? await adminDb.AdminUsers
+                    .AsNoTracking()
+                    .Where(admin => admin.Id == p.OwnershipVerifiedByAdminId.Value)
+                    .Select(admin => new
+                    {
+                        admin.Id,
+                        admin.Name,
+                        admin.Email,
+                        admin.IsActive,
+                    })
+                    .FirstOrDefaultAsync()
+                : null;
+
             return Results.Ok(new
             {
                 p.Id,
@@ -313,6 +356,13 @@ public static class AdminPropertiesEndpoints
                 p.BlockReason,
                 p.IsFeatured,
                 p.MatrixArticle,
+                p.CadernetaOwnerName,
+                p.CadernetaOwnerNif,
+                OwnershipVerificationStatus = p.OwnershipVerificationStatus.ToString(),
+                p.OwnershipVerifiedAt,
+                p.OwnershipVerifiedByAdminId,
+                p.OwnershipVerificationWarning,
+                OwnershipVerifiedByAdmin = ownershipVerifiedByAdmin,
                 p.PropertyFraction,
                 p.EnergyClass,
                 p.EnergyCertificateNumber,
@@ -423,6 +473,48 @@ public static class AdminPropertiesEndpoints
             await db.SaveChangesAsync();
             await audit.WriteAsync(GetAdminId(ctx), req.Featured ? "property.feature" : "property.unfeature", "Property", id.ToString(), before, JsonSerializer.Serialize(new { p.IsFeatured }), null, ctx);
             return Results.NoContent();
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PropertiesEdit));
+
+        g.MapPost("/{id:guid}/verify-ownership", async (Guid id, CatalogDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        {
+            var p = await db.Properties.FirstOrDefaultAsync(x => x.Id == id);
+            if (p is null) return Results.NotFound(new { error = "Imóvel não encontrado." });
+
+            var req = await TryReadVerifyRequestAsync(ctx);
+            var adminId = GetAdminId(ctx);
+            var before = JsonSerializer.Serialize(new
+            {
+                OwnershipVerificationStatus = p.OwnershipVerificationStatus.ToString(),
+                p.OwnershipVerifiedAt,
+                p.OwnershipVerifiedByAdminId,
+                p.OwnershipVerificationWarning
+            });
+
+            p.OwnershipVerificationStatus = OwnershipVerificationStatus.Verified;
+            p.OwnershipVerifiedAt = DateTime.UtcNow;
+            p.OwnershipVerifiedByAdminId = adminId;
+            p.OwnershipVerificationWarning = null;
+            p.UpdatedAt = DateTime.UtcNow;
+
+            await db.SaveChangesAsync();
+
+            var after = JsonSerializer.Serialize(new
+            {
+                OwnershipVerificationStatus = p.OwnershipVerificationStatus.ToString(),
+                p.OwnershipVerifiedAt,
+                p.OwnershipVerifiedByAdminId,
+                p.OwnershipVerificationWarning
+            });
+
+            await audit.WriteAsync(adminId, "property.verify_ownership", "Property", id.ToString(), before, after, req?.Reason, ctx);
+
+            return Results.Ok(new
+            {
+                p.Id,
+                OwnershipVerificationStatus = p.OwnershipVerificationStatus.ToString(),
+                p.OwnershipVerifiedAt,
+                p.OwnershipVerifiedByAdminId
+            });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PropertiesEdit));
     }
 }

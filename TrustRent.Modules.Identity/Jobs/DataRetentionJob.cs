@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using TrustRent.Modules.Identity.Contracts.Database;
+using TrustRent.Shared.Contracts.Interfaces;
 
 namespace TrustRent.Modules.Identity.Jobs;
 
@@ -8,11 +9,16 @@ public class DataRetentionJob
 {
     private readonly IdentityDbContext _db;
     private readonly ILogger<DataRetentionJob> _logger;
+    private readonly IRejectedApplicantRetentionService? _rejectedApplicantRetention;
 
-    public DataRetentionJob(IdentityDbContext db, ILogger<DataRetentionJob> logger)
+    public DataRetentionJob(
+        IdentityDbContext db,
+        ILogger<DataRetentionJob> logger,
+        IRejectedApplicantRetentionService? rejectedApplicantRetention = null)
     {
         _db = db;
         _logger = logger;
+        _rejectedApplicantRetention = rejectedApplicantRetention;
     }
 
     public async Task RunCleanupAsync()
@@ -83,6 +89,25 @@ public class DataRetentionJob
         }
 
         await _db.SaveChangesAsync();
+
+        // 5. GDPR art. 5(1)(e): purge rejected applicants' PII and income-validation artifacts
+        //    after the configured retention window while keeping a minimal audit skeleton.
+        await PurgeRejectedApplicantsAsync();
+
         _logger.LogInformation("Data retention cleanup job completed");
+    }
+
+    public async Task<int> PurgeRejectedApplicantsAsync(CancellationToken ct = default)
+    {
+        if (_rejectedApplicantRetention == null)
+            return 0;
+
+        var purgedCount = await _rejectedApplicantRetention.PurgeRejectedApplicantsAsync(ct);
+        if (purgedCount > 0)
+        {
+            _logger.LogInformation("Purged personal data for {Count} rejected applications", purgedCount);
+        }
+
+        return purgedCount;
     }
 }

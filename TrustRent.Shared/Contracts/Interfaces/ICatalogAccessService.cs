@@ -1,3 +1,5 @@
+using TrustRent.Shared.Models;
+
 namespace TrustRent.Shared.Contracts.Interfaces;
 
 /// <summary>
@@ -27,7 +29,7 @@ public class ApplicationContext
     public decimal Price { get; set; }
     public decimal? Deposit { get; set; }
     public int AdvanceRentMonths { get; set; }
-    public string? LeaseRegime { get; set; }
+    public LeaseRegime? LeaseRegime { get; set; }
     public bool HasOfficialContract { get; set; }
     public bool AllowsRenewal { get; set; }
     public string CondominiumFeesPaidBy { get; set; } = "Inquilino";

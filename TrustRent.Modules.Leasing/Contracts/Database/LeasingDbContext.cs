@@ -162,8 +162,9 @@ public class LeasingDbContext : DbContext
             builder.Property(l => l.Status).HasConversion<string>().HasMaxLength(50);
             builder.Property(l => l.TenantNif).HasMaxLength(9);
             builder.Property(l => l.ContractType).HasMaxLength(50);
-            builder.Property(l => l.LeaseRegime).HasMaxLength(100);
-            builder.Property(l => l.HousingPurpose).HasMaxLength(100);
+            // LeaseRegime e HousingPurpose como string na BD (sem alteração de schema)
+            builder.Property(l => l.LeaseRegime).HasConversion<string>().HasMaxLength(100);
+            builder.Property(l => l.HousingPurpose).HasConversion<string>().HasMaxLength(100);
             builder.Property(l => l.AdvanceRentMonths).HasDefaultValue(0);
             builder.Property(l => l.ContractFilePath).HasMaxLength(500);
             builder.Property(l => l.LandlordSignatureRef).HasMaxLength(200);

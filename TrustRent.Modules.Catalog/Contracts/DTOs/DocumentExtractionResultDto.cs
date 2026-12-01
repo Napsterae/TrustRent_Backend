@@ -11,5 +11,7 @@ public record DocumentExtractionResultDto(
     string? PermanentCertOffice = null,
     string? LicenseNumber = null,
     string? LicenseDate = null,
-    string? LicenseIssuer = null
+    string? LicenseIssuer = null,
+    string? OwnerName = null,
+    string? OwnerNif = null
 );

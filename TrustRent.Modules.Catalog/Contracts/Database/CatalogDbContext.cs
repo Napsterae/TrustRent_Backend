@@ -2,6 +2,7 @@
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Catalog.Models;
 using TrustRent.Modules.Catalog.Models.ReferenceData;
+using TrustRent.Shared.Models;
 using TrustRent.Shared.Security;
 
 namespace TrustRent.Modules.Catalog.Contracts.Database;
@@ -76,6 +77,21 @@ public class CatalogDbContext : DbContext
                     v => v == null ? null : EncryptionHelperV2.Encrypt(v),
                     v => v == null ? null : EncryptionHelperV2.Decrypt(v)
                 );
+            builder.Property(p => p.CadernetaOwnerName).HasMaxLength(400)
+                .HasConversion(
+                    v => v == null ? null : EncryptionHelperV2.Encrypt(v),
+                    v => v == null ? null : EncryptionHelperV2.Decrypt(v)
+                );
+            builder.Property(p => p.CadernetaOwnerNif).HasMaxLength(400)
+                .HasConversion(
+                    v => v == null ? null : EncryptionHelperV2.Encrypt(v),
+                    v => v == null ? null : EncryptionHelperV2.Decrypt(v)
+                );
+            builder.Property(p => p.OwnershipVerificationStatus)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .HasDefaultValue(OwnershipVerificationStatus.Unverified);
+            builder.Property(p => p.OwnershipVerificationWarning).HasMaxLength(500);
             builder.Property(p => p.PropertyFraction).HasMaxLength(10);
             builder.Property(p => p.EnergyClass).HasMaxLength(5);
             builder.Property(p => p.EnergyCertificateNumber).HasMaxLength(400)

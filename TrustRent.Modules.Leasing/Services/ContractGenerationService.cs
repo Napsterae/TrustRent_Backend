@@ -5,6 +5,7 @@ using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Shared.Models;
 
 namespace TrustRent.Modules.Leasing.Services;
 
@@ -137,7 +138,7 @@ public class ContractGenerationService : IContractGenerationService
                         {
                             DrawTableRow(table, "Duração Inicial:", "Duração indeterminada (sem prazo)");
                             DrawTableRow(table, "Renovação:", "Sem renovação automática — denúncia nos termos legais (Arts. 1099.º a 1102.º CC).");
-                            var openEndedRegimeLabel = string.Equals(lease.HousingPurpose, "PermanentHousing", StringComparison.OrdinalIgnoreCase)
+                            var openEndedRegimeLabel = lease.HousingPurpose == LeaseRegime.PermanentHousing
                                 ? "Habitação Permanente (Duração Indeterminada)"
                                 : "Habitação (Duração Indeterminada)";
                             DrawTableRow(table, "Regime Legal:", openEndedRegimeLabel);
@@ -146,8 +147,8 @@ public class ContractGenerationService : IContractGenerationService
                         {
                             DrawTableRow(table, "Duração Inicial:", $"{lease.DurationMonths} meses (Termo: {lease.EndDate.ToString("dd/MM/yyyy", ptCulture)})");
                             DrawTableRow(table, "Renovação:", "Automática por regra legal, salvo oposição válida nos prazos de pré-aviso.");
-                            if (!string.IsNullOrEmpty(lease.LeaseRegime))
-                                DrawTableRow(table, "Regime Legal:", lease.LeaseRegime == "PermanentHousing" ? "Habitação Permanente" : "Habitação Não Permanente");
+                            if (lease.LeaseRegime.HasValue)
+                                DrawTableRow(table, "Regime Legal:", lease.LeaseRegime == LeaseRegime.PermanentHousing ? "Habitação Permanente" : "Habitação Não Permanente");
                         }
                     });
 

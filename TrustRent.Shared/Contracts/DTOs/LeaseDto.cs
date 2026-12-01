@@ -1,3 +1,5 @@
+using TrustRent.Shared.Models;
+
 namespace TrustRent.Shared.Contracts.DTOs;
 
 public class LeaseDto
@@ -21,7 +23,7 @@ public class LeaseDto
     public decimal MonthlyRent { get; set; }
     public decimal? Deposit { get; set; }
     public int AdvanceRentMonths { get; set; }
-    public string? LeaseRegime { get; set; }
+    public LeaseRegime? LeaseRegime { get; set; }
     public string ContractType { get; set; } = string.Empty;
     public string CondominiumFeesPaidBy { get; set; } = string.Empty;
     public string WaterPaidBy { get; set; } = string.Empty;
@@ -41,6 +43,9 @@ public class LeaseDto
     public bool IsRegisteredWithTaxAuthority { get; set; }
     public DateTime? TaxRegistrationDate { get; set; }
     public string? TaxRegistrationReference { get; set; }
+    public DateTime TaxRegistrationDeadline { get; set; }
+    public decimal ImpostoDoSeloAmount { get; set; }
+    public string? FiscalWarning { get; set; }
     public string? SignatureProvider { get; set; }  // "Documenso" | "DocuSeal" | null (legacy upload)
     public string Status { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
