@@ -29,22 +29,29 @@ public static class StagingAccessEndpoints
                 return Results.Ok(new StagingAccessSessionResponse(false, true, simulationsEnabled, false, null));
             }
 
-            var hasConfiguredUsers = await stagingAccessService.CountActiveUsersAsync(ctx.RequestAborted) > 0;
+            var accessEnabled = await stagingAccessService.GetEnabledAsync(ctx.RequestAborted);
+            var gateActive = await stagingAccessService.GetGateActiveAsync(ctx.RequestAborted);
+            var hasConfiguredUsers = gateActive || (!accessEnabled && await TryHasConfiguredUsersAsync(stagingAccessService, ctx.RequestAborted));
             var session = cookieService.ReadSession(ctx);
             if (session is null)
             {
-                cookieService.ClearCookie(ctx);
-                return Results.Ok(new StagingAccessSessionResponse(true, false, simulationsEnabled, hasConfiguredUsers, null));
+                if (gateActive)
+                {
+                    cookieService.ClearCookie(ctx);
+                }
+                return Results.Ok(new StagingAccessSessionResponse(accessEnabled, !gateActive, simulationsEnabled, hasConfiguredUsers, null));
             }
 
-            var user = await stagingAccessService.GetActiveUserAsync(session.Username, ctx.RequestAborted);
+            var user = hasConfiguredUsers
+                ? await stagingAccessService.GetActiveUserAsync(session.Username, ctx.RequestAborted)
+                : null;
             if (user is null)
             {
                 cookieService.ClearCookie(ctx);
-                return Results.Ok(new StagingAccessSessionResponse(true, false, simulationsEnabled, hasConfiguredUsers, null));
+                return Results.Ok(new StagingAccessSessionResponse(accessEnabled, !gateActive, simulationsEnabled, hasConfiguredUsers, null));
             }
 
-            return Results.Ok(new StagingAccessSessionResponse(true, true, simulationsEnabled, hasConfiguredUsers, user));
+            return Results.Ok(new StagingAccessSessionResponse(accessEnabled, true, simulationsEnabled, hasConfiguredUsers, user));
         });
 
         group.MapPost("/login", async ([FromBody] StagingAccessLoginRequest request, HttpContext ctx, IWebHostEnvironment env, IStagingAccessService stagingAccessService, IStagingAccessCookieService cookieService) =>
@@ -59,8 +66,9 @@ public static class StagingAccessEndpoints
 
             cookieService.AppendSession(ctx, user);
 
+            var accessEnabled = await stagingAccessService.GetEnabledAsync(ctx.RequestAborted);
             return Results.Ok(new StagingAccessSessionResponse(
-                true,
+                accessEnabled,
                 true,
                 await ResolveSimulationsEnabledAsync(env, stagingAccessService, ctx.RequestAborted),
                 true,
@@ -72,6 +80,18 @@ public static class StagingAccessEndpoints
             cookieService.ClearCookie(ctx);
             return Results.Ok(new { message = "Acesso staging terminado." });
         });
+    }
+
+    private static async Task<bool> TryHasConfiguredUsersAsync(IStagingAccessService stagingAccessService, CancellationToken ct)
+    {
+        try
+        {
+            return await stagingAccessService.CountActiveUsersAsync(ct) > 0;
+        }
+        catch (InvalidOperationException ex) when (ex.InnerException is System.Text.Json.JsonException)
+        {
+            return false;
+        }
     }
 
     private static async Task<bool> ResolveSimulationsEnabledAsync(IWebHostEnvironment env, IStagingAccessService stagingAccessService, CancellationToken ct)

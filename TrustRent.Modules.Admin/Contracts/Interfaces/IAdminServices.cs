@@ -80,6 +80,9 @@ public interface IStagingAccessService
     Task<StagingAccessUserSessionDto?> ValidateCredentialsAsync(string username, string password, CancellationToken ct = default);
     Task<bool?> GetSimulationOverrideAsync(CancellationToken ct = default);
     Task<bool> SetSimulationOverrideAsync(bool enabled, Guid? updatedByAdminId = null, CancellationToken ct = default);
+    Task<bool> GetEnabledAsync(CancellationToken ct = default);
+    Task<bool> GetGateActiveAsync(CancellationToken ct = default);
+    Task<bool> SetEnabledAsync(bool enabled, Guid? updatedByAdminId = null, CancellationToken ct = default);
 }
 
 public interface IPermissionCatalogService

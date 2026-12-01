@@ -29,9 +29,14 @@ public record ResetStagingAccessUserPasswordRequest(string Password);
 
 public record UpdateStagingSimulationsRequest(bool Enabled);
 
+public record UpdateStagingAccessEnabledRequest(bool Enabled);
+
 public record StagingAccessAdminStateDto(
     bool IsStagingEnvironment,
     bool AccessEnabled,
     bool SimulationsEnabled,
     IReadOnlyList<StagingAccessUserDto> Users
-);
+)
+{
+    public bool Enabled => AccessEnabled;
+}

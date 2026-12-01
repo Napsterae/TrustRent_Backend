@@ -31,8 +31,9 @@ public static class AdminStagingAccessEndpoints
             }
 
             var users = await stagingAccessService.ListUsersAsync(ct);
+            var accessEnabled = await stagingAccessService.GetEnabledAsync(ct);
             var simulationsEnabled = await stagingAccessService.GetSimulationOverrideAsync(ct) ?? true;
-            return Results.Ok(new StagingAccessAdminStateDto(true, true, simulationsEnabled, users));
+            return Results.Ok(new StagingAccessAdminStateDto(true, accessEnabled, simulationsEnabled, users));
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
 
         group.MapPost("/users", async ([FromBody] CreateStagingAccessUserRequest request, IWebHostEnvironment env, IStagingAccessService stagingAccessService, IAuditLogService audit, HttpContext ctx, CancellationToken ct) =>
@@ -170,6 +171,30 @@ public static class AdminStagingAccessEndpoints
                 ct);
 
             return Results.Ok(new { enabled });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
+
+        group.MapPut("/enabled", async ([FromBody] UpdateStagingAccessEnabledRequest request, IWebHostEnvironment env, IStagingAccessService stagingAccessService, IAuditLogService audit, HttpContext ctx, CancellationToken ct) =>
+        {
+            if (!env.IsStaging()) return Results.NotFound();
+
+            var before = await stagingAccessService.GetEnabledAsync(ct);
+            var enabled = await stagingAccessService.SetEnabledAsync(request.Enabled, GetAdminId(ctx), ct);
+            await audit.WriteAsync(
+                GetAdminId(ctx),
+                "staging_access.enabled.update",
+                "PlatformSetting",
+                Services.StagingAccessService.EnabledSettingKey,
+                JsonSerializer.Serialize(new { Enabled = before }),
+                JsonSerializer.Serialize(new { Enabled = enabled }),
+                null,
+                ctx.Connection.RemoteIpAddress?.ToString(),
+                ctx.Request.Headers.UserAgent.ToString(),
+                ctx.TraceIdentifier,
+                ct);
+
+            var users = await stagingAccessService.ListUsersAsync(ct);
+            var simulationsEnabled = await stagingAccessService.GetSimulationOverrideAsync(ct) ?? true;
+            return Results.Ok(new StagingAccessAdminStateDto(true, enabled, simulationsEnabled, users));
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
     }
 }
