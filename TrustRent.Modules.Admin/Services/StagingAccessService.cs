@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using TrustRent.Modules.Admin.Contracts.Database;
 using TrustRent.Modules.Admin.Contracts.DTOs;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
@@ -12,14 +13,20 @@ public class StagingAccessService : IStagingAccessService
 {
     private const string UsersSettingKey = "staging.access.users";
     private const string SimulationsSettingKey = "staging.simulations.enabled";
+    public const string EnabledSettingKey = "staging.access.enabled";
+    private const string EnabledCacheKey = "staging:access:enabled";
+    private const string ActiveUserCountCacheKey = "staging:access:active-user-count";
+    private static readonly TimeSpan GateCacheTtl = TimeSpan.FromSeconds(30);
     private static readonly Regex UsernameRegex = new("^[a-zA-Z0-9._-]{3,64}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly AdminDbContext _db;
+    private readonly IMemoryCache _cache;
 
-    public StagingAccessService(AdminDbContext db)
+    public StagingAccessService(AdminDbContext db, IMemoryCache cache)
     {
         _db = db;
+        _cache = cache;
     }
 
     public async Task<IReadOnlyList<StagingAccessUserDto>> ListUsersAsync(CancellationToken ct = default)
@@ -160,6 +167,79 @@ public class StagingAccessService : IStagingAccessService
         return enabled;
     }
 
+    public async Task<bool> GetEnabledAsync(CancellationToken ct = default)
+    {
+        if (_cache.TryGetValue(EnabledCacheKey, out bool cached))
+        {
+            return cached;
+        }
+
+        var raw = await _db.PlatformSettings
+            .AsNoTracking()
+            .Where(x => x.Key == EnabledSettingKey)
+            .Select(x => x.Value)
+            .FirstOrDefaultAsync(ct);
+
+        // Fail-closed: missing or invalid setting keeps the staging gate active.
+        var enabled = string.IsNullOrWhiteSpace(raw) || !bool.TryParse(raw, out var parsed) || parsed;
+        _cache.Set(EnabledCacheKey, enabled, GateCacheTtl);
+        return enabled;
+    }
+
+    public async Task<bool> GetGateActiveAsync(CancellationToken ct = default)
+    {
+        if (!await GetEnabledAsync(ct))
+        {
+            return false;
+        }
+
+        return await GetCachedActiveUserCountAsync(ct) > 0;
+    }
+
+    public async Task<bool> SetEnabledAsync(bool enabled, Guid? updatedByAdminId = null, CancellationToken ct = default)
+    {
+        var setting = await _db.PlatformSettings.FirstOrDefaultAsync(x => x.Key == EnabledSettingKey, ct);
+        if (setting is null)
+        {
+            setting = new PlatformSetting { Key = EnabledSettingKey };
+            _db.PlatformSettings.Add(setting);
+        }
+
+        setting.Value = enabled.ToString();
+        setting.Category = "staging";
+        setting.Description = "Ativa o portão de acesso ao ambiente staging.";
+        setting.ValueType = "bool";
+        setting.UpdatedAt = DateTime.UtcNow;
+        setting.UpdatedByAdminId = updatedByAdminId;
+        await _db.SaveChangesAsync(ct);
+        _cache.Remove(EnabledCacheKey);
+        _cache.Remove(ActiveUserCountCacheKey);
+        return enabled;
+    }
+
+    private async Task<int> GetCachedActiveUserCountAsync(CancellationToken ct)
+    {
+        if (_cache.TryGetValue(ActiveUserCountCacheKey, out int cached))
+        {
+            return cached;
+        }
+
+        int activeUserCount;
+        try
+        {
+            activeUserCount = await CountActiveUsersAsync(ct);
+        }
+        catch (InvalidOperationException ex) when (ex.InnerException is JsonException)
+        {
+            // Treat a corrupt staging.access.users JSON blob as zero active users so the
+            // bootstrap escape hatch remains open instead of throwing 500s from the guard.
+            activeUserCount = 0;
+        }
+
+        _cache.Set(ActiveUserCountCacheKey, activeUserCount, GateCacheTtl);
+        return activeUserCount;
+    }
+
     private async Task<List<StoredStagingAccessUser>> LoadUsersAsync(CancellationToken ct)
     {
         var raw = await _db.PlatformSettings
@@ -198,6 +278,7 @@ public class StagingAccessService : IStagingAccessService
         setting.UpdatedAt = DateTime.UtcNow;
         setting.UpdatedByAdminId = updatedByAdminId;
         await _db.SaveChangesAsync(ct);
+        _cache.Remove(ActiveUserCountCacheKey);
     }
 
     private static string NormalizeUsername(string username)

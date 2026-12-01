@@ -5,8 +5,8 @@ namespace TrustRent.Api.Services;
 
 public sealed class StagingAccessRequestGuardMiddleware
 {
-    public const string FrontendGatewayHeaderName = "X-TrustRent-Frontend-Gateway";
-    public const string FrontendGatewayHeaderValue = "web";
+    public const string PublicGatewayHeaderName = "X-TrustRent-Gateway";
+    public const string PublicGatewayHeaderValue = "public-api";
 
     private readonly RequestDelegate _next;
 
@@ -23,6 +23,13 @@ public sealed class StagingAccessRequestGuardMiddleware
             return;
         }
 
+        var stagingAccessService = context.RequestServices.GetRequiredService<IStagingAccessService>();
+        if (!await stagingAccessService.GetGateActiveAsync(context.RequestAborted))
+        {
+            await _next(context);
+            return;
+        }
+
         var session = cookieService.ReadSession(context);
         if (session is null)
         {
@@ -31,7 +38,6 @@ public sealed class StagingAccessRequestGuardMiddleware
             return;
         }
 
-        var stagingAccessService = context.RequestServices.GetRequiredService<IStagingAccessService>();
         var user = await stagingAccessService.GetActiveUserAsync(session.Username, context.RequestAborted);
         if (user is null)
         {
@@ -48,10 +54,13 @@ public sealed class StagingAccessRequestGuardMiddleware
     {
         if (HttpMethods.IsOptions(request.Method)) return false;
         if (!request.Path.StartsWithSegments("/api")) return false;
-        if (!request.Headers.TryGetValue(FrontendGatewayHeaderName, out var gatewayValues)) return false;
-        if (!string.Equals(gatewayValues.ToString(), FrontendGatewayHeaderValue, StringComparison.OrdinalIgnoreCase)) return false;
         if (request.Path.StartsWithSegments("/api/staging-access")) return false;
         if (request.Path.StartsWithSegments("/api/stripe/webhook")) return false;
+        if (request.Headers.TryGetValue(PublicGatewayHeaderName, out var gatewayValues)
+            && string.Equals(gatewayValues.ToString().Trim(), PublicGatewayHeaderValue, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
         return true;
     }
 
