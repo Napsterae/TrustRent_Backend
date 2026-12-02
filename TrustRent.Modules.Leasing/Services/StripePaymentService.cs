@@ -227,12 +227,25 @@ public class StripePaymentService : IStripePaymentService
 
     #region Payments
 
-    public async Task<PaymentBreakdownDto> GetInitialPaymentBreakdownAsync(Guid leaseId)
+    public async Task<PaymentBreakdownDto> GetInitialPaymentBreakdownAsync(Guid leaseId, Guid userId)
     {
         var lease = await _leaseAccessService.GetLeaseAccessContextAsync(leaseId)
             ?? throw new InvalidOperationException("Lease não encontrado.");
 
-        return CalculateBreakdown(lease.MonthlyRent, lease.AdvanceRentMonths, lease.Deposit ?? 0);
+        // Role determination (same convention as the lease payment list): tenant,
+        // co-tenant or landlord. Anyone else is not a lease party.
+        var fullLease = await _db.Leases.AsNoTracking().FirstOrDefaultAsync(l => l.Id == leaseId);
+        var isCoTenant = fullLease?.CoTenantId == userId;
+        if (lease.TenantId != userId && !isCoTenant && lease.LandlordId != userId)
+            throw new UnauthorizedAccessException("Sem permissão para ver este lease.");
+
+        var breakdown = CalculateBreakdown(lease.MonthlyRent, lease.AdvanceRentMonths, lease.Deposit ?? 0);
+
+        // Tenants must not see the platform fee or the landlord net.
+        if (lease.TenantId == userId || isCoTenant)
+            return breakdown with { PlatformFee = null, LandlordReceives = null };
+
+        return breakdown;
     }
 
     public async Task<PaymentClientSecretDto> CreateInitialPaymentAsync(Guid leaseId, Guid tenantId, string? paymentMethodId)
@@ -286,7 +299,7 @@ public class StripePaymentService : IStripePaymentService
             throw new InvalidOperationException("O proprietário não tem uma conta de recebimento configurada. Contacte o proprietário.");
 
         var amountInCents = (long)(breakdown.Total * 100);
-        var feeInCents = (long)(breakdown.PlatformFee * 100);
+        var feeInCents = (long)(breakdown.PlatformFee!.Value * 100);
 
         var metadata = new Dictionary<string, string>
         {
@@ -296,7 +309,7 @@ public class StripePaymentService : IStripePaymentService
             ["rent_amount"] = breakdown.MonthlyRent.ToString("F2"),
             ["advance_rent_amount"] = breakdown.AdvanceRent.ToString("F2"),
             ["deposit_amount"] = breakdown.Deposit.ToString("F2"),
-            ["platform_fee"] = breakdown.PlatformFee.ToString("F2"),
+            ["platform_fee"] = breakdown.PlatformFee!.Value.ToString("F2"),
             ["type"] = "initial_payment"
         };
 
@@ -343,8 +356,8 @@ public class StripePaymentService : IStripePaymentService
             StripePaymentIntentId = paymentIntent.Id,
             Type = PaymentType.InitialPayment,
             Amount = breakdown.Total,
-            PlatformFee = breakdown.PlatformFee,
-            LandlordAmount = breakdown.LandlordReceives,
+            PlatformFee = breakdown.PlatformFee!.Value,
+            LandlordAmount = breakdown.LandlordReceives!.Value,
             RentAmount = breakdown.MonthlyRent,
             DepositAmount = breakdown.Deposit,
             AdvanceRentAmount = breakdown.AdvanceRent,
@@ -430,7 +443,7 @@ public class StripePaymentService : IStripePaymentService
             {
                 _logger.LogInformation("Monthly rent already succeeded for lease {LeaseId} period {Period} (idempotency key {Key})",
                     leaseId, billingPeriod.ToString("yyyy-MM"), idempotencyKey);
-                return MapPaymentToDto(existingPayment);
+                return MapPaymentToDto(existingPayment, includeFee: false);
             }
 
             // Pending or Processing — check Stripe for the actual status.
@@ -464,12 +477,12 @@ public class StripePaymentService : IStripePaymentService
 
                     _logger.LogInformation("Reconciled payment {PaymentId} from Stripe status {StripeStatus}",
                         existingPayment.Id, existingPi.Status);
-                    return MapPaymentToDto(existingPayment);
+                    return MapPaymentToDto(existingPayment, includeFee: false);
                 }
                 catch (StripeException ex)
                 {
                     _logger.LogWarning(ex, "Failed to reconcile payment {PaymentId} from Stripe — returning as-is", existingPayment.Id);
-                    return MapPaymentToDto(existingPayment);
+                    return MapPaymentToDto(existingPayment, includeFee: false);
                 }
             }
             else
@@ -477,7 +490,7 @@ public class StripePaymentService : IStripePaymentService
                 // PI ID is pending_ placeholder or empty — Stripe call hasn't completed.
                 // Return as-is; the next run will try again.
                 _logger.LogInformation("Payment {PaymentId} still has pending_ placeholder — returning as-is", existingPayment.Id);
-                return MapPaymentToDto(existingPayment);
+                return MapPaymentToDto(existingPayment, includeFee: false);
             }
         }
 
@@ -533,7 +546,7 @@ public class StripePaymentService : IStripePaymentService
                 if (reconciledPayment.Status == PaymentStatus.Succeeded)
                     await NotifyPaymentSucceededAsync(reconciledPayment);
 
-                return MapPaymentToDto(reconciledPayment);
+                return MapPaymentToDto(reconciledPayment, includeFee: false);
             }
         }
         catch (StripeException ex)
@@ -606,7 +619,7 @@ public class StripePaymentService : IStripePaymentService
             {
                 _logger.LogInformation("Concurrent monthly rent payment for lease {LeaseId} period {Period} — returning existing payment {PaymentId}",
                     leaseId, billingPeriod.ToString("yyyy-MM"), raceWinner.Id);
-                return MapPaymentToDto(raceWinner);
+                return MapPaymentToDto(raceWinner, includeFee: false);
             }
             throw; // different DbUpdateException — rethrow
         }
@@ -674,7 +687,7 @@ public class StripePaymentService : IStripePaymentService
             await NotifyPaymentSucceededAsync(payment);
         }
 
-        return MapPaymentToDto(payment);
+        return MapPaymentToDto(payment, includeFee: false);
     }
 
     public async Task<PaymentDto?> GetPaymentByIdAsync(Guid paymentId, Guid userId)
@@ -685,7 +698,8 @@ public class StripePaymentService : IStripePaymentService
         if (payment.TenantId != userId && payment.LandlordId != userId)
             throw new UnauthorizedAccessException("Sem permissão para ver este pagamento.");
 
-        return MapPaymentToDto(payment);
+        // Tenants must not see the platform fee / landlord net; landlords keep them.
+        return MapPaymentToDto(payment, includeFee: payment.LandlordId == userId);
     }
 
     public async Task<string?> GetPaymentClientSecretAsync(Guid paymentId, Guid userId)
@@ -737,7 +751,10 @@ public class StripePaymentService : IStripePaymentService
             .OrderByDescending(p => p.CreatedAt)
             .ToListAsync();
 
-        return payments.Select(MapPaymentToDto);
+        // Tenants (and co-tenants) must not see the platform fee / landlord net;
+        // landlords keep them (feeds the landlord payments view).
+        var includeFee = lease.LandlordId == userId;
+        return payments.Select(p => MapPaymentToDto(p, includeFee));
     }
 
     public async Task<PaymentDto?> RetryMonthlyRentPaymentAsync(Guid leaseId, Guid userId)
@@ -759,7 +776,7 @@ public class StripePaymentService : IStripePaymentService
 
         // Already succeeded — return it
         if (recentPayment.Status == PaymentStatus.Succeeded)
-            return MapPaymentToDto(recentPayment);
+            return MapPaymentToDto(recentPayment, includeFee: false);
 
         // Pending or Processing — check Stripe for actual status
         if (recentPayment.Status == PaymentStatus.Pending || recentPayment.Status == PaymentStatus.Processing)
@@ -769,7 +786,7 @@ public class StripePaymentService : IStripePaymentService
             if (string.IsNullOrEmpty(recentPayment.StripePaymentIntentId) || recentPayment.StripePaymentIntentId.StartsWith("pending_"))
             {
                 _logger.LogInformation("Payment {PaymentId} is still in-flight (pending_ placeholder) — returning as-is", recentPayment.Id);
-                return MapPaymentToDto(recentPayment);
+                return MapPaymentToDto(recentPayment, includeFee: false);
             }
 
             try
@@ -791,7 +808,7 @@ public class StripePaymentService : IStripePaymentService
                 if (recentPayment.Status == PaymentStatus.Succeeded)
                     await NotifyPaymentSucceededAsync(recentPayment);
 
-                return MapPaymentToDto(recentPayment);
+                return MapPaymentToDto(recentPayment, includeFee: false);
             }
             catch (StripeException ex)
             {
@@ -1156,6 +1173,11 @@ public class StripePaymentService : IStripePaymentService
                 StripeTransferId = chargeId,
                 Type = payment.Type == PaymentType.MonthlyRent ? PaymentType.MonthlyRentRefund : PaymentType.DepositRefund,
                 Amount = -refundAmountEuros,
+                // TODO(out-of-band refunds): PlatformFee/LandlordAmount are hardcoded here
+                // (pre-existing behavior). If the out-of-band refund returned the
+                // application fee, these should mirror the full-refund ledger values
+                // fixed in RefundMonthlyRentPaymentAsync (PlatformFee = -payment.PlatformFee,
+                // LandlordAmount = -(amount - payment.PlatformFee)). Align in a follow-up.
                 PlatformFee = 0,
                 LandlordAmount = -refundAmountEuros,
                 RentAmount = 0,
@@ -1196,10 +1218,13 @@ public class StripePaymentService : IStripePaymentService
         if (amount > initialPayment.DepositAmount)
             throw new InvalidOperationException($"O valor de reembolso ({amount}€) excede a caução ({initialPayment.DepositAmount}€).");
 
+        // Deposit is untaxed (PlatformFee = 0 on the initial payment's deposit
+        // portion), so there is no application fee to refund here — the refund
+        // returns the deposit amount to the tenant via the transfer reversal only.
         var refundOptions = new RefundCreateOptions
         {
             PaymentIntent = initialPayment.StripePaymentIntentId,
-            Amount = (long)(amount * 100),
+            Amount = (long)Math.Round(amount * 100m, MidpointRounding.AwayFromZero),
             ReverseTransfer = true,
             Metadata = new Dictionary<string, string>
             {
@@ -1208,8 +1233,7 @@ public class StripePaymentService : IStripePaymentService
             }
         };
 
-        var refundService = new RefundService();
-        var refund = await refundService.CreateAsync(refundOptions);
+        var refund = await StripeCreateRefundAsync(refundOptions);
 
         var refundPayment = new Models.Payment
         {
@@ -1339,11 +1363,19 @@ public class StripePaymentService : IStripePaymentService
         if (amount > payment.Amount)
             throw new InvalidOperationException($"O valor de reembolso ({amount}€) excede o pagamento ({payment.Amount}€).");
 
+        // Full refund → tenant gets 100% back: RefundApplicationFee=true makes the
+        // platform return its application fee, so the landlord is made whole (the
+        // transfer reversal only takes the landlord's net). Partial refunds keep the
+        // fee with the platform (the fee is only refunded once, and proportionally
+        // returning it would require setting ApplicationFeeAmount on the refund —
+        // not needed for the product rule, which only mandates full-amount refunds).
+        var isFullRefund = amount >= payment.Amount;
         var refundOptions = new RefundCreateOptions
         {
             PaymentIntent = payment.StripePaymentIntentId,
-            Amount = (long)(amount * 100),
+            Amount = (long)Math.Round(amount * 100m, MidpointRounding.AwayFromZero),
             ReverseTransfer = true,
+            RefundApplicationFee = isFullRefund,
             Metadata = new Dictionary<string, string>
             {
                 ["type"] = "monthly_rent_refund",
@@ -1352,7 +1384,7 @@ public class StripePaymentService : IStripePaymentService
             }
         };
 
-        var refund = await new RefundService().CreateAsync(refundOptions);
+        var refund = await StripeCreateRefundAsync(refundOptions);
 
         var refundPayment = new Payment
         {
@@ -1364,8 +1396,12 @@ public class StripePaymentService : IStripePaymentService
             StripeTransferId = refund.Id,
             Type = PaymentType.MonthlyRentRefund,
             Amount = -amount,
-            PlatformFee = 0,
-            LandlordAmount = -amount,
+            // Full refund: Stripe executes RefundApplicationFee=true, so the platform
+            // returns its fee (payment.PlatformFee) and only the landlord's net
+            // (amount - PlatformFee) is reversed from the landlord via the transfer
+            // reversal. Partial refunds keep the fee with the platform.
+            PlatformFee = isFullRefund ? -payment.PlatformFee : 0m,
+            LandlordAmount = isFullRefund ? -(amount - payment.PlatformFee) : -amount,
             RentAmount = 0,
             Currency = "eur",
             Status = PaymentStatus.Refunded,
@@ -1477,6 +1513,14 @@ public class StripePaymentService : IStripePaymentService
     }
 
     /// <summary>
+    /// Creates a Refund on Stripe. Extracted as virtual for unit testing.
+    /// </summary>
+    protected virtual async Task<Refund> StripeCreateRefundAsync(RefundCreateOptions options)
+    {
+        return await new RefundService().CreateAsync(options);
+    }
+
+    /// <summary>
     /// Searches Stripe for PaymentIntents matching the query. Extracted as virtual for unit testing.
     /// </summary>
     protected virtual async Task<StripeSearchResult<PaymentIntent>> StripeSearchPaymentIntentsAsync(
@@ -1530,8 +1574,10 @@ public class StripePaymentService : IStripePaymentService
         );
     }
 
-    private static PaymentDto MapPaymentToDto(Models.Payment p) => new(
-        p.Id, p.LeaseId, p.Type, p.Amount, p.PlatformFee, p.LandlordAmount,
+    private static PaymentDto MapPaymentToDto(Models.Payment p, bool includeFee = true) => new(
+        p.Id, p.LeaseId, p.Type, p.Amount,
+        includeFee ? p.PlatformFee : null,
+        includeFee ? p.LandlordAmount : null,
         p.RentAmount, p.DepositAmount, p.AdvanceRentAmount,
         p.Currency, p.Status, p.FailureReason, p.PaidAt, p.CreatedAt,
         p.StripePaymentIntentId, p.RetryAttempt, p.UpdatedAt,

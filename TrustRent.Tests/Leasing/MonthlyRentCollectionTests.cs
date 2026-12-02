@@ -15,6 +15,7 @@ using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Jobs;
 using TrustRent.Modules.Leasing.Models;
 using TrustRent.Shared.Contracts.Interfaces;
+using TrustRent.Shared.Contracts.Models;
 using TrustRent.Shared.Models;
 using TrustRent.Modules.Leasing.Services;
 
@@ -1736,9 +1737,11 @@ public class MonthlyRentCollectionTests
         var result = await service.CreateMonthlyRentPaymentAsync(lease.Id, tenantId, billingPeriod, 0, customAmount);
 
         // Assert
-        // PlatformFeePerMonth = 3000 (30€), proportional to 425/850 = 1500 cents = 15€
+        // PlatformFeePerMonth = 3000 (30€), proportional to 425/850 = 1500 cents = 15€.
+        // The Stripe-level fee is still 1500 cents (capturedFee); the tenant-facing
+        // DTO no longer exposes the fee (role-filtered, null for tenants).
         Assert.NotNull(result);
-        Assert.Equal(15m, result!.PlatformFee);
+        Assert.Null(result!.PlatformFee);
         Assert.Equal(1500, capturedFee);
         Assert.Equal(customAmount, result.Amount);
 
@@ -1789,13 +1792,13 @@ public class MonthlyRentCollectionTests
     // H. Refund tests
     // ===================================================================
     //
-    // Note: RefundMonthlyRentPaymentAsync calls `new RefundService().CreateAsync()`
-    // directly (not via a virtual method), so the Stripe refund call cannot be
-    // mocked through TestableStripePaymentService. The tests below verify the
-    // validation logic (authorization, type, status, amount checks) which all
-    // execute before the Stripe call. Full end-to-end refund testing requires
-    // extracting the RefundService into a virtual method. Until then, the
-    // Stripe refund call itself is not tested.
+    // The Stripe refund call goes through the virtual seam
+    // StripeCreateRefundAsync (overridden in TestableStripePaymentService), so
+    // tests can inspect the exact RefundCreateOptions sent to Stripe — including
+    // RefundApplicationFee — and let the refund flow complete without network
+    // calls. Full-refund semantics: RefundApplicationFee=true so the tenant gets
+    // 100% back (the platform returns its fee, the landlord is made whole).
+    // Partial refunds keep the fee with the platform (no RefundApplicationFee).
 
     [Fact]
     public async Task RefundMonthlyRentPaymentAsync_LandlordRefund_Succeeds()
@@ -1813,24 +1816,30 @@ public class MonthlyRentCollectionTests
         context.Payments.Add(originalPayment);
         await context.SaveChangesAsync();
 
-        // Act & Assert
-        try
-        {
-            await service.RefundMonthlyRentPaymentAsync(originalPayment.Id, 850m, landlordId);
-            // If we get here, the Stripe call would have succeeded — but with a fake key
-            // it will throw. We verify the validation passed by catching below.
-        }
-        catch (StripeException)
-        {
-            // Validation checks passed (no UnauthorizedAccessException, InvalidOperationException, etc.).
-            // Stripe RefundService.CreateAsync cannot be mocked — this exception is expected.
-            // The DB state remains unchanged because SaveChangesAsync executes after the Stripe call.
-        }
+        // Act
+        var result = await service.RefundMonthlyRentPaymentAsync(originalPayment.Id, 850m, landlordId);
 
-        // Verify original payment is still Succeeded (SaveChangesAsync after Stripe call never executed)
-        var unchanged = await context.Payments.FindAsync(originalPayment.Id);
-        Assert.NotNull(unchanged);
-        Assert.Equal(PaymentStatus.Succeeded, unchanged!.Status);
+        // Assert — full refund: Stripe must be told to return the application fee
+        // so the tenant gets the FULL amount back (platform gives back its 30€).
+        var refundOptions = Assert.Single(service.CapturedRefundOptions);
+        Assert.Equal("pi_refund_full", refundOptions.PaymentIntent);
+        Assert.Equal(85000, refundOptions.Amount);
+        Assert.True(refundOptions.RefundApplicationFee);
+        Assert.True(refundOptions.ReverseTransfer);
+
+        // A refund Payment record is created and the original is marked Refunded.
+        // Full-refund ledger: the platform returns its 30€ fee (RefundApplicationFee=true),
+        // so the record must show PlatformFee = -30 and LandlordAmount = -820 (only the
+        // landlord's net is reversed), NOT the pre-fix PlatformFee = 0 / LandlordAmount = -850.
+        var refundRecord = await context.Payments
+            .Where(p => p.Type == PaymentType.MonthlyRentRefund)
+            .SingleAsync();
+        Assert.Equal(-850m, refundRecord.Amount);
+        Assert.Equal(-30m, refundRecord.PlatformFee);
+        Assert.Equal(-820m, refundRecord.LandlordAmount);
+        Assert.Equal(tenantId, refundRecord.TenantId);
+        var updated = await context.Payments.FindAsync(originalPayment.Id);
+        Assert.Equal(PaymentStatus.Refunded, updated!.Status);
 
         context.Dispose();
     }
@@ -1899,21 +1908,28 @@ public class MonthlyRentCollectionTests
         context.Payments.Add(originalPayment);
         await context.SaveChangesAsync();
 
-        // Act & Assert
-        try
-        {
-            await service.RefundMonthlyRentPaymentAsync(originalPayment.Id, 400m, landlordId);
-        }
-        catch (StripeException)
-        {
-            // Validation passed: landlord, MonthlyRent type, Succeeded status, amount <= original.
-            // Stripe RefundService.CreateAsync cannot be mocked — this exception is expected.
-        }
+        // Act
+        var result = await service.RefundMonthlyRentPaymentAsync(originalPayment.Id, 400m, landlordId);
 
-        // Verify DB state is unchanged (SaveChangesAsync after Stripe call never executed)
-        var unchanged = await context.Payments.FindAsync(originalPayment.Id);
-        Assert.NotNull(unchanged);
-        Assert.Equal(PaymentStatus.Succeeded, unchanged!.Status);
+        // Assert — partial refund: the application fee stays with the platform
+        // (RefundApplicationFee is only set on full refunds; Stripe refunds the
+        // FULL fee on partial refunds unless ApplicationFeeAmount is set on the
+        // refund, so the flag must NOT be set here).
+        var refundOptions = Assert.Single(service.CapturedRefundOptions);
+        Assert.Equal(40000, refundOptions.Amount);
+        Assert.NotEqual(true, refundOptions.RefundApplicationFee);
+
+        // Partial-refund ledger: the fee stays with the platform, so the refund
+        // record carries PlatformFee = 0 and the full refunded amount as landlord net.
+        var refundRecord = await context.Payments
+            .Where(p => p.Type == PaymentType.MonthlyRentRefund)
+            .SingleAsync();
+        Assert.Equal(-400m, refundRecord.Amount);
+        Assert.Equal(0m, refundRecord.PlatformFee);
+        Assert.Equal(-400m, refundRecord.LandlordAmount);
+
+        var updated = await context.Payments.FindAsync(originalPayment.Id);
+        Assert.Equal(PaymentStatus.PartiallyRefunded, updated!.Status);
 
         context.Dispose();
     }
@@ -1938,6 +1954,56 @@ public class MonthlyRentCollectionTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
             () => service.RefundMonthlyRentPaymentAsync(originalPayment.Id, 1000m, landlordId));
         Assert.Contains("excede", ex.Message);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task RefundDepositAsync_DoesNotRefundApplicationFee()
+    {
+        // Arrange — the deposit is untaxed (PlatformFee = 0 on the deposit portion),
+        // so the deposit refund must NOT set RefundApplicationFee.
+        var lease = CreateTestLease();
+        var tenantId = lease.TenantId;
+        var landlordId = lease.LandlordId;
+
+        _leaseAccessMock.Setup(l => l.GetLeaseAccessContextAsync(lease.Id)).ReturnsAsync(new LeaseAccessContext
+        {
+            LeaseId = lease.Id,
+            TenantId = tenantId,
+            LandlordId = landlordId,
+            PropertyId = lease.PropertyId,
+            MonthlyRent = lease.MonthlyRent,
+            AdvanceRentMonths = 0,
+            LeaseStatus = "Active"
+        });
+
+        var (service, context) = CreateTestableService();
+        context.Leases.Add(lease);
+
+        var initialPayment = CreateTestPayment(lease.Id, tenantId, landlordId,
+            status: PaymentStatus.Succeeded, type: PaymentType.InitialPayment, stripePiId: "pi_deposit_refund");
+        initialPayment.DepositAmount = 1200m;
+        context.Payments.Add(initialPayment);
+        await context.SaveChangesAsync();
+
+        // Act
+        var result = await service.RefundDepositAsync(lease.Id, 1200m, landlordId);
+
+        // Assert — no fee flag on deposit refunds (fee never charged on deposits).
+        var refundOptions = Assert.Single(service.CapturedRefundOptions);
+        Assert.Equal("pi_deposit_refund", refundOptions.PaymentIntent);
+        Assert.Equal(120000, refundOptions.Amount);
+        Assert.NotEqual(true, refundOptions.RefundApplicationFee);
+        Assert.True(refundOptions.ReverseTransfer);
+
+        var refundRecord = await context.Payments
+            .Where(p => p.Type == PaymentType.DepositRefund)
+            .SingleAsync();
+        Assert.Equal(-1200m, refundRecord.Amount);
+        Assert.Equal(0m, refundRecord.PlatformFee);
+        var updated = await context.Payments.FindAsync(initialPayment.Id);
+        Assert.Equal(PaymentStatus.Refunded, updated!.Status);
 
         context.Dispose();
     }
