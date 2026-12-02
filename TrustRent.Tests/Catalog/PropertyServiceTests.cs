@@ -967,4 +967,43 @@ public class PropertyServiceTests
         Assert.Equal(adminId, property.OwnershipVerifiedByAdminId);
         Assert.Equal(verifiedAt, property.OwnershipVerifiedAt);
     }
+
+    [Fact]
+    public async Task CreatePropertyAsync_PublicOfficialWithoutCadernetaOwnerData_SucceedsWithUtcExpiryAndUnverifiedStatus()
+    {
+        var service = CreateService();
+        var landlordId = Guid.NewGuid();
+
+        Property? captured = null;
+        _propertyRepoMock.Setup(r => r.AddAsync(It.IsAny<Property>()))
+            .Callback<Property>(p => captured = p)
+            .Returns(Task.CompletedTask);
+
+        var dto = CreatePublishablePropertyDto();
+        dto.HasOfficialContract = true;
+        dto.EnergyCertificateExpiryDate = "2035-12-31";
+        dto.CadernetaOwnerName = null;
+        dto.CadernetaOwnerNif = null;
+
+        var result = await service.CreatePropertyAsync(
+            landlordId,
+            dto,
+            Enumerable.Empty<FileDto>(),
+            new List<string>(),
+            0,
+            Enumerable.Empty<FileDto>(),
+            acceptedPeriodicities: new List<int> { 36, 48 });
+
+        Assert.NotEqual(Guid.Empty, result.PropertyId);
+        Assert.NotNull(captured);
+        Assert.True(captured!.IsPublic);
+        Assert.True(captured.HasOfficialContract);
+        Assert.Null(captured.CadernetaOwnerName);
+        Assert.Null(captured.CadernetaOwnerNif);
+        Assert.Equal(OwnershipVerificationStatus.Unverified, captured.OwnershipVerificationStatus);
+        Assert.NotNull(captured.OwnershipVerificationWarning);
+        Assert.Equal(new DateTime(2035, 12, 31, 0, 0, 0, DateTimeKind.Utc), captured.EnergyCertificateExpiryDate);
+        Assert.Equal(DateTimeKind.Utc, captured.EnergyCertificateExpiryDate!.Value.Kind);
+        _uowMock.Verify(u => u.SaveChangesAsync(), Times.Once);
+    }
 }

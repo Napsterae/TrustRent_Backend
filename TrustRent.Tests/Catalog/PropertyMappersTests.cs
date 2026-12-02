@@ -222,14 +222,32 @@ public class PropertyMappersTests
     [Theory]
     [InlineData("2030-12-31", 2030, 12, 31)]
     [InlineData("2030-12-31T00:00:00", 2030, 12, 31)]
-    public void ToEntity_ParsesValidEnergyCertificateExpiryDate(string input, int year, int month, int day)
+    [InlineData("13/05/2028", 2028, 5, 13)]
+    [InlineData("2030-12-31T02:00:00+02:00", 2030, 12, 31)]
+    public void ToEntity_ParsesValidEnergyCertificateExpiryDateAsUtc(string input, int year, int month, int day)
     {
         var dto = CreateDtoWithAllDocuments();
         dto.EnergyCertificateExpiryDate = input;
 
         var property = dto.ToEntity(Guid.NewGuid());
 
-        Assert.Equal(new DateTime(year, month, day), property.EnergyCertificateExpiryDate);
+        Assert.Equal(new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Utc), property.EnergyCertificateExpiryDate);
+        Assert.Equal(DateTimeKind.Utc, property.EnergyCertificateExpiryDate!.Value.Kind);
+    }
+
+    [Theory]
+    [InlineData("2035-12-31", 2035, 12, 31)]
+    [InlineData("07/05/2026", 2026, 5, 7)]
+    public void UpdateEntity_ParsesValidEnergyCertificateExpiryDateAsUtc(string input, int year, int month, int day)
+    {
+        var dto = CreateDtoWithAllDocuments();
+        dto.EnergyCertificateExpiryDate = input;
+        var property = new Property { Id = Guid.NewGuid(), LandlordId = Guid.NewGuid() };
+
+        dto.UpdateEntity(property);
+
+        Assert.Equal(new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Utc), property.EnergyCertificateExpiryDate);
+        Assert.Equal(DateTimeKind.Utc, property.EnergyCertificateExpiryDate!.Value.Kind);
     }
 
     [Theory]
