@@ -1,5 +1,7 @@
+using System.Globalization;
 using TrustRent.Modules.Catalog.Contracts.DTOs;
 using TrustRent.Modules.Catalog.Models;
+using TrustRent.Modules.Catalog.Services;
 using TrustRent.Shared.Models;
 
 namespace TrustRent.Modules.Catalog.Mappers;
@@ -69,7 +71,7 @@ public static class PropertyMappers
             // Certificado Energético
             EnergyClass = dto.EnergyClass,
             EnergyCertificateNumber = dto.EnergyCertificateNumber,
-            EnergyCertificateExpiryDate = DateTime.TryParse(dto.EnergyCertificateExpiryDate, out var certExpiry) ? certExpiry : null,
+            EnergyCertificateExpiryDate = ParseUtcDate(dto.EnergyCertificateExpiryDate),
 
             // Registo AT
             AtRegistrationNumber = dto.AtRegistrationNumber,
@@ -138,7 +140,7 @@ public static class PropertyMappers
         // Certificado Energético
         property.EnergyClass = dto.EnergyClass;
         property.EnergyCertificateNumber = dto.EnergyCertificateNumber;
-        property.EnergyCertificateExpiryDate = DateTime.TryParse(dto.EnergyCertificateExpiryDate, out var certExpiry2) ? certExpiry2 : null;
+        property.EnergyCertificateExpiryDate = ParseUtcDate(dto.EnergyCertificateExpiryDate);
 
         // Registo AT
         property.AtRegistrationNumber = dto.AtRegistrationNumber;
@@ -186,5 +188,22 @@ public static class PropertyMappers
             existingApplicationId,
             existingApplicationStatus
         );
+    }
+
+    private static DateTime? ParseUtcDate(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        if (PropertyPublicationValidator.ParseExpiry(value) is { } expiry)
+            return DateTime.SpecifyKind(expiry, DateTimeKind.Utc);
+
+        return DateTime.TryParse(
+            value.Trim(),
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out var parsed)
+            ? DateTime.SpecifyKind(parsed, DateTimeKind.Utc)
+            : null;
     }
 }
