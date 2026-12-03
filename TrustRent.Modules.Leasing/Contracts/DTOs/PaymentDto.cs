@@ -2,13 +2,15 @@ using TrustRent.Modules.Leasing.Models;
 
 namespace TrustRent.Modules.Leasing.Contracts.DTOs;
 
+// PlatformFee/LandlordAmount are role-filtered: null for tenant callers
+// (tenants must not see the platform fee), populated for landlord callers.
 public record PaymentDto(
     Guid Id,
     Guid LeaseId,
     PaymentType Type,
     decimal Amount,
-    decimal PlatformFee,
-    decimal LandlordAmount,
+    decimal? PlatformFee,
+    decimal? LandlordAmount,
     decimal RentAmount,
     decimal DepositAmount,
     decimal AdvanceRentAmount,
@@ -23,14 +25,16 @@ public record PaymentDto(
     string? BillingPeriod
 );
 
+// PlatformFee/LandlordReceives are role-filtered: null for tenant callers,
+// populated for landlord callers.
 public record PaymentBreakdownDto(
     decimal MonthlyRent,
     decimal AdvanceRent,
     int AdvanceRentMonths,
     decimal Deposit,
-    decimal PlatformFee,
+    decimal? PlatformFee,
     decimal Total,
-    decimal LandlordReceives
+    decimal? LandlordReceives
 );
 
 public record CreatePaymentDto(

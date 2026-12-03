@@ -190,9 +190,12 @@ public static class StripeEndpoints
                 if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
                 try
                 {
-                    var breakdown = await paymentService.GetInitialPaymentBreakdownAsync(leaseId);
+                    // Role-filtered: tenants get no PlatformFee/LandlordReceives,
+                    // landlords (lease parties only) get the full breakdown.
+                    var breakdown = await paymentService.GetInitialPaymentBreakdownAsync(leaseId, userId);
                     return Results.Ok(breakdown);
                 }
+                catch (UnauthorizedAccessException) { return Results.Forbid(); }
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
             }).RequireAuthorization();
 

@@ -20,6 +20,9 @@ public class TestableStripePaymentService : StripePaymentService
     private StripeException? _searchException;
     private Func<PaymentIntentCreateOptions, RequestOptions, Task<PaymentIntent>>? _createFunc;
     private Func<string, Task<PaymentIntent>>? _getFunc;
+    private Refund? _refundResult;
+    private Func<RefundCreateOptions, Task<Refund>>? _refundFunc;
+    private readonly List<RefundCreateOptions> _capturedRefundOptions = new();
 
     public TestableStripePaymentService(
         LeasingDbContext db,
@@ -62,6 +65,15 @@ public class TestableStripePaymentService : StripePaymentService
 
     /// <summary>Set a custom function for GetAsync (for dynamic responses).</summary>
     public void SetGetFunc(Func<string, Task<PaymentIntent>> func) => _getFunc = func;
+
+    /// <summary>Set the Refund that CreateAsync will return.</summary>
+    public void SetRefundResult(Refund result) => _refundResult = result;
+
+    /// <summary>Set a custom function for refund CreateAsync (for dynamic responses).</summary>
+    public void SetRefundFunc(Func<RefundCreateOptions, Task<Refund>> func) => _refundFunc = func;
+
+    /// <summary>All RefundCreateOptions passed to the Stripe refund call, in call order.</summary>
+    public IReadOnlyList<RefundCreateOptions> CapturedRefundOptions => _capturedRefundOptions;
 
     protected override Task<PaymentIntent> StripeCreatePaymentIntentAsync(
         PaymentIntentCreateOptions options, RequestOptions requestOptions)
@@ -106,6 +118,22 @@ public class TestableStripePaymentService : StripePaymentService
         return Task.FromResult(new StripeSearchResult<PaymentIntent>
         {
             Data = new List<PaymentIntent>()
+        });
+    }
+
+    protected override Task<Refund> StripeCreateRefundAsync(RefundCreateOptions options)
+    {
+        _capturedRefundOptions.Add(options);
+        if (_refundFunc != null) return _refundFunc(options);
+        if (_refundResult != null) return Task.FromResult(_refundResult);
+        // Default: return a succeeded refund for the requested PI/amount
+        return Task.FromResult(new Refund
+        {
+            Id = "re_test_" + Guid.NewGuid().ToString("N")[..12],
+            PaymentIntentId = options.PaymentIntent,
+            Amount = options.Amount ?? 0,
+            Currency = "eur",
+            Status = "succeeded"
         });
     }
 }

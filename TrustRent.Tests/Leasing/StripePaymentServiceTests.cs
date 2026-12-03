@@ -81,7 +81,8 @@ public class StripePaymentServiceTests
 
         var (service, context) = CreateService(platformFee: 3000); // 30€ per month
 
-        var result = await service.GetInitialPaymentBreakdownAsync(leaseId);
+        var landlordId = (await _leaseAccessMock.Object.GetLeaseAccessContextAsync(leaseId))!.LandlordId;
+        var result = await service.GetInitialPaymentBreakdownAsync(leaseId, landlordId);
 
         Assert.Equal(800m, result.MonthlyRent);
         Assert.Equal(1600m, result.AdvanceRent); // 800 * 2
@@ -90,6 +91,62 @@ public class StripePaymentServiceTests
         Assert.Equal(4000m, result.Total); // 800 + 1600 + 1600
         Assert.Equal(90m, result.PlatformFee); // 30 * (1 + 2) = 90
         Assert.Equal(3910m, result.LandlordReceives); // 4000 - 90
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task GetInitialPaymentBreakdownAsync_TenantRole_HidesFeeFields()
+    {
+        var leaseId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        _leaseAccessMock.Setup(l => l.GetLeaseAccessContextAsync(leaseId)).ReturnsAsync(new LeaseAccessContext
+        {
+            LeaseId = leaseId,
+            MonthlyRent = 800m,
+            AdvanceRentMonths = 2,
+            Deposit = 1600m,
+            TenantId = tenantId,
+            LandlordId = Guid.NewGuid(),
+            PropertyId = Guid.NewGuid(),
+            LeaseStatus = "AwaitingPayment"
+        });
+
+        var (service, context) = CreateService(platformFee: 3000);
+
+        var result = await service.GetInitialPaymentBreakdownAsync(leaseId, tenantId);
+
+        // Tenants must not see the platform fee or the landlord net.
+        Assert.Null(result.PlatformFee);
+        Assert.Null(result.LandlordReceives);
+        // But the amounts they are charged remain visible.
+        Assert.Equal(800m, result.MonthlyRent);
+        Assert.Equal(1600m, result.AdvanceRent);
+        Assert.Equal(1600m, result.Deposit);
+        Assert.Equal(4000m, result.Total);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task GetInitialPaymentBreakdownAsync_NonLeaseParty_ThrowsUnauthorized()
+    {
+        var leaseId = Guid.NewGuid();
+        _leaseAccessMock.Setup(l => l.GetLeaseAccessContextAsync(leaseId)).ReturnsAsync(new LeaseAccessContext
+        {
+            LeaseId = leaseId,
+            MonthlyRent = 800m,
+            AdvanceRentMonths = 0,
+            TenantId = Guid.NewGuid(),
+            LandlordId = Guid.NewGuid(),
+            PropertyId = Guid.NewGuid(),
+            LeaseStatus = "AwaitingPayment"
+        });
+
+        var (service, context) = CreateService();
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(
+            () => service.GetInitialPaymentBreakdownAsync(leaseId, Guid.NewGuid()));
 
         context.Dispose();
     }
@@ -112,7 +169,8 @@ public class StripePaymentServiceTests
 
         var (service, context) = CreateService(platformFee: 3000);
 
-        var result = await service.GetInitialPaymentBreakdownAsync(leaseId);
+        var landlordId = (await _leaseAccessMock.Object.GetLeaseAccessContextAsync(leaseId))!.LandlordId;
+        var result = await service.GetInitialPaymentBreakdownAsync(leaseId, landlordId);
 
         Assert.Equal(500m, result.MonthlyRent);
         Assert.Equal(0m, result.AdvanceRent);
@@ -132,7 +190,7 @@ public class StripePaymentServiceTests
         var (service, context) = CreateService();
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => service.GetInitialPaymentBreakdownAsync(Guid.NewGuid()));
+            () => service.GetInitialPaymentBreakdownAsync(Guid.NewGuid(), Guid.NewGuid()));
 
         context.Dispose();
     }
@@ -245,6 +303,42 @@ public class StripePaymentServiceTests
         Assert.NotNull(result);
         Assert.Equal(payment.Id, result!.Id);
         Assert.Equal(1000m, result.Amount);
+        // Tenant callers must not see the platform fee / landlord net.
+        Assert.Null(result.PlatformFee);
+        Assert.Null(result.LandlordAmount);
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task GetPaymentByIdAsync_LandlordRole_SeesPlatformFeeFields()
+    {
+        var (service, context) = CreateService();
+        var landlordId = Guid.NewGuid();
+        var payment = new Payment
+        {
+            Id = Guid.NewGuid(),
+            LeaseId = Guid.NewGuid(),
+            TenantId = Guid.NewGuid(),
+            LandlordId = landlordId,
+            Type = PaymentType.InitialPayment,
+            Amount = 1000m,
+            PlatformFee = 30m,
+            LandlordAmount = 970m,
+            RentAmount = 500m,
+            DepositAmount = 500m,
+            Currency = "eur",
+            Status = PaymentStatus.Succeeded
+        };
+        context.Payments.Add(payment);
+        await context.SaveChangesAsync();
+
+        var result = await service.GetPaymentByIdAsync(payment.Id, landlordId);
+
+        Assert.NotNull(result);
+        // Landlords keep seeing fee + net.
+        Assert.Equal(30m, result!.PlatformFee);
+        Assert.Equal(970m, result.LandlordAmount);
 
         context.Dispose();
     }
@@ -317,6 +411,48 @@ public class StripePaymentServiceTests
         var result = await service.GetPaymentsByLeaseAsync(leaseId, tenantId);
 
         Assert.Equal(2, result.Count());
+        // Tenant callers must not see the platform fee / landlord net.
+        Assert.All(result, p => Assert.Null(p.PlatformFee));
+        Assert.All(result, p => Assert.Null(p.LandlordAmount));
+
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task GetPaymentsByLeaseAsync_LandlordRole_SeesPlatformFeeFields()
+    {
+        var leaseId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+
+        _leaseAccessMock.Setup(l => l.GetLeaseAccessContextAsync(leaseId)).ReturnsAsync(new LeaseAccessContext
+        {
+            LeaseId = leaseId,
+            TenantId = tenantId,
+            LandlordId = landlordId,
+            PropertyId = Guid.NewGuid(),
+            MonthlyRent = 800m,
+            AdvanceRentMonths = 0,
+            LeaseStatus = "Active"
+        });
+
+        var (service, context) = CreateService();
+
+        context.Payments.Add(
+            new Payment
+            {
+                Id = Guid.NewGuid(), LeaseId = leaseId, TenantId = tenantId, LandlordId = landlordId,
+                Type = PaymentType.MonthlyRent, Amount = 800m, PlatformFee = 30m, LandlordAmount = 770m,
+                RentAmount = 800m, Currency = "eur", Status = PaymentStatus.Succeeded
+            });
+        await context.SaveChangesAsync();
+
+        var result = await service.GetPaymentsByLeaseAsync(leaseId, landlordId);
+
+        var payment = Assert.Single(result);
+        // Landlords keep seeing fee + net.
+        Assert.Equal(30m, payment.PlatformFee);
+        Assert.Equal(770m, payment.LandlordAmount);
 
         context.Dispose();
     }
