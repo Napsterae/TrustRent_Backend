@@ -1527,7 +1527,12 @@ public static class LeaseEndpoints
                     message = "Registo nas Finanças confirmado com sucesso após validação automática do comprovativo.",
                     reference = extractedReference
                 });
-            }).RequireAuthorization();
+            })
+            // O binding de IFormFile adiciona metadados de antiforgery nas Minimal APIs (.NET 8);
+            // sem isto o endpoint devolve 500 antes de qualquer guarda. Mesmo padrão dos outros
+            // endpoints de upload (avatar, tickets, income-validation, verify-documents, etc.).
+            .RequireAuthorization()
+            .DisableAntiforgery();
 
         // Simula registo nas Finanças sem comprovativo nem chamada à IA.
         group.MapPost("/{leaseId:guid}/tax-registration/simulate",
