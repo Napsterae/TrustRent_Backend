@@ -568,6 +568,73 @@ public class LeaseEndpointsIntegrationTests
         Assert.Contains("1100", log.Content);
     }
 
+    // ── PUT /api/leases/{leaseId}/tax-registration ──
+    // Regressão QA-09: o binding de IFormFile adiciona metadados de antiforgery nas Minimal
+    // APIs (.NET 8). Sem .DisableAntiforgery(), TODOS os pedidos multipart devolviam 500
+    // antes de qualquer guarda do endpoint. Estes testes provam que as guards executam.
+
+    [Fact]
+    public async Task TaxRegistration_WhenMultipartHasNoFile_ReturnsBadRequestComprovativo()
+    {
+        var userId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(userId);
+
+        // Ficheiro vazio (0 bytes): o binding IFormFile sucede e a guarda do endpoint
+        // devolve o 400 pt-PT "comprovativo". (Parte ausente → 400 automático do framework.)
+        using var multipart = new MultipartFormDataContent();
+        using var emptyFile = new ByteArrayContent(Array.Empty<byte>());
+        emptyFile.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/pdf");
+        multipart.Add(emptyFile, "document", "comprovativo.pdf");
+
+        var response = await harness.Client.PutAsync($"/api/leases/{leaseId}/tax-registration", multipart);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("comprovativo", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task TaxRegistration_WhenFileHasUnsupportedFormat_ReturnsBadRequestFormato()
+    {
+        var userId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(userId);
+
+        using var multipart = new MultipartFormDataContent();
+        using var file = new ByteArrayContent(Encoding.UTF8.GetBytes("nao e um comprovativo"));
+        file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/plain");
+        multipart.Add(file, "document", "comprovativo.txt");
+
+        var response = await harness.Client.PutAsync($"/api/leases/{leaseId}/tax-registration", multipart);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("Formato de ficheiro inválido", body);
+    }
+
+    [Fact]
+    public async Task TaxRegistration_WhenCallerIsNotLandlord_ReturnsForbidden()
+    {
+        var userId = Guid.NewGuid();
+        var landlordId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+
+        await using var harness = await LeaseEndpointHarness.CreateAsync(userId);
+        await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId: Guid.NewGuid(), 900m);
+
+        using var multipart = new MultipartFormDataContent();
+        using var file = new ByteArrayContent(new byte[] { 0x25, 0x50, 0x44, 0x46 }); // "%PDF"
+        file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/pdf");
+        multipart.Add(file, "document", "comprovativo.pdf");
+
+        var response = await harness.Client.PutAsync($"/api/leases/{leaseId}/tax-registration", multipart);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
     private sealed class LeaseEndpointHarness : IAsyncDisposable
     {
         private readonly WebApplication _app;
