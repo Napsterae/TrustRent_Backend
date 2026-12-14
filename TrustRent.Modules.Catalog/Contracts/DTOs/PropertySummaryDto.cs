@@ -8,5 +8,6 @@ public record PropertySummaryDto(
     string Parish,
     bool IsPublic,
     bool IsUnderMaintenance,
-    string MainImageUrl
+    string MainImageUrl,
+    bool RequiresDeclaration = false
 );

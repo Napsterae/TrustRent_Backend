@@ -241,7 +241,7 @@ public static class PropertyEndpoints
                     return new
                     {
                         p.Id, p.Title, p.District, p.Municipality, p.Parish,
-                        p.IsPublic, p.IsUnderMaintenance, p.MainImageUrl,
+                        p.IsPublic, p.IsUnderMaintenance, p.MainImageUrl, p.RequiresDeclaration,
                         ActiveLeaseEndDate = lease?.EndDate,
                         ActiveLeaseStatus = lease?.Status.ToString()
                     };

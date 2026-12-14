@@ -325,6 +325,7 @@ public static class AdminPropertiesEndpoints
                 RentDeclarations = declarations.Select(d => new
                 {
                     d.Id, d.SubmittedAt, d.Version, d.ContentHash,
+                    IsDemo = d.Version == DeclarationEvidence.DemoVersion,
                     IntegrityValid = DeclarationEvidence.IsIntact(d)
                 }),
                 p.LandlordId,

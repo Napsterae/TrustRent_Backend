@@ -23,6 +23,7 @@ public static class StagingAccessEndpoints
 
         group.MapGet("/session", async (HttpContext ctx, IWebHostEnvironment env, IStagingAccessService stagingAccessService, IStagingAccessCookieService cookieService) =>
         {
+            ctx.Response.Headers.CacheControl = "private, no-store";
             var simulationsEnabled = await ResolveSimulationsEnabledAsync(env, stagingAccessService, ctx.RequestAborted);
             if (!env.IsStaging())
             {

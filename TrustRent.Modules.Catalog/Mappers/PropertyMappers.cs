@@ -19,7 +19,8 @@ public static class PropertyMappers
             p.Parish,
             p.IsPublic,
             p.IsUnderMaintenance,
-            p.Images.FirstOrDefault(i => i.IsMain)?.Url ?? ""
+            p.Images.FirstOrDefault(i => i.IsMain)?.Url ?? "",
+            p.IsPublic && !p.RentDeclarationId.HasValue && !p.IsBlocked && !p.TenantId.HasValue
         );
     }
 
