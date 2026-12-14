@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using TrustRent.Modules.Communications.Endpoints;
+using TrustRent.Modules.Communications.Services;
 using TrustRent.Shared.Contracts.DTOs;
 using TrustRent.Modules.Leasing.Services;
 using System.Text.RegularExpressions;
@@ -45,7 +47,7 @@ public static class PropertyEndpoints
             catch (InvalidOperationException) { return Results.BadRequest(new { error = "Não há coeficientes disponíveis para as datas indicadas." }); }
         });
 
-        propertyGroup.MapPost("/", async (HttpRequest request, ClaimsPrincipal userClaims, IPropertyService propertyService, IStripeAccountService stripeAccountService) =>
+        propertyGroup.MapPost("/", async (HttpRequest request, ClaimsPrincipal userClaims, IPropertyService propertyService, PlatformTermsService terms, IStripeAccountService stripeAccountService) =>
         {
             try
             {
@@ -135,6 +137,9 @@ public static class PropertyEndpoints
                 // Validação de publicação
                 if (dto.IsPublic)
                 {
+                    if (!await terms.CanProceedAsync(userId, request.HttpContext.RequestAborted))
+                        return CommunicationsEndpoints.TermsRequired();
+
                     // Verificar se o proprietário tem um meio de recebimento Stripe configurado
                     var stripeAccount = await stripeAccountService.GetDefaultAccountAsync(userId);
                     if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
@@ -323,7 +328,7 @@ public static class PropertyEndpoints
 
 
         // 2. PUT: Atualizar o imóvel
-        propertyGroup.MapPut("/{id:guid}", async (Guid id, HttpRequest request, ClaimsPrincipal userClaims, IPropertyService propertyService, IStripeAccountService stripeAccountService, LeasingDbContext leasingDb) =>
+        propertyGroup.MapPut("/{id:guid}", async (Guid id, HttpRequest request, ClaimsPrincipal userClaims, IPropertyService propertyService, PlatformTermsService terms, IStripeAccountService stripeAccountService, LeasingDbContext leasingDb) =>
         {
             try
             {
@@ -404,6 +409,9 @@ public static class PropertyEndpoints
                 // Validação de publicação
                 if (dto.IsPublic)
                 {
+                    if (!await terms.CanProceedAsync(userId, request.HttpContext.RequestAborted))
+                        return CommunicationsEndpoints.TermsRequired();
+
                     // Verificar se o proprietário tem um meio de recebimento Stripe configurado
                     var stripeAccount = await stripeAccountService.GetAccountForPropertyAsync(id);
                     if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)

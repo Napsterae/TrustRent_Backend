@@ -27,7 +27,7 @@ public static class AdminCommunicationsEndpoints
     public record BroadcastRequest(string Title, string Body, string Audience, string Channel, DateTime? ScheduledAt);
     public record EmailTemplateCreateRequest(string Key, string Name, string Version, string Subject, string BodyHtml, string? BodyText, string Locale, string? Description, bool IsActive);
     public record EmailTemplateUpdateRequest(string Name, string Version, string Subject, string BodyHtml, string? BodyText, string Locale, string? Description, bool IsActive);
-    public record LegalDocumentVersionRequest(string DocumentType, string Version, string Title, string Summary, string ChangeSummary, string BodyHtml, string? BodyText, Guid? BasedOnVersionId, bool NotifyUsers);
+    public record LegalDocumentVersionRequest(string DocumentType, string Version, string Title, string Summary, string ChangeSummary, string BodyHtml, string? BodyText, Guid? BasedOnVersionId, bool NotifyUsers, bool RequireReacceptance = false);
     public record BannerRequest(string Title, string Body, string Severity, string Audience, bool IsActive, DateTime? StartsAt, DateTime? EndsAt);
 
     public static void MapAdminCommunicationsEndpoints(this IEndpointRouteBuilder app)
@@ -298,6 +298,7 @@ public static class AdminCommunicationsEndpoints
                             entry.BodyText,
                             entry.IsCurrent,
                             entry.NotifyUsers,
+                            RequireReacceptance = entry.Id == entry.AcceptanceCycle,
                             entry.BasedOnVersionId,
                             entry.CreatedAt,
                             entry.PublishedAt,
@@ -309,6 +310,10 @@ public static class AdminCommunicationsEndpoints
             return Results.Ok(items);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.CommunicationsTemplatesEdit));
 
+        ld.MapGet("/terms-acceptances", TermsAcceptanceReportAsync)
+            .RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.CommunicationsTemplatesEdit),
+                AdminAuthorizationExtensions.PolicyName(PermissionCodes.UsersRead));
+
         ld.MapPost("/", async ([FromBody] LegalDocumentVersionRequest req, HttpContext ctx, CommunicationsDbContext db, ICommunicationContentService content, IBackgroundJobClient backgroundJobs, IAuditLogService audit) =>
         {
             var documentType = NormalizeLegalDocumentType(req.DocumentType);
@@ -319,7 +324,16 @@ public static class AdminCommunicationsEndpoints
             if (string.IsNullOrWhiteSpace(req.Title) || string.IsNullOrWhiteSpace(req.BodyHtml))
                 return Results.BadRequest(new { error = "Título e conteúdo HTML são obrigatórios." });
 
+            if (req.RequireReacceptance && documentType != LegalDocumentTypes.TermsOfUse)
+                return Results.BadRequest(new { error = "A nova aceitação aplica-se apenas aos termos de utilização." });
             var version = req.Version.Trim();
+            if (version.Length > 32)
+                return Results.BadRequest(new { error = "A versão não pode exceder 32 caracteres." });
+
+            // Serialize publication with other publishers and acceptance requests.
+            await using var tx = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync() : null;
+            if (tx != null)
+                await db.Database.ExecuteSqlRawAsync("""LOCK TABLE communications."LegalDocumentVersions" IN SHARE ROW EXCLUSIVE MODE""");
             if (await db.LegalDocumentVersions.AnyAsync(entry => entry.DocumentType == documentType && entry.Version == version))
                 return Results.BadRequest(new { error = "Já existe esta versão para o documento selecionado." });
 
@@ -327,6 +341,11 @@ public static class AdminCommunicationsEndpoints
             var currentVersions = await db.LegalDocumentVersions
                 .Where(entry => entry.DocumentType == documentType && entry.IsCurrent)
                 .ToListAsync();
+            if (documentType == LegalDocumentTypes.TermsOfUse && currentVersions.Count == 0 &&
+                version == CommunicationCatalog.GetLegalDocumentDefinition(documentType).DefaultVersion)
+                return Results.BadRequest(new { error = "Escolhe uma versão diferente da versão inicial dos termos." });
+            var previousCycle = currentVersions.OrderByDescending(v => v.PublishedAt)
+                .Select(v => v.AcceptanceCycle).FirstOrDefault();
             foreach (var currentVersion in currentVersions)
                 currentVersion.IsCurrent = false;
 
@@ -351,8 +370,10 @@ public static class AdminCommunicationsEndpoints
                 NotificationRequestedByAdminId = req.NotifyUsers ? adminId : null
             };
 
+            created.AcceptanceCycle = req.RequireReacceptance ? created.Id : previousCycle;
             db.LegalDocumentVersions.Add(created);
             await db.SaveChangesAsync();
+            if (tx != null) await tx.CommitAsync();
 
             await audit.WriteAsync(adminId, "legal-document.publish", "LegalDocumentVersion", created.Id.ToString(), null, JsonSerializer.Serialize(created), null, ctx);
 
@@ -375,6 +396,7 @@ public static class AdminCommunicationsEndpoints
                     rendered.IsCurrent,
                     rendered.PublishedAt,
                     created.NotifyUsers,
+                    RequireReacceptance = created.AcceptanceCycle == created.Id,
                     created.BasedOnVersionId,
                     created.NotificationRequestedAt,
                     created.NotificationSentAt
@@ -497,6 +519,46 @@ public static class AdminCommunicationsEndpoints
             await audit.WriteAsync(GetAdminId(ctx), "banner.delete", "Banner", id.ToString(), JsonSerializer.Serialize(b), null, null, ctx);
             return Results.NoContent();
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.CommunicationsBannersEdit));
+    }
+
+    private static async Task<IResult> TermsAcceptanceReportAsync(
+        CommunicationsDbContext db, HttpResponse response, CancellationToken ct, Guid? userId = null, bool pendingOnly = false, int page = 1)
+    {
+        response.Headers.CacheControl = "private, no-store";
+        const int pageSize = 20;
+        if (page is < 1 or > 1000000) return Results.BadRequest(new { error = "Página inválida." });
+        var current = await db.LegalDocumentVersions.AsNoTracking()
+            .Where(d => d.DocumentType == LegalDocumentTypes.TermsOfUse && d.IsCurrent)
+            .OrderByDescending(d => d.PublishedAt).Select(d => new { d.Version, d.AcceptanceCycle })
+            .FirstOrDefaultAsync(ct);
+        var cycle = current?.AcceptanceCycle ?? Guid.Empty;
+        var version = current?.Version ?? CommunicationCatalog.GetLegalDocumentDefinition(LegalDocumentTypes.TermsOfUse).DefaultVersion;
+
+        // Only project account IDs across schemas. Keep filtering and pagination in PostgreSQL.
+        var accounts = db.Database.SqlQuery<Guid>($"""
+            SELECT "Id" AS "Value" FROM identity."Users" WHERE "AnonymizedAt" IS NULL AND NOT "IsSuspended"
+            """);
+        if (userId.HasValue) accounts = accounts.Where(id => id == userId.Value);
+        var accepted = db.PlatformTermsAcceptances.Where(a => a.AcceptanceCycle == cycle);
+        var pending = accounts.Where(id => !accepted.Any(a => a.UserId == id));
+        var total = await accounts.CountAsync(ct);
+        var outstanding = await pending.CountAsync(ct);
+        var ids = await (pendingOnly ? pending : accounts).OrderBy(id => id)
+            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
+        var records = await db.PlatformTermsAcceptances.AsNoTracking()
+            .Where(a => ids.Contains(a.UserId)).OrderByDescending(a => a.AcceptedAt)
+            .Select(a => new { a.UserId, a.Version, a.AcceptedAt, a.ContentHash, CoversCurrent = a.AcceptanceCycle == cycle })
+            .ToListAsync(ct);
+        return Results.Ok(new
+        {
+            version, page, pageSize, total, outstanding,
+            items = ids.Select(id => new
+            {
+                userId = id,
+                required = !records.Any(a => a.UserId == id && a.CoversCurrent),
+                history = records.Where(a => a.UserId == id)
+            })
+        });
     }
 
     private static string? NormalizeLegalDocumentType(string? documentType)

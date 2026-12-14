@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Communications.Contracts.Database;
 using TrustRent.Modules.Communications.Models;
+using TrustRent.Modules.Communications.Services;
 using TrustRent.Shared.Contracts.Interfaces;
 
 namespace TrustRent.Modules.Communications.Endpoints;
@@ -156,6 +157,32 @@ public static class CommunicationsEndpoints
         })
         .RequireAuthorization();
 
+        var terms = group.MapGroup("/platform-terms").RequireAuthorization();
+        terms.AddEndpointFilter(async (context, next) =>
+        {
+            context.HttpContext.Response.Headers.CacheControl = "private, no-store";
+            return await next(context);
+        });
+        terms.MapGet("/status", async (ClaimsPrincipal user, PlatformTermsService service, CancellationToken ct) =>
+        {
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            var status = await service.StatusAsync(userId, ct);
+            return status == null ? Results.StatusCode(503) : Results.Ok(status);
+        });
+        terms.MapPost("/accept", async (ClaimsPrincipal user, AcceptPlatformTerms input, PlatformTermsService service, CancellationToken ct) =>
+        {
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            if (!input.Accept) return Results.BadRequest(new { error = "Confirma a aceitação dos termos." });
+            return await service.AcceptAsync(userId, input, ct) ? Results.NoContent() : TermsRequired();
+        });
+        terms.MapGet("/history", async (ClaimsPrincipal user, CommunicationsDbContext db, CancellationToken ct) =>
+        {
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            return Results.Ok(await db.PlatformTermsAcceptances.AsNoTracking()
+                .Where(a => a.UserId == userId).OrderByDescending(a => a.AcceptedAt)
+                .Select(a => new { a.Version, a.AcceptedAt, a.ContentHash, a.BodyHtml }).ToListAsync(ct));
+        });
+
         group.MapGet("/legal-documents/{documentType}", async (string documentType, string? version, CommunicationsDbContext db, ICommunicationContentService content) =>
         {
             var normalizedType = NormalizeLegalDocumentType(documentType);
@@ -223,6 +250,12 @@ public static class CommunicationsEndpoints
             _ => null
         };
     }
+
+    public static IResult TermsRequired() => Results.Conflict(new
+    {
+        code = "platform_terms_required",
+        error = "Revê e aceita os termos de utilização em vigor para continuar."
+    });
 
     private static bool TryGetUserId(ClaimsPrincipal user, out Guid userId)
     {

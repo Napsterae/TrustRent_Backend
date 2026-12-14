@@ -11,6 +11,7 @@ using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Admin.Contracts.Database;
 using TrustRent.Modules.Admin.Models;
 using TrustRent.Modules.Catalog.Contracts.Database;
+using TrustRent.Modules.Communications.Contracts.Database;
 using TrustRent.Modules.Identity.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Shared.Security;
@@ -163,7 +164,7 @@ public static class AdminUsersPublicEndpoints
         // Aggregates the user's personal data across Identity, Catalog, Leasing and Admin
         // (consents + audit) into a structured JSON package. Blind-indexed fields are never
         // exposed raw: they are reported as "indexed": true markers instead.
-        g.MapGet("/{id:guid}/rgpd-export", async (Guid id, IdentityDbContext idb, CatalogDbContext cdb, LeasingDbContext ldb, AdminDbContext adb, IAuditLogService audit, HttpContext ctx) =>
+        g.MapGet("/{id:guid}/rgpd-export", async (Guid id, IdentityDbContext idb, CatalogDbContext cdb, LeasingDbContext ldb, AdminDbContext adb, CommunicationsDbContext communications, IAuditLogService audit, HttpContext ctx) =>
         {
             var u = await idb.Users.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id);
             if (u is null) return Results.NotFound(new { error = "Utilizador não encontrado." });
@@ -352,6 +353,12 @@ public static class AdminUsersPublicEndpoints
                 })
                 .ToListAsync();
 
+            var platformTermsAcceptances = await communications.PlatformTermsAcceptances.AsNoTracking()
+                .Where(a => a.UserId == id)
+                .OrderBy(a => a.AcceptedAt)
+                .Select(a => new { a.Version, a.AcceptedAt, a.ContentHash, a.BodyHtml })
+                .ToListAsync();
+
             var consents = await adb.ConsentRecords.AsNoTracking()
                 .Where(c => c.OpenedByUserId == id)
                 .OrderBy(c => c.CreatedAt)
@@ -375,7 +382,7 @@ public static class AdminUsersPublicEndpoints
                 .Select(a => new { a.Id, a.Action, a.Reason, a.CreatedAt })
                 .ToListAsync();
 
-            var sections = new[] { "profile", "contact", "verifications", "applications", "properties", "leases", "payments", "terminationRequests", "consents", "adminAuditEntries" };
+            var sections = new[] { "profile", "contact", "verifications", "applications", "properties", "leases", "payments", "terminationRequests", "platformTermsAcceptances", "consents", "adminAuditEntries" };
 
             await audit.WriteAsync(GetAdminId(ctx), "user.rgpd_export", "User", id.ToString(), null,
                 JsonSerializer.Serialize(new { sections }), null, ctx);
@@ -393,6 +400,7 @@ public static class AdminUsersPublicEndpoints
                 leases,
                 payments,
                 terminationRequests,
+                platformTermsAcceptances,
                 consents,
                 adminAuditEntries
             });
