@@ -413,11 +413,16 @@ public class StripePaymentService : IStripePaymentService
         // already succeeded, skip — regardless of idempotency key or attempt number.
         // This prevents duplicate charges across retries.
         var periodStart = new DateTime(billingPeriod.Year, billingPeriod.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-        var periodEnd = periodStart.AddMonths(1);
-        var anySucceeded = await _db.Payments.AnyAsync(p =>
-            p.LeaseId == leaseId && p.Type == PaymentType.MonthlyRent && p.TenantId == tenantId
-            && p.CreatedAt >= periodStart && p.CreatedAt < periodEnd
-            && p.Status == PaymentStatus.Succeeded);
+        if (!RentSchedule.IsBillable(lease, periodStart)
+            || RentSchedule.DueDate(lease, periodStart) > DateTime.UtcNow.Date)
+            return null;
+
+        var successfulPayments = await _db.Payments.AsNoTracking()
+            .Where(p => p.LeaseId == leaseId && p.Type == PaymentType.MonthlyRent
+                && p.TenantId == tenantId && p.Status == PaymentStatus.Succeeded)
+            .Select(p => new Payment { IdempotencyKey = p.IdempotencyKey, CreatedAt = p.CreatedAt })
+            .ToListAsync();
+        var anySucceeded = successfulPayments.Any(p => RentSchedule.BillingPeriod(p) == periodStart);
         if (anySucceeded)
         {
             _logger.LogInformation("Monthly rent already succeeded for lease {LeaseId} period {Period} — skipping attempt {Attempt}",
@@ -821,7 +826,7 @@ public class StripePaymentService : IStripePaymentService
         // duplicate charges if a prior attempt already succeeded.
         // Pass the original payment's RentAmount as customAmount so split payments charge the correct share.
         var nextAttempt = Math.Max(1, recentPayment.RetryAttempt + 1);
-        var billingPeriod = recentPayment.CreatedAt.Date;
+        var billingPeriod = RentSchedule.BillingPeriod(recentPayment);
         var customAmount = recentPayment.RentAmount > 0 ? (decimal?)recentPayment.RentAmount : null;
 
         _logger.LogInformation("Tenant {UserId} initiating on-demand retry for lease {LeaseId} (attempt {Attempt})",
@@ -870,7 +875,7 @@ public class StripePaymentService : IStripePaymentService
         var paymentTypeLabel = payment.Type switch
         {
             PaymentType.InitialPayment => "Pagamento Inicial",
-            PaymentType.MonthlyRent => $"Renda Mensal - {payment.CreatedAt:yyyy-MM}",
+            PaymentType.MonthlyRent => $"Renda Mensal - {RentSchedule.BillingPeriod(payment):yyyy-MM}",
             PaymentType.DepositRefund => "Reembolso de Caução",
             PaymentType.MonthlyRentRefund => "Reembolso de Renda",
             _ => "Pagamento"
@@ -1028,7 +1033,7 @@ public class StripePaymentService : IStripePaymentService
             // Schedule the retry via Hangfire — pass the attempt number and the original
             // payment's RentAmount as customAmount so split payments charge the correct share
             _backgroundJobs.Schedule<MonthlyRentCollectionJob>(
-                job => job.RetryRentAsync(payment.LeaseId, payment.TenantId, payment.CreatedAt.Date, nextAttempt, payment.RentAmount > 0 ? payment.RentAmount : null),
+                job => job.RetryRentAsync(payment.LeaseId, payment.TenantId, RentSchedule.BillingPeriod(payment), nextAttempt, payment.RentAmount > 0 ? payment.RentAmount : null),
                 delay);
 
             _logger.LogInformation(
@@ -1583,7 +1588,7 @@ public class StripePaymentService : IStripePaymentService
         p.StripePaymentIntentId, p.RetryAttempt, p.UpdatedAt,
         // Derive billing period from CreatedAt (yyyy-MM format) for monthly rent;
         // for initial payments, use the full date as there's no billing period concept.
-        p.Type == PaymentType.MonthlyRent ? p.CreatedAt.ToString("yyyy-MM") : null
+        p.Type == PaymentType.MonthlyRent ? RentSchedule.BillingPeriod(p).ToString("yyyy-MM") : null
     );
 
     private static TenantPaymentMethodDto MapPaymentMethodToDto(TenantPaymentMethod m) => new(

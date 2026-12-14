@@ -114,7 +114,7 @@ public static class PropertyEndpoints
                     if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
                         return Results.BadRequest(new { Error = "É necessário configurar um meio de recebimento de pagamentos antes de publicar o imóvel." });
 
-                    if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrEmpty(dto.NonPermanentReason))
+                    if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrWhiteSpace(dto.NonPermanentReason))
                         return Results.BadRequest(new { Error = "O motivo é obrigatório para regime não permanente." });
                 }
 
@@ -386,7 +386,7 @@ public static class PropertyEndpoints
                     if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
                         return Results.BadRequest(new { Error = "É necessário configurar um meio de recebimento de pagamentos antes de publicar o imóvel." });
 
-                    if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrEmpty(dto.NonPermanentReason))
+                    if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrWhiteSpace(dto.NonPermanentReason))
                         return Results.BadRequest(new { Error = "O motivo é obrigatório para regime não permanente." });
 
                     // Regra de ocupação: imóvel com arrendamento em curso/finalização não pode ser publicado,
@@ -563,6 +563,14 @@ public static class PropertyEndpoints
                     }
                 }
             }
+
+            // Private listings stay accessible to the owner and existing participants.
+            if (currentUserId != property.LandlordId && !(currentUserId.HasValue && currentUserId == property.TenantId)
+                && (existingApplication == null || !IsActiveApplicationStatus(existingApplication.Status))
+                && (!property.IsPublic || property.IsBlocked || property.IsUnderMaintenance || property.TenantId.HasValue
+                    || string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
+                || !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date)))
+                return Results.NotFound();
 
             // 4. Ir buscar o senhorio ao Identity
             var landlord = await userService.GetProfileAsync(property.LandlordId);

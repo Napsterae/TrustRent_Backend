@@ -189,4 +189,35 @@ public class DailyMaintenanceJobNoticeMatrixTests
         Assert.Equal(120, notification.TenantNoticeDays);
         Assert.Equal(existingDeadline, notification.DeadlineDate);
     }
+
+    [Fact]
+    public async Task AutoRenewal_WaitsForTenantAndPreservesOriginalBillingStart()
+    {
+        using var db = CreateContext();
+        var end = DateTime.UtcNow.Date.AddDays(110);
+        var lease = new Lease
+        {
+            Id = Guid.NewGuid(), PropertyId = Guid.NewGuid(), TenantId = Guid.NewGuid(),
+            LandlordId = Guid.NewGuid(), ApplicationId = Guid.NewGuid(), Status = LeaseStatus.Active,
+            MonthlyRent = 1000m, DurationMonths = 12, AllowsRenewal = true, IsRegisteredWithTaxAuthority = true,
+            StartDate = end.AddYears(-1), EndDate = end, LeaseRegime = LeaseRegime.PermanentHousing
+        };
+        var notice = new LeaseRenewalNotification
+        {
+            LeaseId = lease.Id, DeadlineDate = end.AddDays(-120), LandlordNoticeDays = 120, TenantNoticeDays = 90
+        };
+        db.AddRange(lease, notice);
+        await db.SaveChangesAsync();
+        await CreateJob(db).ExecuteAsync();
+        Assert.False(notice.Processed);
+        Assert.Equal(end, lease.EndDate);
+
+        notice.TenantResponse = "Renew";
+        await db.SaveChangesAsync();
+        await CreateJob(db).ExecuteAsync();
+        Assert.True(notice.Processed);
+        Assert.Equal(end.AddYears(-1), lease.StartDate);
+        Assert.Equal(end.AddYears(3), lease.EndDate);
+        Assert.Equal(end, lease.RenewalDate);
+    }
 }

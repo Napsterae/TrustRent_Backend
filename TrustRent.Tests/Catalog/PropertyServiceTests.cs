@@ -440,6 +440,7 @@ public class PropertyServiceTests
         AdvanceRentMonths = 0,
         LeaseRegime = "PermanentHousing",
         IsPublic = true,
+        EnergyClass = "B",
         EnergyCertificateNumber = "SCE-123456",
         EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1).ToString("yyyy-MM-dd"),
         UsageLicenseNumber = "LU-123",

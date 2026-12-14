@@ -390,7 +390,7 @@ public static class LeaseEndpoints
                 var lease = await db.Leases.FindAsync(leaseId);
                 if (lease == null) return Results.NotFound("Arrendamento não encontrado.");
 
-                // Art. 1076.º n.º 2 do CC (Lei 56/2023): a caução não pode exceder 2 rendas mensais,
+                // Art. 1076.º n.º 2 do CC (Lei 24-D/2022): a caução não pode exceder 2 rendas mensais,
                 // inclusive à renovação do contrato (aplicado ao senhorio, que pode corrigir a caução).
                 if (dto.Response == "Renew")
                 {
@@ -404,20 +404,13 @@ public static class LeaseEndpoints
                     }
                 }
 
-                // Proteção dos 3 anos — Art. 1097.º/3 CC
-                // O senhorio não se pode opor à renovação antes de perfazer 3 anos de vigência.
-                // O inquilino pode sempre opor-se à renovação (Art. 1098.º CC).
-                if (dto.Response == "Cancel" && lease.LeaseRegime == LeaseRegime.PermanentHousing && userId == lease.LandlordId)
-                {
-                    var totalMonthsOccupied = (int)((lease.EndDate - lease.CreatedAt).TotalDays / 30.44);
-                    if (totalMonthsOccupied < 36)
-                    {
-                        return Results.BadRequest(
-                            "Nos termos do Art. 1097.º/3 do Código Civil, o senhorio não se pode opor à renovação " +
-                            "de contratos de habitação permanente antes de perfazer um total de 3 anos de vigência. " +
-                            $"O contrato atual terá {totalMonthsOccupied} meses.");
-                    }
-                }
+                if (userId != lease.TenantId && userId != lease.LandlordId) return Results.Forbid();
+                if (lease.Status != LeaseStatus.Active || lease.IsOpenEnded || !lease.AllowsRenewal)
+                    return Results.BadRequest("Este contrato não admite renovação.");
+                if (DateTime.UtcNow.Date > LeaseValidator.ResponseDeadline(notification, userId == lease.LandlordId))
+                    return Results.BadRequest("O prazo de resposta à renovação já terminou.");
+                if (dto.Response == "Cancel" && userId == lease.LandlordId && LeaseValidator.IsFirstRenewalProtected(lease))
+                    return Results.BadRequest("A oposição do senhorio à primeira renovação só pode produzir efeitos após três anos (Art. 1097.º, n.º 3).");
 
                 var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
                 var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
@@ -474,23 +467,9 @@ public static class LeaseEndpoints
 
                     if (notification.LandlordResponse == "Renew" && notification.TenantResponse == "Renew")
                     {
-                        // Ambos querem renovar — estender o contrato
-                        var renewalMonths = lease.DurationMonths;
-
-                        // Proteção dos 3 anos (Art. 1096.º CC)
-                        if (lease.LeaseRegime == LeaseRegime.PermanentHousing)
-                        {
-                            var totalMonthsSoFar = (int)((lease.EndDate - lease.CreatedAt).TotalDays / 30.44);
-                            if (totalMonthsSoFar < 36)
-                            {
-                                renewalMonths = Math.Max(renewalMonths, 36 - totalMonthsSoFar);
-                            }
-                        }
-
-                        lease.StartDate = lease.EndDate;
-                        lease.EndDate = lease.EndDate.AddMonths(renewalMonths);
-                        lease.RenewalDate = DateTime.UtcNow;
-                        lease.UpdatedAt = DateTime.UtcNow;
+                        try { LeaseValidator.Renew(lease); }
+                        catch (ArgumentException ex) { return Results.BadRequest(ex.Message); }
+                        await db.SaveChangesAsync();
 
                         await notificationService.SendNotificationAsync(
                             lease.LandlordId, "LeaseRenewed",
@@ -573,7 +552,8 @@ public static class LeaseEndpoints
                     LandlordId = lease.LandlordId,
                     TenantId = lease.TenantId,
                     NotifiedAt = notification.NotifiedAt,
-                    DeadlineDate = notification.DeadlineDate,
+                    DeadlineDate = LeaseValidator.ResponseDeadline(notification, userId == lease.LandlordId),
+                    FirstRenewalProtected = LeaseValidator.IsFirstRenewalProtected(lease),
                     LandlordResponse = notification.LandlordResponse,
                     LandlordRespondedAt = notification.LandlordRespondedAt,
                     TenantResponse = notification.TenantResponse,
@@ -615,7 +595,8 @@ public static class LeaseEndpoints
                     LandlordId = lease.LandlordId,
                     TenantId = lease.TenantId,
                     NotifiedAt = notification.NotifiedAt,
-                    DeadlineDate = notification.DeadlineDate,
+                    DeadlineDate = LeaseValidator.ResponseDeadline(notification, userId == lease.LandlordId),
+                    FirstRenewalProtected = LeaseValidator.IsFirstRenewalProtected(lease),
                     LandlordResponse = notification.LandlordResponse,
                     LandlordRespondedAt = notification.LandlordRespondedAt,
                     TenantResponse = notification.TenantResponse,
@@ -726,12 +707,13 @@ public static class LeaseEndpoints
                     return Results.Forbid();
 
                 var now = DateTime.UtcNow;
-                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease);
+                var opposed = await LandlordOpposedAsync(db, lease);
+                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease, opposed);
                 var canTerminate = userId == lease.TenantId && now >= eligibilityDate && lease.Status == LeaseStatus.Active;
-                var noticeDays = LeaseValidator.GetTenantDenunciaNoticeDays(lease);
-                var earliestDate = lease.IsOpenEnded && now < eligibilityDate
-                    ? eligibilityDate.AddDays(noticeDays)
-                    : now.AddDays(noticeDays);
+                var noticeStart = now.Date < eligibilityDate ? eligibilityDate : now.Date;
+                var noticeDays = LeaseValidator.GetTenantDenunciaNoticeDays(lease, noticeStart, opposed);
+                var noticeEnd = noticeStart.AddDays(noticeDays);
+                var earliestDate = LeaseValidator.MonthEnd(noticeEnd);
 
                 // Calcular indemnização potencial se saísse hoje + notice
                 decimal? potentialIndemnification = null;
@@ -758,6 +740,7 @@ public static class LeaseEndpoints
                     CanTerminateNow = canTerminate,
                     RequiredNoticeDays = noticeDays,
                     EarliestTerminationDate = earliestDate,
+                    NoticeEndDate = noticeEnd,
                     MonthlyRent = lease.MonthlyRent,
                     PotentialIndemnification = potentialIndemnification,
                     IndemnificationReason = indemnificationReason,
@@ -778,7 +761,8 @@ public static class LeaseEndpoints
                 if (lease == null) return Results.NotFound("Arrendamento não encontrado.");
 
                 var now = DateTime.UtcNow;
-                var proposedDate = dto.ProposedTerminationDate.ToUniversalTime();
+                var proposedDate = dto.ProposedTerminationDate.ToUniversalTime().Date;
+                var opposed = await LandlordOpposedAsync(db, lease);
 
                 // Validação completa (prazo certo: Art. 1098.º CC; duração indeterminada: Art. 1100.º n.º 1 CC)
                 try
@@ -786,7 +770,7 @@ public static class LeaseEndpoints
                     if (lease.IsOpenEnded)
                         LeaseValidator.ValidateTenantOpenEndedDenuncia(lease, userId, proposedDate, now);
                     else
-                        LeaseValidator.ValidateEarlyTermination(lease, userId);
+                        LeaseValidator.ValidateEarlyTermination(lease, userId, opposed);
                 }
                 catch (ArgumentException ex)
                 {
@@ -810,25 +794,25 @@ public static class LeaseEndpoints
                 var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
                 var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
 
-                // Cálculos legais
-                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease);
-                var noticeDays = LeaseValidator.GetTenantDenunciaNoticeDays(lease);
-                var earliestDate = lease.IsOpenEnded
-                    ? now.Date.AddDays(noticeDays)
-                    : now.AddDays(noticeDays);
+                if (proposedDate <= now.Date || proposedDate != LeaseValidator.MonthEnd(proposedDate))
+                    return Results.BadRequest("Escolha o último dia de um mês futuro ou do mês em curso (Art. 1098.º ou 1100.º do Código Civil).");
+                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease, opposed);
+                var noticeDays = LeaseValidator.GetTenantDenunciaNoticeDays(lease, now, opposed);
+                var noticeEnd = now.Date.AddDays(noticeDays);
+                var earliestDate = LeaseValidator.MonthEnd(noticeEnd);
 
                 // A data proposta não pode ser posterior ao fim do contrato em contratos com prazo certo
                 if (!lease.IsOpenEnded && proposedDate > lease.EndDate)
                     return Results.BadRequest("A data proposta não pode ser posterior à data de término do contrato. Utilize a oposição à renovação em vez da denúncia antecipada.");
 
-                // Calcular indemnização (em contratos sem prazo, ValidateTenantOpenEndedDenuncia já impõe ≥120 dias)
+                // Use the notice shortfall, excluding any extra days to the end of the month.
                 decimal? indemnification = null;
                 var indemnificationRequired = false;
                 string? indemnificationReason = null;
 
                 if (!lease.IsOpenEnded && proposedDate < earliestDate)
                 {
-                    var missingDays = (earliestDate - proposedDate).TotalDays;
+                    var missingDays = (noticeEnd - proposedDate).TotalDays;
                     var dailyRent = lease.MonthlyRent / 30m;
                     indemnification = Math.Round(Math.Ceiling((decimal)missingDays) * dailyRent, 2);
                     indemnificationRequired = true;
@@ -1022,7 +1006,7 @@ public static class LeaseEndpoints
 
                 var now = DateTime.UtcNow;
                 var proposedDate = now.AddMonths(6);
-                const int noticeDays = 180;
+                var noticeDays = (proposedDate.Date - now.Date).Days;
                 var indemnification = Math.Round(lease.MonthlyRent * 12m, 2, MidpointRounding.AwayFromZero);
 
                 var terminationRequest = new LeaseTerminationRequest
@@ -1129,7 +1113,13 @@ public static class LeaseEndpoints
 
                 // Coeficiente atual — falha explícita se o ano não tiver coeficiente configurado
                 // (nunca aplicar silenciosamente 1.0; Art. 24.º do NRAU).
-                var currentYear = DateTime.UtcNow.Year;
+                var nextEffectiveDate = DateTime.UtcNow.AddDays(30);
+                if (nextEffectiveDate >= lease.EndDate)
+                {
+                    canIncreaseNow = false;
+                    cannotReason = "O contrato termina antes de a atualização poder produzir efeitos.";
+                }
+                var currentYear = nextEffectiveDate.Year;
                 decimal currentCoeff = 0m;
                 decimal proposedRent = 0m;
                 decimal increasePercentage = 0m;
@@ -1137,7 +1127,7 @@ public static class LeaseEndpoints
 
                 try
                 {
-                    currentCoeff = ineCoefficients.GetCurrentCoefficient();
+                    currentCoeff = ineCoefficients.GetCoefficient(currentYear);
                 }
                 catch (InvalidOperationException ex)
                 {
@@ -1165,7 +1155,7 @@ public static class LeaseEndpoints
                 {
                     try
                     {
-                        var (coefficient, details) = ineCoefficients.GetAccumulatedCoefficient(lastIncreaseYear);
+                        var (coefficient, details) = ineCoefficients.GetAccumulatedCoefficient(lastIncreaseYear, currentYear);
                         accCoeff = coefficient;
                         accRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, coefficient);
                         accPercentage = Math.Round((coefficient - 1) * 100, 4);
@@ -1238,6 +1228,9 @@ public static class LeaseEndpoints
 
                 // Calcular coeficiente — um ano sem coeficiente configurado rejeita o pedido
                 // em vez de aplicar silenciosamente 1.0 (Art. 24.º do NRAU).
+                var effectiveDate = DateTime.UtcNow.AddDays(30);
+                if (effectiveDate >= lease.EndDate)
+                    return Results.BadRequest("O contrato termina antes de a atualização poder produzir efeitos.");
                 decimal coefficient;
                 string details;
                 bool accumulated = false;
@@ -1247,13 +1240,13 @@ public static class LeaseEndpoints
                     if (dto.UseAccumulated)
                     {
                         var lastYear = lastIncrease?.CoefficientYear ?? lease.StartDate.Year;
-                        (coefficient, details) = ineCoefficients.GetAccumulatedCoefficient(lastYear);
-                        accumulated = DateTime.UtcNow.Year - lastYear > 1;
+                        (coefficient, details) = ineCoefficients.GetAccumulatedCoefficient(lastYear, effectiveDate.Year);
+                        accumulated = effectiveDate.Year - lastYear > 1;
                     }
                     else
                     {
-                        coefficient = ineCoefficients.GetCurrentCoefficient();
-                        details = $"Coeficiente {DateTime.UtcNow.Year}: {coefficient}";
+                        coefficient = ineCoefficients.GetCoefficient(effectiveDate.Year);
+                        details = $"Coeficiente {effectiveDate.Year}: {coefficient}";
                     }
                 }
                 catch (InvalidOperationException ex)
@@ -1263,8 +1256,7 @@ public static class LeaseEndpoints
 
                 var newRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, coefficient);
                 var percentage = Math.Round((coefficient - 1) * 100, 4);
-                var effectiveDate = DateTime.UtcNow.AddDays(30);
-                var contestDeadline = DateTime.UtcNow.AddDays(30);
+                var contestDeadline = effectiveDate;
 
                 var request = new RentIncreaseRequest
                 {
@@ -1274,7 +1266,7 @@ public static class LeaseEndpoints
                     ProposedRent = newRent,
                     IncreasePercentage = percentage,
                     CoefficientApplied = coefficient,
-                    CoefficientYear = DateTime.UtcNow.Year,
+                    CoefficientYear = effectiveDate.Year,
                     AccumulatedCoefficients = accumulated,
                     AccumulatedDetails = accumulated ? details : null,
                     EffectiveDate = effectiveDate,
@@ -1290,7 +1282,7 @@ public static class LeaseEndpoints
                     $"(aumento de {percentage}%, coeficiente {coefficient}). " +
                     $"Data de entrada em vigor: {effectiveDate:dd/MM/yyyy}. " +
                     $"Prazo para contestação: {contestDeadline:dd/MM/yyyy}. " +
-                    (accumulated ? $"Coeficientes acumulados: {details}." : $"Coeficiente {DateTime.UtcNow.Year}: {coefficient}.");
+                    (accumulated ? $"Coeficientes acumulados: {details}." : $"Coeficiente {effectiveDate.Year}: {coefficient}.");
 
                 db.LegalCommunicationLogs.Add(new LegalCommunicationLog
                 {
@@ -1608,15 +1600,15 @@ public static class LeaseEndpoints
                 var ground = BreachResolutionGround.ArrearsMonths;
                 if (!string.IsNullOrWhiteSpace(dto?.Ground))
                 {
-                    if (!Enum.TryParse<BreachResolutionGround>(dto.Ground, ignoreCase: true, out var parsedGround))
-                        return Results.BadRequest("Fundo de resolução inválido. Valores aceites: ArrearsMonths, LateFrequency.");
+                    if (!Enum.TryParse<BreachResolutionGround>(dto.Ground, ignoreCase: true, out var parsedGround) || !Enum.IsDefined(parsedGround))
+                        return Results.BadRequest("Fundamento de resolução inválido. Valores aceites: ArrearsMonths, LateFrequency.");
                     ground = parsedGround;
                 }
 
                 try
                 {
                     var request = await arrearsService.RequestBreachResolutionAsync(
-                        leaseId, userId, dto?.Reason, ipAddress, userAgent, isAdmin: false, ground);
+                        leaseId, userId, dto?.Reason, ipAddress, userAgent, isAdmin: false, ground, dto?.Notice);
 
                     return Results.Ok(new
                     {
@@ -1636,7 +1628,7 @@ public static class LeaseEndpoints
             }).RequireAuthorization();
 
         // POST /api/leases/{leaseId}/cure-breach-resolution — sanação da resolução
-        // (Art. 1084.º CC): pagar rendas em atraso + 20% dentro de 1 mês, uma única vez por contrato.
+        // Article 1084 applies once per lease to eligible non-payment resolutions.
         // Aceita pedido do inquilino (após pagamento das rendas) ou confirmação do senhorio.
         group.MapPost("/{leaseId:guid}/cure-breach-resolution",
             async (Guid leaseId, [FromServices] IArrearsService arrearsService, HttpContext httpContext, ClaimsPrincipal user) =>
@@ -1754,7 +1746,6 @@ public static class LeaseEndpoints
 
     public record VerifyPinRequest(string Code);
 
-    public record RequestBreachResolutionDto(string? Reason, string? Ground);
     public record CureBreachResolutionDto(string? Note);
 
     /// <summary>
@@ -1873,6 +1864,10 @@ public static class LeaseEndpoints
 
         return builder.ToString().Normalize(NormalizationForm.FormC).ToUpperInvariant().Trim();
     }
+
+    private static Task<bool> LandlordOpposedAsync(LeasingDbContext db, Lease lease) =>
+        lease.IsOpenEnded ? Task.FromResult(false) : db.LeaseRenewalNotifications.AnyAsync(n =>
+            n.LeaseId == lease.Id && n.LandlordResponse == "Cancel" && n.LandlordRespondedAt >= lease.StartDate);
 
     private static string BuildLeaseNoticeEmail(string title, string intro, string legalNote, params (string Label, string Value)[] details)
     {

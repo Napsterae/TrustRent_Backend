@@ -455,7 +455,7 @@ public class LeaseValidatorTests
         lease.EndDate = Lease.OpenEndedSentinelEndDate;
 
         LeaseValidator.ValidateEarlyTermination(lease, lease.TenantId);
-        Assert.Equal(120, LeaseValidator.GetTenantDenunciaNoticeDays(lease));
+        Assert.Equal(60, LeaseValidator.GetTenantDenunciaNoticeDays(lease));
     }
 
     [Fact]
@@ -465,7 +465,7 @@ public class LeaseValidatorTests
         var lease = CreateTestLease(LeaseStatus.Active);
         lease.LeaseRegime = LeaseRegime.OpenEnded;
         lease.DurationMonths = 0;
-        lease.StartDate = now.AddMonths(-8);
+        lease.StartDate = now.AddMonths(-14);
         lease.EndDate = Lease.OpenEndedSentinelEndDate;
 
         LeaseValidator.ValidateTenantOpenEndedDenuncia(lease, lease.TenantId, now.AddDays(120), now);
@@ -478,7 +478,7 @@ public class LeaseValidatorTests
         var lease = CreateTestLease(LeaseStatus.Active);
         lease.LeaseRegime = LeaseRegime.OpenEnded;
         lease.DurationMonths = 0;
-        lease.StartDate = now.AddMonths(-8);
+        lease.StartDate = now.AddMonths(-14);
         lease.EndDate = Lease.OpenEndedSentinelEndDate;
 
         var ex = Assert.Throws<ArgumentException>(() =>
@@ -570,5 +570,47 @@ public class LeaseValidatorTests
                 durationMonths: 12,
                 leaseRegime: (LeaseRegime)999));
         Assert.Contains("inválido", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("2018-10-06", false)]
+    [InlineData("2018-10-07", true)]
+    [InlineData("2023-10-06", true)]
+    [InlineData("2023-10-07", false)]
+    [InlineData("2026-01-01", false)]
+    public void InitialRentLimit_UsesFixedExecutionWindow(string date, bool qualifies)
+        => Assert.Equal(qualifies, InitialRentLimit.QualifyingContract(DateTime.Parse(date)));
+
+    [Theory]
+    [InlineData("Lisboa", "T2", 1150)]
+    [InlineData("Porto", "T2", 1000)]
+    [InlineData("Sintra", "T6", 1175)]
+    [InlineData("Coimbra", "T3", 700)]
+    [InlineData("Leiria", "T4", 600)]
+    [InlineData("Abrantes", "T0", 200)]
+    public void InitialRentLimit_SelectsAnnexBand(string municipality, string typology, int limit)
+        => Assert.Equal((decimal)limit, InitialRentLimit.GeneralLimit(municipality, null, typology));
+
+    [Fact]
+    public void NoticeDays_ChangeAtOneYearAndAfterLandlordOpposition()
+    {
+        var lease = CreateTestLease(LeaseStatus.Active);
+        lease.StartDate = new DateTime(2025, 1, 1);
+        lease.LeaseRegime = LeaseRegime.OpenEnded;
+        Assert.Equal(60, LeaseValidator.GetTenantDenunciaNoticeDays(lease, new DateTime(2025, 12, 31)));
+        Assert.Equal(120, LeaseValidator.GetTenantDenunciaNoticeDays(lease, new DateTime(2026, 1, 1)));
+        lease.LeaseRegime = LeaseRegime.PermanentHousing;
+        Assert.Equal(30, LeaseValidator.GetTenantDenunciaNoticeDays(lease, landlordOpposed: true));
+    }
+
+    [Fact]
+    public void ContractEnergyCertificate_RequiresNumberClassAndCurrentValidity()
+    {
+        var today = DateTime.UtcNow.Date;
+        LeaseValidator.ValidateEnergyCertificate("SCE-123", "B", today);
+        Assert.Throws<InvalidOperationException>(() => LeaseValidator.ValidateEnergyCertificate(null, "B", today));
+        Assert.Throws<InvalidOperationException>(() => LeaseValidator.ValidateEnergyCertificate("SCE-123", " ", today));
+        Assert.Throws<InvalidOperationException>(() => LeaseValidator.ValidateEnergyCertificate("SCE-123", "B", today.AddDays(-1)));
+        Assert.Throws<InvalidOperationException>(() => LeaseValidator.ValidateEnergyCertificate("SCE-123", "B", null));
     }
 }

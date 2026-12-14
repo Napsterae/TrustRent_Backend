@@ -17,6 +17,7 @@ using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Contracts.DTOs;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
 using TrustRent.Shared.Security;
@@ -154,8 +155,34 @@ public static class AdminLeasingEndpoints
                 : Results.Ok(ledger);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead));
 
+        // Record external service of the warning separately from service of the resolution.
+        leases.MapPost("/{id:guid}/late-payment-notice", async (Guid id, [FromBody] BreachNotice notice,
+            LeasingDbContext db, [FromServices] IArrearsService arrears, IAuditLogService audit, HttpContext ctx) =>
+        {
+            var lease = await db.Leases.FindAsync(id);
+            if (lease == null) return Results.NotFound();
+            if (lease.Status != LeaseStatus.Active || string.IsNullOrWhiteSpace(notice.Reference)
+                || notice.Reference.Length > 200 || notice.ServedOn > DateOnly.FromDateTime(DateTime.UtcNow))
+                return Results.BadRequest(new { error = "Verifique o contrato, a data e a referência do aviso de receção." });
+
+            var ledger = await arrears.GetArrearsLedgerAsync(id);
+            var served = notice.ServedOn.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+            if (ledger == null || ledger.PendingBreachResolution != null
+                || ledger.LateEvents.Count(e => e.GraceDeadline < served) < 3
+                || ledger.RegisteredNoticeSentAt >= served)
+                return Results.BadRequest(new { error = "O aviso tem de ser posterior ao terceiro atraso e ao último aviso registado." });
+
+            var before = lease.RegisteredLatePaymentNoticeSentAt;
+            lease.RegisteredLatePaymentNoticeSentAt = served;
+            lease.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+            await audit.WriteAsync(GetAdminId(ctx), "lease.record_late_notice", "Lease", id.ToString(),
+                JsonSerializer.Serialize(before), JsonSerializer.Serialize(notice), "Art. 1083.º n.º 6 CC", ctx);
+            return Results.Ok(new { lease.RegisteredLatePaymentNoticeSentAt });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesTerminate));
+
         // POST /api/admin/leases/{id}/request-breach-resolution — Admin initiates breach resolution (Art. 1083.º CC)
-        leases.MapPost("/{id:guid}/request-breach-resolution", async (Guid id, [FromBody] ReasonRequest? req, [FromServices] IArrearsService arrearsService, IAuditLogService audit, HttpContext ctx) =>
+        leases.MapPost("/{id:guid}/request-breach-resolution", async (Guid id, [FromBody] RequestBreachResolutionDto? req, [FromServices] IArrearsService arrearsService, IAuditLogService audit, HttpContext ctx) =>
         {
             var adminId = GetAdminId(ctx);
             var ipAddress = IpHashHelper.Hash(ctx.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
@@ -163,13 +190,17 @@ public static class AdminLeasingEndpoints
 
             try
             {
+                if (req?.Ground is not (null or "LateFrequency" or "ArrearsMonths"))
+                    return Results.BadRequest(new { error = "Fundamento de resolução inválido." });
+                var ground = req?.Ground == "LateFrequency" ? BreachResolutionGround.LateFrequency : BreachResolutionGround.ArrearsMonths;
                 var request = await arrearsService.RequestBreachResolutionAsync(
-                    id, adminId, req?.Reason, ipAddress, userAgent, isAdmin: true);
+                    id, adminId, req?.Reason, ipAddress, userAgent, isAdmin: true, ground, req?.Notice);
 
                 await audit.WriteAsync(adminId, "lease.request_breach_resolution", "Lease", id.ToString(), null,
                     JsonSerializer.Serialize(new
                     {
                         request.Id,
+                        req!.Notice,
                         request.Status,
                         request.CureDeadline,
                         request.ProposedTerminationDate,
@@ -217,39 +248,29 @@ public static class AdminLeasingEndpoints
             catch (InvalidOperationException e) { return Results.BadRequest(new { error = e.Message }); }
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsManualMarkPaid));
 
-        // GET /api/admin/leases/overdue — Active leases with no current-month rent,
+        // GET /api/admin/leases/overdue — Active leases with unpaid overdue periods,
         // enriched with the arrears ledger (months in mora, Art. 1041.º CC)
         leases.MapGet("/overdue", async (LeasingDbContext db, [FromServices] IArrearsService arrearsService) =>
         {
             var today = DateTime.UtcNow.Date;
-            var currentMonthStart = new DateTime(today.Year, today.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-
-            // Find active leases where no Succeeded MonthlyRent payment exists for the current billing period
             var activeLeases = await db.Leases
                 .Where(l => l.Status == LeaseStatus.Active && l.EndDate > today)
                 .ToListAsync();
 
             var leaseIds = activeLeases.Select(l => l.Id).ToList();
-            var paidLeaseIds = await db.Payments
-                .Where(p => leaseIds.Contains(p.LeaseId)
-                    && p.Type == PaymentType.MonthlyRent
-                    && p.CreatedAt >= currentMonthStart
-                    && p.Status == PaymentStatus.Succeeded)
-                .Select(p => p.LeaseId)
-                .Distinct()
-                .ToListAsync();
-
             // Arrears ledger inputs: all monthly rent payments for the active leases
             var monthlyPayments = await db.Payments
                 .Where(p => leaseIds.Contains(p.LeaseId) && p.Type == PaymentType.MonthlyRent)
                 .ToListAsync();
 
+            var increases = (await db.RentIncreaseRequests.AsNoTracking()
+                .Where(r => leaseIds.Contains(r.LeaseId) && r.Applied).ToListAsync()).ToLookup(r => r.LeaseId);
+            var paymentsByLease = monthlyPayments.ToLookup(p => p.LeaseId);
             var overdueLeases = activeLeases
-                .Where(l => !paidLeaseIds.Contains(l.Id))
                 .Select(l =>
                 {
                     var ledger = arrearsService.ComputeLedger(
-                        l, monthlyPayments.Where(p => p.LeaseId == l.Id).ToList(), today);
+                        l, paymentsByLease[l.Id].ToList(), today, increases[l.Id].ToList());
                     return new
                     {
                         l.Id,
@@ -261,7 +282,9 @@ public static class AdminLeasingEndpoints
                         l.EndDate,
                         l.CoTenantId,
                         DaysSinceStart = (today - l.StartDate).Days,
-                        DueDay = l.StartDate.Day,
+                        OldestUnpaidDate = ledger.UnpaidMonths.FirstOrDefault()?.DueDate,
+                        DueDay = ledger.UnpaidMonths.FirstOrDefault()?.DueDate.Day,
+                        OutstandingAmount = ledger.UnpaidMonths.Sum(m => m.Amount),
                         ArrearsMonths = ledger.CumulativeUnpaidMonths,
                         LateMonths = ledger.LateUnpaidMonths,
                         ArrearsAmount = ledger.TotalArrearsAmount,
@@ -270,6 +293,8 @@ public static class AdminLeasingEndpoints
                         CureUsed = ledger.CureUsed
                     };
                 })
+                .Where(l => l.OldestUnpaidDate < today)
+                .OrderBy(l => l.OldestUnpaidDate)
                 .ToList();
 
             return Results.Ok(new { total = overdueLeases.Count, items = overdueLeases });
@@ -487,14 +512,15 @@ public static class AdminLeasingEndpoints
             var lease = await db.Leases.AsNoTracking().FirstOrDefaultAsync(l => l.Id == payment.LeaseId);
 
             // Find retry history — all payments for the same lease+tenant+billing period
-            var periodStart = new DateTime(payment.CreatedAt.Year, payment.CreatedAt.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-            var periodEnd = periodStart.AddMonths(1);
-            var retryHistory = await db.Payments
+            var periodStart = RentSchedule.BillingPeriod(payment);
+            var attempts = await db.Payments.AsNoTracking()
                 .Where(p => p.LeaseId == payment.LeaseId && p.TenantId == payment.TenantId
-                    && p.Type == PaymentType.MonthlyRent && p.CreatedAt >= periodStart && p.CreatedAt < periodEnd)
-                .OrderBy(p => p.CreatedAt)
+                    && p.Type == PaymentType.MonthlyRent)
+                .OrderBy(p => p.CreatedAt).ToListAsync();
+            var retryHistory = attempts.Where(p => payment.Type == PaymentType.MonthlyRent
+                    && RentSchedule.BillingPeriod(p) == periodStart)
                 .Select(p => new { p.Id, p.Status, p.Amount, p.RetryAttempt, p.FailureReason, p.CreatedAt, p.PaidAt })
-                .ToListAsync();
+                .ToList();
 
             return Results.Ok(new
             {
@@ -655,7 +681,7 @@ public static class AdminLeasingEndpoints
             try
             {
                 var result = await paymentService.CreateMonthlyRentPaymentAsync(
-                    payment.LeaseId, payment.TenantId, payment.CreatedAt.Date, nextAttempt, customAmount);
+                    payment.LeaseId, payment.TenantId, RentSchedule.BillingPeriod(payment), nextAttempt, customAmount);
 
                 // Update the original failed payment's RetryAttempt so the failed-payments list
                 // reflects the correct attempt count and exhaustion status.

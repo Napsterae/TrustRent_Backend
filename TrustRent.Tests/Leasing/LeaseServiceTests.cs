@@ -349,6 +349,8 @@ public class LeaseServiceTests
             TenantId = tenantId,
             LandlordId = landlordId,
             DurationMonths = lease.DurationMonths,
+            EnergyClass = "B", EnergyCertificateNumber = "SCE-123456",
+            EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
         });
         _catalogAccessMock.Setup(c => c.UpdateApplicationStatusAsync(
             lease.ApplicationId,
@@ -593,6 +595,8 @@ public class LeaseServiceTests
             DurationMonths = durationMonths,
             Status = (int)ApplicationStatus.Accepted,
             Price = price,
+            EnergyClass = "B", EnergyCertificateNumber = "SCE-123456",
+            EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
             Deposit = price,
             AdvanceRentMonths = 0,
             LeaseRegime = leaseRegime,
@@ -744,7 +748,7 @@ public class LeaseServiceTests
     }
 
     [Fact]
-    public async Task InitiateLeaseProcedureAsync_PriorLeaseEndedMoreThan5YearsAgo_NoRentCap()
+    public async Task InitiateLeaseProcedureAsync_PriorLeaseSignedBeforeStatutoryWindow_NoRentCap()
     {
         var (service, context) = CreateService();
         var propertyId = Guid.NewGuid();
@@ -761,8 +765,8 @@ public class LeaseServiceTests
             Status = LeaseStatus.Expired,
             MonthlyRent = 500m,
             DurationMonths = 12,
-            StartDate = DateTime.UtcNow.AddYears(-7),
-            EndDate = DateTime.UtcNow.AddYears(-5).AddDays(-10)
+            StartDate = new DateTime(2018, 10, 6),
+            EndDate = new DateTime(2023, 10, 6)
         });
         await context.SaveChangesAsync();
 
@@ -780,7 +784,7 @@ public class LeaseServiceTests
     }
 
     [Fact]
-    public async Task InitiateLeaseProcedureAsync_PriorLeaseEndedWithin5Years_BlocksRentAbove2Percent()
+    public async Task InitiateLeaseProcedureAsync_QualifyingPriorContract_BlocksRentAbove2Percent()
     {
         var (service, context) = CreateService();
         var propertyId = Guid.NewGuid();
@@ -797,6 +801,7 @@ public class LeaseServiceTests
             ApplicationId = Guid.NewGuid(),
             Status = LeaseStatus.Expired,
             MonthlyRent = 1000m,
+            ContractSignedAt = new DateTime(2023, 10, 6),
             DurationMonths = 12,
             StartDate = new DateTime(currentYear, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             EndDate = DateTime.UtcNow.AddMonths(-1)
@@ -820,7 +825,7 @@ public class LeaseServiceTests
     }
 
     [Fact]
-    public async Task InitiateLeaseProcedureAsync_PriorLeaseEndedWithin5Years_AllowsRentWithin2Percent()
+    public async Task InitiateLeaseProcedureAsync_QualifyingPriorContract_AllowsRentWithin2Percent()
     {
         var (service, context) = CreateService();
         var propertyId = Guid.NewGuid();
@@ -837,6 +842,7 @@ public class LeaseServiceTests
             ApplicationId = Guid.NewGuid(),
             Status = LeaseStatus.TerminatedEarly,
             MonthlyRent = 1000m,
+            ContractSignedAt = new DateTime(2023, 10, 6),
             DurationMonths = 12,
             StartDate = new DateTime(currentYear, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             EndDate = DateTime.UtcNow.AddMonths(6),
@@ -875,6 +881,7 @@ public class LeaseServiceTests
             ApplicationId = Guid.NewGuid(),
             Status = LeaseStatus.Expired,
             MonthlyRent = 1000m,
+            ContractSignedAt = new DateTime(2023, 10, 6),
             DurationMonths = 24,
             StartDate = new DateTime(currentYear - 2, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             EndDate = DateTime.UtcNow.AddDays(-5)
@@ -954,6 +961,7 @@ public class LeaseServiceTests
             ApplicationId = Guid.NewGuid(),
             Status = LeaseStatus.Expired,
             MonthlyRent = 1000m,
+            ContractSignedAt = new DateTime(2023, 10, 6),
             DurationMonths = 24,
             StartDate = new DateTime(currentYear - 2, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             EndDate = DateTime.UtcNow.AddDays(-5)
@@ -1019,6 +1027,22 @@ public class LeaseServiceTests
         Assert.Equal(LeaseRegime.OpenEnded, persisted!.LeaseRegime);
         Assert.Equal(LeaseRegime.NonPermanentHousing, persisted.HousingPurpose);
 
+        context.Dispose();
+    }
+
+    [Fact]
+    public async Task NonPermanentLease_KeepsPurposeAndDoesNotAutoRenew()
+    {
+        var (service, context) = CreateService();
+        var application = CreateValidAppContext(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            durationMonths: 6, leaseRegime: LeaseRegime.NonPermanentHousing);
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(application.Id)).ReturnsAsync(application);
+        var dto = new InitiateLeaseProcedureDto { ProposedStartDate = DateTime.UtcNow.AddDays(10) };
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.InitiateLeaseProcedureAsync(application.Id, application.LandlordId, dto));
+        application.NonPermanentReason = "Formação académica";
+        var lease = await service.InitiateLeaseProcedureAsync(application.Id, application.LandlordId, dto);
+        Assert.False(lease.AllowsRenewal);
         context.Dispose();
     }
 }

@@ -41,19 +41,14 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
         // Collect rent on the same day-of-month as lease start date.
         // Handle months with fewer days: a lease starting on the 31st collects on the
         // last day of shorter months (e.g. Feb 28/29, Apr 30).
-        var daysInMonth = DateTime.DaysInMonth(today.Year, today.Month);
-
         var dueLeases = await _db.Leases
             .Where(l => l.Status == LeaseStatus.Active
                 && l.EndDate > today)
             .ToListAsync();
 
         // Filter in-memory for the day-of-month match with edge-case handling
-        var dueToday = dueLeases.Where(l =>
-        {
-            var effectiveDay = Math.Min(l.StartDate.Day, daysInMonth);
-            return effectiveDay == today.Day;
-        }).ToList();
+        var dueToday = dueLeases.Where(l => RentSchedule.IsBillable(l, today)
+            && RentSchedule.DueDate(l, today) == today).ToList();
 
         _logger.LogInformation("Found {Count} leases due for rent collection (of {Total} active leases)",
             dueToday.Count, dueLeases.Count);
@@ -62,17 +57,10 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
         {
             try
             {
-                if (lease.TenantSharePercentage.HasValue && lease.CoTenantId.HasValue)
+                foreach (var (tenantId, amount) in RentSchedule.GetExpectedPayers(lease, lease.MonthlyRent))
                 {
-                    // Split payment: charge each tenant their share
-                    var tenantAmount = lease.MonthlyRent * (lease.TenantSharePercentage.Value / 100m);
-                    var coTenantAmount = lease.MonthlyRent - tenantAmount;
-                    await _paymentService.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, today, 0, tenantAmount);
-                    await _paymentService.CreateMonthlyRentPaymentAsync(lease.Id, lease.CoTenantId.Value, today, 0, coTenantAmount);
-                }
-                else
-                {
-                    await _paymentService.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, today);
+                    if (amount > 0)
+                        await _paymentService.CreateMonthlyRentPaymentAsync(lease.Id, tenantId, today, 0, amount);
                 }
             }
             catch (Exception ex)

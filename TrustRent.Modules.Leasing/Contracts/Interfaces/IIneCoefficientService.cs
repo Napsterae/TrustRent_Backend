@@ -18,5 +18,5 @@ public interface IIneCoefficientService
     decimal GetCurrentCoefficient();
 
     /// <summary>Calcula o coeficiente acumulado para os últimos N anos sem aumento (máx. 3).</summary>
-    (decimal coefficient, string details) GetAccumulatedCoefficient(int lastIncreaseYear);
+    (decimal coefficient, string details) GetAccumulatedCoefficient(int lastIncreaseYear, int? effectiveYear = null);
 }

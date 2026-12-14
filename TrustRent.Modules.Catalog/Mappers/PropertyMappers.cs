@@ -97,7 +97,7 @@ public static class PropertyMappers
             AcceptsGuarantor = dto.HasOfficialContract,
             GuarantorPolicyNote = null,
             LeaseRegime = Enum.TryParse<LeaseRegime>(dto.LeaseRegime, out var regime) ? regime : null,
-            AllowsRenewal = true,
+            AllowsRenewal = regime == LeaseRegime.PermanentHousing,
             NonPermanentReason = dto.NonPermanentReason,
         };
     }
@@ -166,7 +166,7 @@ public static class PropertyMappers
         property.AcceptsGuarantor = dto.HasOfficialContract;
         property.GuarantorPolicyNote = null;
         property.LeaseRegime = Enum.TryParse<LeaseRegime>(dto.LeaseRegime, out var regime2) ? regime2 : null;
-        property.AllowsRenewal = true;
+        property.AllowsRenewal = property.LeaseRegime == LeaseRegime.PermanentHousing;
         property.NonPermanentReason = dto.NonPermanentReason;
     }
 
@@ -186,7 +186,8 @@ public static class PropertyMappers
             hasSubmittedApplication,
             hasActiveApplication,
             existingApplicationId,
-            existingApplicationStatus
+            existingApplicationStatus,
+            p.EnergyClass
         );
     }
 

@@ -94,5 +94,6 @@ public record PropertySearchDto(
     bool HasSubmittedApplication,
     bool HasActiveApplication,
     Guid? ExistingApplicationId,
-    string? ExistingApplicationStatus
+    string? ExistingApplicationStatus,
+    string? EnergyClass = null
 );

@@ -55,7 +55,9 @@ public class PropertyRepository : IPropertyRepository
         // Apenas listamos imóveis públicos, ativos e realmente disponíveis para arrendamento.
         var q = _context.Properties
             .Include(p => p.Images)
-            .Where(p => p.IsPublic && !p.IsUnderMaintenance && !p.IsBlocked && p.TenantId == null);
+            .Where(p => p.IsPublic && !p.IsUnderMaintenance && !p.IsBlocked && p.TenantId == null
+                && !string.IsNullOrWhiteSpace(p.EnergyClass) && !string.IsNullOrWhiteSpace(p.EnergyCertificateNumber)
+                && p.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date);
 
         if (excludedPropertyIds is { Count: > 0 })
             q = q.Where(p => !excludedPropertyIds.Contains(p.Id));

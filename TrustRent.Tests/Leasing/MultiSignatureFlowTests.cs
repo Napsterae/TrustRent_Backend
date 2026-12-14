@@ -48,6 +48,8 @@ public class MultiSignatureFlowTests
             AdvanceRentMonths = 0,
             LeaseRegime = LeaseRegime.PermanentHousing,
             HasOfficialContract = false,
+            EnergyClass = "B", EnergyCertificateNumber = "SCE-123456",
+            EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
             CoTenantUserId = coTenant,
             GuarantorUserId = guarantor,
             GuarantorRecordId = guarantor.HasValue ? Guid.NewGuid() : null

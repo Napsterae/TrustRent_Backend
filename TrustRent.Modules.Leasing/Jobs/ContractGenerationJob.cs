@@ -50,6 +50,7 @@ public class ContractGenerationJob : IContractGenerationJob
             var appContext = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId)
                 ?? throw new KeyNotFoundException("Candidatura associada não encontrada.");
 
+            Services.LeaseValidator.ValidateEnergyCertificate(appContext.EnergyCertificateNumber, appContext.EnergyClass, appContext.EnergyCertificateExpiryDate);
             var landlordProfile = await _userService.GetProfileAsync(lease.LandlordId);
             var tenantProfile = await _userService.GetProfileAsync(lease.TenantId);
 
@@ -89,6 +90,8 @@ public class ContractGenerationJob : IContractGenerationJob
                 UsageLicenseNumber = appContext.UsageLicenseNumber,
                 UsageLicenseDate = appContext.UsageLicenseDate,
                 UsageLicenseIssuer = appContext.UsageLicenseIssuer,
+                NonPermanentReason = appContext.NonPermanentReason,
+                UsageLicensePre1951Exempt = appContext.UsageLicensePre1951Exempt,
                 EnergyCertificateNumber = appContext.EnergyCertificateNumber,
                 EnergyClass = appContext.EnergyClass
             };

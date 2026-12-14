@@ -184,28 +184,28 @@ public class LeaseEndpointsIntegrationTests
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains("inválido", body);
         harness.ArrearsService.Verify(
-            s => s.RequestBreachResolutionAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<BreachResolutionGround>()),
+            s => s.RequestBreachResolutionAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<BreachResolutionGround>(), It.IsAny<BreachNotice?>()),
             Times.Never);
     }
 
     [Fact]
-    public async Task RequestBreachResolution_AbsentBody_SucceedsWithNullReason()
+    public async Task RequestBreachResolution_AbsentBody_RejectsMissingFormalNotice()
     {
         var userId = Guid.NewGuid();
         var leaseId = Guid.NewGuid();
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(userId);
         harness.ArrearsService
-            .Setup(s => s.RequestBreachResolutionAsync(leaseId, userId, null, It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths))
-            .ReturnsAsync(new LeaseTerminationRequest { Id = Guid.NewGuid(), LeaseId = leaseId });
+            .Setup(s => s.RequestBreachResolutionAsync(leaseId, userId, null, It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths, null))
+            .ThrowsAsync(new InvalidOperationException("Comprovativo em falta."));
 
         var response = await harness.Client.PostAsync(
             $"/api/leases/{leaseId}/request-breach-resolution",
             content: null);
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         harness.ArrearsService.Verify(
-            s => s.RequestBreachResolutionAsync(leaseId, userId, null, It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths),
+            s => s.RequestBreachResolutionAsync(leaseId, userId, null, It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths, null),
             Times.Once);
     }
 
@@ -216,17 +216,18 @@ public class LeaseEndpointsIntegrationTests
         var leaseId = Guid.NewGuid();
 
         await using var harness = await LeaseEndpointHarness.CreateAsync(userId);
+        var notice = new BreachNotice("AR-123", DateOnly.FromDateTime(DateTime.UtcNow));
         harness.ArrearsService
-            .Setup(s => s.RequestBreachResolutionAsync(leaseId, userId, "Três rendas em mora", It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths))
+            .Setup(s => s.RequestBreachResolutionAsync(leaseId, userId, "Três rendas em mora", It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths, notice))
             .ReturnsAsync(new LeaseTerminationRequest { Id = Guid.NewGuid(), LeaseId = leaseId });
 
         var response = await harness.Client.PostAsJsonAsync(
             $"/api/leases/{leaseId}/request-breach-resolution",
-            new { reason = "Três rendas em mora" });
+            new { reason = "Três rendas em mora", notice });
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         harness.ArrearsService.Verify(
-            s => s.RequestBreachResolutionAsync(leaseId, userId, "Três rendas em mora", It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths),
+            s => s.RequestBreachResolutionAsync(leaseId, userId, "Três rendas em mora", It.IsAny<string?>(), It.IsAny<string?>(), false, BreachResolutionGround.ArrearsMonths, notice),
             Times.Once);
     }
 
@@ -261,7 +262,7 @@ public class LeaseEndpointsIntegrationTests
         Assert.NotNull(payload);
         Assert.Equal(10200m, payload!.RootElement.GetProperty("indemnificationAmount").GetDecimal()); // 12 × 850
         Assert.True(payload.RootElement.GetProperty("indemnificationRequired").GetBoolean());
-        Assert.Equal(180, payload.RootElement.GetProperty("requiredNoticeDays").GetInt32());
+        Assert.Equal((DateTime.UtcNow.Date.AddMonths(6) - DateTime.UtcNow.Date).Days, payload.RootElement.GetProperty("requiredNoticeDays").GetInt32());
         Assert.Equal("Pending", payload.RootElement.GetProperty("status").GetString());
 
         var proposed = payload.RootElement.GetProperty("proposedTerminationDate").GetDateTime();
@@ -454,7 +455,7 @@ public class LeaseEndpointsIntegrationTests
         Assert.NotNull(payload);
         var root = payload!.RootElement;
         Assert.False(root.GetProperty("canTerminateNow").GetBoolean());
-        Assert.Equal(120, root.GetProperty("requiredNoticeDays").GetInt32());
+        Assert.Equal(60, root.GetProperty("requiredNoticeDays").GetInt32());
         Assert.True(root.GetProperty("isOpenEnded").GetBoolean());
         Assert.Equal("OpenEnded", root.GetProperty("durationType").GetString());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("leaseEndDate").ValueKind);
@@ -464,7 +465,7 @@ public class LeaseEndpointsIntegrationTests
     }
 
     [Fact]
-    public async Task GetEarlyTerminationInfo_OpenEndedAfter6Months_ReturnsCanTerminateAnd120NoticeDays()
+    public async Task GetEarlyTerminationInfo_OpenEndedAfter6Months_ReturnsCanTerminateAnd60NoticeDays()
     {
         var landlordId = Guid.NewGuid();
         var tenantId = Guid.NewGuid();
@@ -483,7 +484,7 @@ public class LeaseEndpointsIntegrationTests
         Assert.NotNull(payload);
         var root = payload!.RootElement;
         Assert.True(root.GetProperty("canTerminateNow").GetBoolean());
-        Assert.Equal(120, root.GetProperty("requiredNoticeDays").GetInt32());
+        Assert.Equal(60, root.GetProperty("requiredNoticeDays").GetInt32());
         Assert.True(root.GetProperty("isOpenEnded").GetBoolean());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("leaseEndDate").ValueKind);
     }
@@ -522,7 +523,7 @@ public class LeaseEndpointsIntegrationTests
         await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
             leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
-            durationMonths: 0, startDate: DateTime.UtcNow.AddMonths(-8), allowsRenewal: false);
+            durationMonths: 0, startDate: DateTime.UtcNow.AddMonths(-14), allowsRenewal: false);
 
         var response = await harness.Client.PostAsJsonAsync(
             $"/api/leases/{leaseId}/request-early-termination",
@@ -547,9 +548,9 @@ public class LeaseEndpointsIntegrationTests
         await using var harness = await LeaseEndpointHarness.CreateAsync(tenantId);
         await harness.SeedActiveLeaseAsync(leaseId, landlordId, tenantId, 900m,
             leaseRegime: LeaseRegime.OpenEnded, housingPurpose: LeaseRegime.PermanentHousing,
-            durationMonths: 0, startDate: DateTime.UtcNow.AddMonths(-8), allowsRenewal: false);
+            durationMonths: 0, startDate: DateTime.UtcNow.AddMonths(-14), allowsRenewal: false);
 
-        var proposed = DateTime.UtcNow.Date.AddDays(120);
+        var proposed = TrustRent.Modules.Leasing.Services.LeaseValidator.MonthEnd(DateTime.UtcNow.Date.AddDays(120));
         var response = await harness.Client.PostAsJsonAsync(
             $"/api/leases/{leaseId}/request-early-termination",
             new { reason = "Mudança de emprego", proposedTerminationDate = proposed });
@@ -606,6 +607,7 @@ public class LeaseEndpointsIntegrationTests
                 Deposit = deposit,
                 DurationMonths = 12,
                 LeaseRegime = LeaseRegime.PermanentHousing,
+                AllowsRenewal = true,
                 StartDate = DateTime.UtcNow.AddMonths(-11),
                 EndDate = DateTime.UtcNow.AddMonths(1),
                 CreatedAt = DateTime.UtcNow.AddMonths(-11)

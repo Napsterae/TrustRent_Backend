@@ -82,7 +82,7 @@ public class MonthlyRentCollectionTests
             TenantId = tenantId ?? Guid.NewGuid(),
             LandlordId = landlordId ?? Guid.NewGuid(),
             CoTenantId = null,
-            StartDate = DateTime.UtcNow.AddDays(-30),
+            StartDate = DateTime.UtcNow.AddMonths(-1),
             EndDate = DateTime.UtcNow.AddYears(1),
             MonthlyRent = 850m,
             Status = LeaseStatus.Active,

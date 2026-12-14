@@ -45,7 +45,7 @@ public class LeaseTerminationRequest
 
     /// <summary>
     /// Prazo de sanação (Art. 1084.º CC): 1 mês a contar da comunicação da resolução.
-    /// Se o inquilino pagar rendas + indemnização de 20% dentro do prazo, a resolução é sanada.
+    /// Applies to non-payment under Article 1083(3), excluding repeated delays under (4).
     /// </summary>
     public DateTime? CureDeadline { get; set; }
     public DateTime? CuredAt { get; set; }

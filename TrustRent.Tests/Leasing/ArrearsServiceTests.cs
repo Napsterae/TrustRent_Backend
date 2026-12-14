@@ -26,6 +26,8 @@ public class ArrearsServiceTests
 {
     private readonly Mock<INotificationService> _notificationMock = new();
 
+    private static BreachNotice FormalNotice => new("AR-123", DateOnly.FromDateTime(DateTime.UtcNow));
+
     private static LeasingDbContext CreateContext()
     {
         var options = new DbContextOptionsBuilder<LeasingDbContext>()
@@ -39,8 +41,7 @@ public class ArrearsServiceTests
         int graceDays = 8,
         decimal indemnityPercent = 20m,
         bool indemnityEnabled = true,
-        int resolutionArrearsMonths = 3,
-        int cureDays = 30)
+        int resolutionArrearsMonths = 3)
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -48,8 +49,7 @@ public class ArrearsServiceTests
                 ["Lease:RentGraceDays"] = graceDays.ToString(),
                 ["Lease:LatePaymentIndemnityPercent"] = indemnityPercent.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["Lease:LatePaymentIndemnityEnabled"] = indemnityEnabled.ToString(),
-                ["Lease:BreachResolutionArrearsMonths"] = resolutionArrearsMonths.ToString(),
-                ["Lease:BreachCureDays"] = cureDays.ToString()
+                ["Lease:BreachResolutionArrearsMonths"] = resolutionArrearsMonths.ToString()
             })
             .Build();
 
@@ -132,7 +132,7 @@ public class ArrearsServiceTests
 
         var period = Assert.Single(ledger.UnpaidMonths);
         Assert.Equal("2026-02", period.Period);
-        Assert.Equal(0, period.DaysOverdue);
+        Assert.Equal(8, period.DaysOverdue);
         Assert.False(period.IsLate);
     }
 
@@ -248,7 +248,8 @@ public class ArrearsServiceTests
         Assert.Equal(3, ledger.ConsecutiveMissedMonths);
         Assert.Equal(2250m, ledger.TotalArrearsAmount);
         Assert.Equal(450m, ledger.IndemnityAmount); // 20% of 2250
-        Assert.True(ledger.IsResolutionEligible);
+        Assert.False(ledger.IsResolutionEligible);
+        Assert.True(service.ComputeLedger(lease, Array.Empty<Payment>(), new DateTime(2026, 5, 1)).IsResolutionEligible);
         Assert.Equal(3, ledger.UnpaidMonths.Count);
         Assert.Equal(new[] { "2026-02", "2026-03", "2026-04" }, ledger.UnpaidMonths.Select(m => m.Period).ToArray());
         Assert.All(ledger.UnpaidMonths, m => Assert.Equal(750m, m.Amount));
@@ -309,15 +310,15 @@ public class ArrearsServiceTests
     }
 
     [Fact]
-    public async Task RequestBreachResolution_AtExactlyThreeLateMonths_CreatesBreachRequestWithEvidence()
+    public async Task RequestBreachResolution_AfterThreeElapsedMonths_CreatesBreachRequestWithEvidence()
     {
         using var db = CreateContext();
         var service = CreateService(db);
         var today = DateTime.UtcNow.Date;
-        // 3 billable months all past the 8-day grace period:
-        // StartDate = (today - 10 days) minus 3 months -> billable months at -2m, -1m, 0m (all >= 10 days overdue!)
+        // 4 billable months all past the 8-day grace period:
+        // StartDate = (today - 10 days) minus 4 months -> billable months at -3m, -2m, -1m, 0m (all >= 10 days overdue!)
         var dueAnchor = today.AddDays(-10);
-        var startDate = new DateTime(dueAnchor.AddMonths(-3).Year, dueAnchor.AddMonths(-3).Month,
+        var startDate = new DateTime(dueAnchor.AddMonths(-4).Year, dueAnchor.AddMonths(-4).Month,
             Math.Min(dueAnchor.Day, 28), 0, 0, 0, DateTimeKind.Utc);
         var lease = CreateActiveLease(startDate, 1000m);
         db.Leases.Add(lease);
@@ -325,24 +326,25 @@ public class ArrearsServiceTests
 
         var ledger = await service.GetArrearsLedgerAsync(lease.Id);
         Assert.NotNull(ledger);
-        Assert.Equal(3, ledger!.LateUnpaidMonths);
+        Assert.Equal(4, ledger!.LateUnpaidMonths);
         Assert.True(ledger.IsResolutionEligible);
         Assert.False(ledger.CureUsed);
         Assert.Null(ledger.CureDeadline);
 
-        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Rendas em atraso", "ip", "ua");
+        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Rendas em atraso", "ip", "ua", notice: FormalNotice);
 
         Assert.Equal("BreachResolution", req.TerminationType);
         Assert.Equal("Pending", req.Status);
         Assert.NotNull(req.CureDeadline);
-        Assert.Equal(600m, req.IndemnificationAmount); // 20% of 3 * 1000
-        Assert.True(req.IndemnificationRequired);
+        Assert.Equal(req.RequestedAt.Date.AddMonths(1), req.CureDeadline.Value.Date);
+        Assert.Null(req.IndemnificationAmount);
+        Assert.False(req.IndemnificationRequired);
         Assert.False(string.IsNullOrWhiteSpace(req.ArrearsEvidence));
 
         using var evidenceDoc = JsonDocument.Parse(req.ArrearsEvidence!);
-        Assert.Equal(3, evidenceDoc.RootElement.GetProperty("LateMonths").GetInt32());
-        Assert.Equal(3000m, evidenceDoc.RootElement.GetProperty("TotalArrears").GetDecimal());
-        Assert.Equal(3, evidenceDoc.RootElement.GetProperty("Months").GetArrayLength());
+        Assert.Equal(4, evidenceDoc.RootElement.GetProperty("LateMonths").GetInt32());
+        Assert.Equal(4000m, evidenceDoc.RootElement.GetProperty("TotalArrears").GetDecimal());
+        Assert.Equal(4, evidenceDoc.RootElement.GetProperty("Months").GetArrayLength());
 
         var afterLedger = await service.GetArrearsLedgerAsync(lease.Id);
         Assert.Equal(req.CureDeadline, afterLedger!.CureDeadline);
@@ -360,19 +362,19 @@ public class ArrearsServiceTests
         var service = CreateService(db);
         var today = DateTime.UtcNow.Date;
         var dueAnchor = today.AddDays(-10);
-        var startDate = new DateTime(dueAnchor.AddMonths(-3).Year, dueAnchor.AddMonths(-3).Month,
+        var startDate = new DateTime(dueAnchor.AddMonths(-4).Year, dueAnchor.AddMonths(-4).Month,
             Math.Min(dueAnchor.Day, 28), 0, 0, 0, DateTimeKind.Utc);
         var lease = CreateActiveLease(startDate, 800m);
         db.Leases.Add(lease);
         await db.SaveChangesAsync();
 
-        var breachReq = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua");
+        var breachReq = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
 
         // Cannot cure while arrears are still unpaid
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.CureBreachResolutionAsync(lease.Id, lease.TenantId, "ip", "ua"));
 
-        // Pay all 3 billable months
+        // Pay all billable months
         var ledgerBeforeCure = await service.GetArrearsLedgerAsync(lease.Id);
         foreach (var m in ledgerBeforeCure!.UnpaidMonths)
         {
@@ -421,13 +423,13 @@ public class ArrearsServiceTests
         var service = CreateService(db);
         var today = DateTime.UtcNow.Date;
         var dueAnchor = today.AddDays(-10);
-        var startDate = new DateTime(dueAnchor.AddMonths(-3).Year, dueAnchor.AddMonths(-3).Month,
+        var startDate = new DateTime(dueAnchor.AddMonths(-4).Year, dueAnchor.AddMonths(-4).Month,
             Math.Min(dueAnchor.Day, 28), 0, 0, 0, DateTimeKind.Utc);
         var lease = CreateActiveLease(startDate, 900m);
         db.Leases.Add(lease);
         await db.SaveChangesAsync();
 
-        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua");
+        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
 
         // Landlord confirms off-platform payment of arrears + 20% indemnity
         await service.CureBreachResolutionAsync(
@@ -454,13 +456,13 @@ public class ArrearsServiceTests
         var service = CreateService(db);
         var today = DateTime.UtcNow.Date;
         var dueAnchor = today.AddDays(-10);
-        var startDate = new DateTime(dueAnchor.AddMonths(-3).Year, dueAnchor.AddMonths(-3).Month,
+        var startDate = new DateTime(dueAnchor.AddMonths(-4).Year, dueAnchor.AddMonths(-4).Month,
             Math.Min(dueAnchor.Day, 28), 0, 0, 0, DateTimeKind.Utc);
         var lease = CreateActiveLease(startDate, 800m);
         db.Leases.Add(lease);
         await db.SaveChangesAsync();
 
-        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua");
+        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
         req.CureDeadline = DateTime.UtcNow.AddDays(-1);
         req.ProposedTerminationDate = req.CureDeadline.Value;
         await db.SaveChangesAsync();
@@ -505,14 +507,14 @@ public class ArrearsServiceTests
         Assert.Equal(3, initialLedger!.LateUnpaidMonths);
         Assert.Equal(4, initialLedger.CumulativeUnpaidMonths);
 
-        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua");
+        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
         req.CureDeadline = DateTime.UtcNow.AddMinutes(-5);
         req.ProposedTerminationDate = req.CureDeadline.Value;
 
         // Tenant pays all 3 late months inside the cure window; current month (due today) is still within grace
         foreach (var lateMonth in initialLedger.UnpaidMonths.Where(m => m.IsLate))
         {
-            db.Payments.Add(CreateMonthlyPayment(lease, lateMonth.Year, lateMonth.Month, PaymentStatus.Succeeded, paidAt: DateTime.UtcNow));
+            db.Payments.Add(CreateMonthlyPayment(lease, lateMonth.Year, lateMonth.Month, PaymentStatus.Succeeded, paidAt: req.CureDeadline.Value.AddMinutes(-1)));
         }
         await db.SaveChangesAsync();
 
@@ -550,7 +552,7 @@ public class ArrearsServiceTests
         db.Leases.Add(leaseSelfCure);
         await db.SaveChangesAsync();
 
-        var req1 = await service.RequestBreachResolutionAsync(leaseSelfCure.Id, leaseSelfCure.LandlordId, "Mora", "ip", "ua");
+        var req1 = await service.RequestBreachResolutionAsync(leaseSelfCure.Id, leaseSelfCure.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
         var ledger1 = await service.GetArrearsLedgerAsync(leaseSelfCure.Id);
         foreach (var lateMonth in ledger1!.UnpaidMonths.Where(m => m.IsLate))
         {
@@ -567,7 +569,7 @@ public class ArrearsServiceTests
         db.Leases.Add(leaseAutoCure);
         await db.SaveChangesAsync();
 
-        var req2 = await service.RequestBreachResolutionAsync(leaseAutoCure.Id, leaseAutoCure.LandlordId, "Mora", "ip", "ua");
+        var req2 = await service.RequestBreachResolutionAsync(leaseAutoCure.Id, leaseAutoCure.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
         var ledger2 = await service.GetArrearsLedgerAsync(leaseAutoCure.Id);
         foreach (var lateMonth in ledger2!.UnpaidMonths.Where(m => m.IsLate))
         {
@@ -631,7 +633,7 @@ public class ArrearsServiceTests
     public void ComputeLedger_Frequency_EligibleAtExactly5EventsWithNoticeSent()
     {
         var lease = CreateActiveLease(new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1000m);
-        lease.RegisteredLatePaymentNoticeSentAt = new DateTime(2025, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        lease.RegisteredLatePaymentNoticeSentAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var payments = new List<Payment>();
 
         var paidMonths = new[] { (2025, 5), (2025, 6), (2025, 7), (2025, 9), (2025, 10), (2025, 11), (2026, 1) };
@@ -701,7 +703,7 @@ public class ArrearsServiceTests
             .ComputeLedger(lease, payments, asOf);
 
     [Fact]
-    public async Task UpdateLateStatesAsync_SendsRegisteredNoticeAfterThirdLateEvent_OnceOnly()
+    public async Task UpdateLateStatesAsync_RemindsLandlordWithoutClaimingRegisteredDelivery_OnceOnly()
     {
         using var db = CreateContext();
         var service = CreateService(db);
@@ -713,10 +715,10 @@ public class ArrearsServiceTests
         var asOf = new DateTime(2026, 2, 20, 8, 0, 0, DateTimeKind.Utc);
         await service.UpdateLateStatesAsync(asOf);
 
-        Assert.NotNull(lease.RegisteredLatePaymentNoticeSentAt);
+        Assert.Null(lease.RegisteredLatePaymentNoticeSentAt);
 
         var logs = await db.LegalCommunicationLogs
-            .Where(l => l.LeaseId == lease.Id && l.CommunicationType == "LatePaymentRegisteredNotice")
+            .Where(l => l.LeaseId == lease.Id && l.CommunicationType == "LatePaymentNoticeReminder")
             .ToListAsync();
         var log = Assert.Single(logs);
         Assert.False(string.IsNullOrWhiteSpace(log.ContentHash));
@@ -725,14 +727,14 @@ public class ArrearsServiceTests
         Assert.Contains("1083.º n.º 4", log.Content);
 
         _notificationMock.Verify(n => n.SendNotificationAsync(
-            It.IsAny<Guid>(), "LatePaymentRegisteredNotice", It.IsAny<string>(), lease.Id),
-            Times.Exactly(2)); // inquilino + senhorio
+            It.IsAny<Guid>(), "LatePaymentNoticeReminder", It.IsAny<string>(), lease.Id),
+            Times.Once);
 
         // Segunda execução não duplica o aviso (uma única vez por contrato).
         await service.UpdateLateStatesAsync(asOf.AddDays(1));
 
         var logsAfter = await db.LegalCommunicationLogs
-            .Where(l => l.LeaseId == lease.Id && l.CommunicationType == "LatePaymentRegisteredNotice")
+            .Where(l => l.LeaseId == lease.Id && l.CommunicationType == "LatePaymentNoticeReminder")
             .ToListAsync();
         Assert.Single(logsAfter);
     }
@@ -747,7 +749,7 @@ public class ArrearsServiceTests
         // 6 meses de faturação: 5 sem pagamento (atrasos) + mês corrente pago dentro da tolerância.
         var startDate = new DateTime(today.AddMonths(-6).Year, today.AddMonths(-6).Month, day, 0, 0, 0, DateTimeKind.Utc);
         var lease = CreateActiveLease(startDate, 1000m);
-        lease.RegisteredLatePaymentNoticeSentAt = today.AddDays(-10);
+        lease.RegisteredLatePaymentNoticeSentAt = today.AddMonths(-2);
         db.Leases.Add(lease);
         db.Payments.Add(CreateMonthlyPayment(lease, today.Year, today.Month, PaymentStatus.Succeeded, paidAt: today));
         await db.SaveChangesAsync();
@@ -759,7 +761,7 @@ public class ArrearsServiceTests
 
         var req = await service.RequestBreachResolutionAsync(
             lease.Id, lease.LandlordId, "Repetição de atrasos", "ip", "ua",
-            isAdmin: false, BreachResolutionGround.LateFrequency);
+            isAdmin: false, BreachResolutionGround.LateFrequency, FormalNotice);
 
         Assert.Equal("BreachResolution", req.TerminationType);
         Assert.Equal("Pending", req.Status);
@@ -784,7 +786,7 @@ public class ArrearsServiceTests
         // 5 meses de faturação: 4 sem pagamento + mês corrente pago = 4 atrasos (insuficiente).
         var startDate = new DateTime(today.AddMonths(-5).Year, today.AddMonths(-5).Month, day, 0, 0, 0, DateTimeKind.Utc);
         var lease = CreateActiveLease(startDate, 1000m);
-        lease.RegisteredLatePaymentNoticeSentAt = today.AddDays(-10);
+        lease.RegisteredLatePaymentNoticeSentAt = today.AddMonths(-2);
         db.Leases.Add(lease);
         db.Payments.Add(CreateMonthlyPayment(lease, today.Year, today.Month, PaymentStatus.Succeeded, paidAt: today));
         await db.SaveChangesAsync();
@@ -862,7 +864,7 @@ public class ArrearsServiceTests
         var service = CreateService(db);
         var today = DateTime.UtcNow.Date;
         var dueAnchor = today.AddDays(-10);
-        var startDate = new DateTime(dueAnchor.AddMonths(-3).Year, dueAnchor.AddMonths(-3).Month,
+        var startDate = new DateTime(dueAnchor.AddMonths(-4).Year, dueAnchor.AddMonths(-4).Month,
             Math.Min(dueAnchor.Day, 28), 0, 0, 0, DateTimeKind.Utc);
 
         var coTenantId = Guid.NewGuid();
@@ -874,7 +876,7 @@ public class ArrearsServiceTests
         await db.SaveChangesAsync();
 
         var beforeLedger = await service.GetArrearsLedgerAsync(lease.Id);
-        Assert.Equal(3, beforeLedger!.LateUnpaidMonths);
+        Assert.Equal(4, beforeLedger!.LateUnpaidMonths);
 
         // Month 1: both failed; Month 2: primary succeeded, co-tenant failed; Month 3: no payments
         var m1 = beforeLedger.UnpaidMonths[0];
@@ -917,7 +919,7 @@ public class ArrearsServiceTests
             });
         await db.SaveChangesAsync();
 
-        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua");
+        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
 
         await service.CureBreachResolutionAsync(
             lease.Id, lease.LandlordId, "ip", "ua",
@@ -935,9 +937,9 @@ public class ArrearsServiceTests
         var succeededPayments = await db.Payments
             .Where(p => p.LeaseId == lease.Id && p.Status == PaymentStatus.Succeeded)
             .ToListAsync();
-        Assert.Equal(6, succeededPayments.Count);
-        Assert.Equal(3, succeededPayments.Count(p => p.TenantId == lease.TenantId && p.Amount == 500m));
-        Assert.Equal(3, succeededPayments.Count(p => p.TenantId == coTenantId && p.Amount == 500m));
+        Assert.Equal(8, succeededPayments.Count);
+        Assert.Equal(4, succeededPayments.Count(p => p.TenantId == lease.TenantId && p.Amount == 500m));
+        Assert.Equal(4, succeededPayments.Count(p => p.TenantId == coTenantId && p.Amount == 500m));
 
         // Subsequent daily maintenance must NOT re-flag mora or re-send RentLate notifications
         _notificationMock.Invocations.Clear();
@@ -954,7 +956,7 @@ public class ArrearsServiceTests
         var service = CreateService(db);
         var today = DateTime.UtcNow.Date;
         var dueAnchor = today.AddDays(-10);
-        var startDate = new DateTime(dueAnchor.AddMonths(-3).Year, dueAnchor.AddMonths(-3).Month,
+        var startDate = new DateTime(dueAnchor.AddMonths(-4).Year, dueAnchor.AddMonths(-4).Month,
             Math.Min(dueAnchor.Day, 28), 0, 0, 0, DateTimeKind.Utc);
 
         var coTenantId = Guid.NewGuid();
@@ -964,7 +966,7 @@ public class ArrearsServiceTests
         db.Leases.Add(lease);
         await db.SaveChangesAsync();
 
-        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua");
+        var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
 
         await service.CureBreachResolutionAsync(
             lease.Id, Guid.NewGuid(), "ip", "ua",
@@ -976,7 +978,7 @@ public class ArrearsServiceTests
         Assert.False(afterLedger.IsLate);
 
         var payments = await db.Payments.Where(p => p.LeaseId == lease.Id && p.Status == PaymentStatus.Succeeded).ToListAsync();
-        Assert.Equal(3, payments.Count);
+        Assert.Equal(4, payments.Count);
         Assert.All(payments, p =>
         {
             Assert.Equal(lease.TenantId, p.TenantId);
@@ -988,5 +990,44 @@ public class ArrearsServiceTests
         Assert.Null(lease.LateSince);
         _notificationMock.Verify(n => n.SendNotificationAsync(
             It.IsAny<Guid>(), "RentLate", It.IsAny<string>(), lease.Id), Times.Never);
+    }
+
+    [Fact]
+    public void Ledger_ExcludesInitialAndFinalCredits_AndUsesHistoricalSplitRent()
+    {
+        using var db = CreateContext();
+        var lease = CreateActiveLease(new DateTime(2026, 1, 31), 1020m, 2, new DateTime(2026, 7, 31));
+        lease.CoTenantId = Guid.NewGuid();
+        lease.TenantSharePercentage = 60m;
+        var paid = CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Succeeded,
+            paidAt: new DateTime(2026, 3, 1), createdAt: new DateTime(2026, 3, 1),
+            idempotencyKey: $"rent_{lease.Id}_{lease.TenantId}_2026-02_r1");
+        paid.RentAmount = paid.Amount = 600m;
+        var increase = new RentIncreaseRequest
+        {
+            LeaseId = lease.Id, Applied = true, CurrentRent = 1000m, ProposedRent = 1020m,
+            EffectiveDate = new DateTime(2026, 4, 1)
+        };
+        var ledger = CreateService(db).ComputeLedger(lease, [paid], new DateTime(2026, 7, 31), [increase]);
+        Assert.Equal(new[] { "2026-02", "2026-03", "2026-04" }, ledger.UnpaidMonths.Select(m => m.Period));
+        Assert.Equal(28, ledger.UnpaidMonths[0].DueDate.Day);
+        Assert.Equal(400m, ledger.UnpaidMonths[0].Amount);
+        Assert.Equal(2420m, ledger.TotalArrearsAmount);
+        Assert.Equal(484m, ledger.IndemnityAmount);
+    }
+
+    [Fact]
+    public async Task BreachResolution_RequiresServiceEvidenceAndRejectsFutureDates()
+    {
+        using var db = CreateContext();
+        var lease = CreateActiveLease(DateTime.UtcNow.AddMonths(-7));
+        db.Leases.Add(lease);
+        await db.SaveChangesAsync();
+        var service = CreateService(db);
+        foreach (var notice in new BreachNotice?[] { null, FormalNotice with { Reference = " " },
+                     FormalNotice with { ServedOn = FormalNotice.ServedOn.AddDays(1) } })
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, null, null, null, notice: notice));
+        Assert.Empty(db.LeaseTerminationRequests);
     }
 }

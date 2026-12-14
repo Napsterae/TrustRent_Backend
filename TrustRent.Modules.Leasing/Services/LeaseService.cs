@@ -83,15 +83,20 @@ public class LeaseService : ILeaseService
             appContext.UsageLicenseIssuer,
             appContext.UsageLicensePre1951Exempt);
 
-        // A3: Teto de 2% à renda inicial quando o imóvel teve contrato terminado nos últimos 5 anos (Art. 34.º Lei 56/2023)
-        await ValidateNewContractRentCapAsync(appContext.PropertyId, appContext.Price);
-
-        // Art. 1076.º n.º 2 do CC (Lei 56/2023): a caução não pode exceder 2 rendas mensais.
+        LeaseValidator.ValidateEnergyCertificate(appContext.EnergyCertificateNumber, appContext.EnergyClass, appContext.EnergyCertificateExpiryDate);
+        if (!isOpenEnded && appContext.LeaseRegime == LeaseRegime.NonPermanentHousing
+            && string.IsNullOrWhiteSpace(appContext.NonPermanentReason))
+            throw new ArgumentException("Indique a finalidade do arrendamento não permanente.");
+        await ValidateNewContractRentCapAsync(appContext);
         LeaseValidator.ValidateDepositCap(appContext.Price, appContext.Deposit);
 
         var effectiveDurationMonths = isOpenEnded
             ? 0
             : LeaseValidator.NormalizeFixedTermDurationMonths(appContext.DurationMonths);
+
+        if (appContext.AdvanceRentMonths is < 0 or > 2
+            || (!isOpenEnded && appContext.AdvanceRentMonths >= effectiveDurationMonths))
+            throw new ArgumentException("As rendas antecipadas não podem exceder dois meses nem incluir o primeiro mês já pago.");
 
         var endDate = isOpenEnded
             ? Lease.OpenEndedSentinelEndDate
@@ -110,7 +115,7 @@ public class LeaseService : ILeaseService
             StartDate = dto.ProposedStartDate.ToUniversalTime(),
             EndDate = endDate,
             DurationMonths = effectiveDurationMonths,
-            AllowsRenewal = !isOpenEnded,
+            AllowsRenewal = !isOpenEnded && appContext.AllowsRenewal && appContext.LeaseRegime != LeaseRegime.NonPermanentHousing,
             MonthlyRent = appContext.Price,
             Deposit = appContext.Deposit,
             AdvanceRentMonths = appContext.AdvanceRentMonths,
@@ -221,6 +226,7 @@ public class LeaseService : ILeaseService
             ?? throw new KeyNotFoundException("Candidatura associada não encontrada.");
 
         LeaseValidator.ValidateConfirmStartDate(lease, userId, dto.StartDate);
+        LeaseValidator.ValidateEnergyCertificate(appContext.EnergyCertificateNumber, appContext.EnergyClass, appContext.EnergyCertificateExpiryDate);
 
         lease.StartDate = dto.StartDate.ToUniversalTime();
         if (lease.IsOpenEnded)
@@ -898,59 +904,43 @@ public class LeaseService : ILeaseService
             "O contrato foi aceite por todas as partes e entrou em fase de pagamento inicial.");
     }
 
-    /// <summary>
-    /// A3: Aplica o teto de 2% à renda inicial de novos contratos quando o imóvel teve um contrato
-    /// terminado nos últimos 5 anos (Art. 34.º da Lei n.º 56/2023, em vigor em nov. 2026),
-    /// acrescentando os coeficientes do INE omitidos nos últimos 3 anos.
-    /// Obras profundas certificadas (até 15%/ano, art. 34.º n.º 3) estão fora de âmbito P1
-    /// por ausência de metadados certificados no modelo Property.
-    /// </summary>
-    private async Task ValidateNewContractRentCapAsync(Guid propertyId, decimal proposedRent)
+    private async Task ValidateNewContractRentCapAsync(ApplicationContext application)
     {
         var now = DateTime.UtcNow;
-        var fiveYearsAgo = now.AddYears(-5);
+        if (now.Year > 2029) return;
+
+        var generalLimit = InitialRentLimit.GeneralLimit(application.Municipality, application.District, application.Typology);
+        if (application.Price <= generalLimit) return;
 
         var endedLeases = await _context.Leases
             .AsNoTracking()
-            .Where(l => l.PropertyId == propertyId
+            .Where(l => l.PropertyId == application.PropertyId
                 && (l.Status == LeaseStatus.Expired || l.Status == LeaseStatus.TerminatedEarly))
             .ToListAsync();
 
-        if (endedLeases.Count == 0)
+        // The property must have a qualifying contract. The last rent may
+        // come from a later contract on the same property.
+        if (!endedLeases.Any(l => InitialRentLimit.QualifyingContract(l.ContractSignedAt ?? l.StartDate)))
             return;
 
-        var mostRecentPrior = endedLeases
-            .Select(l => new
-            {
-                Lease = l,
-                EffectiveEndDate = GetEffectiveLeaseEndDate(l)
-            })
-            .OrderByDescending(x => x.EffectiveEndDate)
-            .First();
-
-        if (mostRecentPrior.EffectiveEndDate < fiveYearsAgo)
-            return;
-
-        var priorLease = mostRecentPrior.Lease;
+        var priorLease = endedLeases.OrderByDescending(GetEffectiveLeaseEndDate).First();
         var lastAppliedIncrease = await _context.RentIncreaseRequests
             .AsNoTracking()
             .Where(r => r.LeaseId == priorLease.Id && r.Applied)
             .OrderByDescending(r => r.CoefficientYear)
             .FirstOrDefaultAsync();
 
-        var lastUpdateYear = lastAppliedIncrease != null
-            ? (lastAppliedIncrease.CoefficientYear > 0
-                ? lastAppliedIncrease.CoefficientYear
-                : lastAppliedIncrease.ProcessedAt?.Year ?? priorLease.StartDate.Year)
-            : priorLease.StartDate.Year;
-        var omittedIneCoefficient = 1.0m;
-        if (lastUpdateYear < now.Year)
+        var lastUpdate = lastAppliedIncrease?.EffectiveDate ?? priorLease.StartDate;
+        var lastYear = lastAppliedIncrease?.CoefficientYear ?? lastUpdate.Year;
+        var omitted = 1m;
+        var end = GetEffectiveLeaseEndDate(priorLease);
+        for (var date = lastUpdate.AddYears(1); date < end && date <= now; date = date.AddYears(1))
         {
-            var (accumulated, _) = _ineCoefficientService.GetAccumulatedCoefficient(lastUpdateYear);
-            omittedIneCoefficient = accumulated;
+            if (date.Year <= lastYear || date < now.AddYears(-3)) continue;
+            omitted *= date.Year == 2023 ? 1.0543m : _ineCoefficientService.GetCoefficient(date.Year);
         }
 
-        LeaseValidator.ValidateNewContractRentCap(proposedRent, priorLease.MonthlyRent, omittedIneCoefficient);
+        LeaseValidator.ValidateNewContractRentCap(application.Price, priorLease.MonthlyRent, omitted);
     }
 
     private static DateTime GetEffectiveLeaseEndDate(Lease lease)

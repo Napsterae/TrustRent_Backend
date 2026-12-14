@@ -18,7 +18,8 @@ public interface IArrearsService
     /// Cálculo puro do mapa de mora a partir dos pagamentos mensais conhecidos.
     /// Usado pelo DailyMaintenanceJob e pelos endpoints admin (lista de atrasados).
     /// </summary>
-    ArrearsLedgerDto ComputeLedger(Lease lease, IReadOnlyList<Payment> monthlyPayments, DateTime asOfUtc);
+    ArrearsLedgerDto ComputeLedger(Lease lease, IReadOnlyList<Payment> monthlyPayments, DateTime asOfUtc,
+        IReadOnlyList<RentIncreaseRequest>? increases = null);
 
     /// <summary>
     /// Mantém os estados de mora atualizados: marca contratos/pagamentos em mora quando o
@@ -36,7 +37,7 @@ public interface IArrearsService
     /// </summary>
     Task<LeaseTerminationRequest> RequestBreachResolutionAsync(Guid leaseId, Guid requestedBy, string? reason,
         string? requesterIpAddress, string? requesterUserAgent, bool isAdmin = false,
-        BreachResolutionGround ground = BreachResolutionGround.ArrearsMonths);
+        BreachResolutionGround ground = BreachResolutionGround.ArrearsMonths, BreachNotice? notice = null);
 
     /// <summary>
     /// Sana a resolução por incumprimento (Art. 1084.º CC): o inquilino paga as rendas em atraso

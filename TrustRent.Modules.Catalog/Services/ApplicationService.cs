@@ -75,7 +75,9 @@ public class ApplicationService : IApplicationService
         if (!NifValidator.IsValid(tenantNif))
             throw new Exception("NIF inválido: o dígito de controlo não corresponde. Verifica os 9 dígitos.");
 
-        if (!property.IsPublic)
+        if (!property.IsPublic || property.IsBlocked || property.IsUnderMaintenance
+            || string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
+            || !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date))
             throw new Exception("Este imóvel já não está disponível para novas candidaturas.");
 
         if (property.TenantId.HasValue)
@@ -90,6 +92,9 @@ public class ApplicationService : IApplicationService
 
         if (property.LeaseRegime != LeaseRegime.OpenEnded)
         {
+            if (property.AdvanceRentMonths >= effectiveDurationMonths)
+                throw new InvalidOperationException("A duração deve incluir o primeiro mês e as rendas antecipadas.");
+
             var acceptedPeriodicities = property.AcceptedPeriodicities
                 .Select(periodicity => periodicity.DurationMonths)
                 .Distinct()

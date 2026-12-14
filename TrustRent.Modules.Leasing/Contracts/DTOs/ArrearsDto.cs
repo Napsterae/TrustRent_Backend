@@ -135,13 +135,14 @@ public class ArrearsLedgerDto
     /// <summary>Período de tolerância em dias (Art. 1041.º n.º 2 CC — 8 por defeito).</summary>
     public int GraceDays { get; set; }
 
-    /// <summary>Art. 1041.º n.º 4 CC: com rendas + indemnização em atraso, o senhorio pode recusar rendas subsequentes.</summary>
+    /// <summary>Art. 1041.º n.º 3 CC: com rendas + indemnização em atraso, o senhorio pode recusar rendas subsequentes.</summary>
     public bool LandlordMayRefuseSubsequentRent { get; set; }
 
     /// <summary>Art. 1083.º n.º 3 CC: ≥3 meses de rendas em mora = justa causa para resolução.</summary>
     public bool IsResolutionEligible { get; set; }
 
     /// <summary>Art. 1084.º CC: a sanação só pode ser usada uma vez por contrato.</summary>
+    public bool CanCure { get; set; }
     public bool CureUsed { get; set; }
     public DateTime? CureUsedAt { get; set; }
 
@@ -170,3 +171,7 @@ public class ArrearsLedgerDto
 
     public List<ArrearsPeriodDto> Periods { get; set; } = new();
 }
+
+// Reference to formal service outside the platform. Keep documents out of the free-text field.
+public record BreachNotice(string Reference, DateOnly ServedOn);
+public record RequestBreachResolutionDto(string? Reason, string? Ground, BreachNotice? Notice);
