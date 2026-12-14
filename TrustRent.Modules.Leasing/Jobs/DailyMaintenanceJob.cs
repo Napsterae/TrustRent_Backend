@@ -65,7 +65,6 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         await _reviewService.ProcessExpiredReviewsAsync();
         await ProcessTerminationRequests();
         await ProcessHousingNeedReminders();
-        await ProcessRentIncreases();
         await ProcessTaxRegistrationAlertsAsync();
 
         // ── Mora e resolução por incumprimento (Arts. 1041.º/1083.º/1084.º CC) ──
@@ -526,97 +525,6 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         }
 
         if (upcoming.Count > 0)
-            await _db.SaveChangesAsync();
-    }
-
-    /// <summary>
-    /// Processa aumentos de renda cuja data efetiva já passou e não foram contestados.
-    /// Aplica a nova renda ao contrato.
-    /// </summary>
-    private async Task ProcessRentIncreases()
-    {
-        var dueIncreases = await _db.RentIncreaseRequests
-            .Where(r => r.Status == "Pending" && r.EffectiveDate <= DateTime.UtcNow && !r.Contested)
-            .ToListAsync();
-
-        foreach (var request in dueIncreases)
-        {
-            var lease = await _db.Leases.FindAsync(request.LeaseId);
-            if (lease == null || lease.Status != LeaseStatus.Active)
-            {
-                request.Status = "Cancelled";
-                request.ProcessedAt = DateTime.UtcNow;
-                continue;
-            }
-
-            // Aplicar aumento
-            var oldRent = lease.MonthlyRent;
-            lease.MonthlyRent = request.ProposedRent;
-            lease.UpdatedAt = DateTime.UtcNow;
-
-            request.Status = "Effective";
-            request.Applied = true;
-            request.ProcessedAt = DateTime.UtcNow;
-
-            var content = $"Atualização de renda aplicada automaticamente. " +
-                $"Renda anterior: {oldRent:F2}€. Nova renda: {request.ProposedRent:F2}€ " +
-                $"(aumento de {request.IncreasePercentage}%, coeficiente {request.CoefficientApplied}).";
-
-            _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
-            {
-                LeaseId = lease.Id,
-                CommunicationType = "RentIncreaseApplied",
-                SenderId = Guid.Empty,
-                RecipientId = lease.TenantId,
-                Content = content,
-                SentAt = DateTime.UtcNow,
-                SenderIpAddress = "system",
-                ContentHash = ComputeSha256(content)
-            });
-            _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
-            {
-                LeaseId = lease.Id,
-                CommunicationType = "RentIncreaseApplied",
-                SenderId = Guid.Empty,
-                RecipientId = lease.LandlordId,
-                Content = content,
-                SentAt = DateTime.UtcNow,
-                SenderIpAddress = "system",
-                ContentHash = ComputeSha256(content)
-            });
-
-            await _notificationService.SendNotificationAsync(
-                lease.LandlordId, "RentIncreaseApplied",
-                $"A renda foi atualizada de {oldRent:F2}€ para {request.ProposedRent:F2}€.",
-                lease.Id);
-            await _notificationService.SendNotificationAsync(
-                lease.TenantId, "RentIncreaseApplied",
-                $"A renda foi atualizada de {oldRent:F2}€ para {request.ProposedRent:F2}€ a partir de hoje.",
-                lease.Id);
-
-            // Art. 1076.º n.º 2 do CC (Lei 24-D/2022): a caução não pode exceder 2 rendas mensais.
-            // Um aumento de renda nunca agrava por si só uma caução conforme, mas apanha contratos
-            // legados com caução acima do limite — avisar o senhorio em vez de quebrar o contrato.
-            if (LeaseValidator.DepositExceedsCap(lease.MonthlyRent, lease.Deposit))
-            {
-                var depositCap = LeaseValidator.MaxDepositRentMultiplier * lease.MonthlyRent;
-                var warning = $"A caução de {lease.Deposit:F2}€ excede o limite legal de 2 rendas mensais " +
-                    $"({depositCap:F2}€) após a atualização da renda (Art. 1076.º n.º 2 do Código Civil, Lei 24-D/2022). " +
-                    "A caução deve ser reduzida para manter o contrato conforme à lei.";
-
-                await _notificationService.SendNotificationAsync(
-                    lease.LandlordId, "DepositCapWarning", warning, lease.Id);
-
-                _logger.LogWarning(
-                    "Lease {LeaseId}: deposit {Deposit} exceeds legal cap {Cap} (2 x monthly rent) after rent increase to {NewRent}",
-                    lease.Id, lease.Deposit, depositCap, lease.MonthlyRent);
-            }
-
-            _logger.LogInformation("Rent increase applied for lease {LeaseId}: {OldRent}€ → {NewRent}€",
-                lease.Id, oldRent, request.ProposedRent);
-        }
-
-        if (dueIncreases.Count > 0)
             await _db.SaveChangesAsync();
     }
 

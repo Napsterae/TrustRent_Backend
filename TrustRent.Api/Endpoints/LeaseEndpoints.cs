@@ -1085,91 +1085,39 @@ public static partial class LeaseEndpoints
                 if (userId != lease.TenantId && userId != lease.LandlordId)
                     return Results.Forbid();
 
-                // Verificar último aumento
-                var lastIncrease = await db.RentIncreaseRequests
-                    .Where(r => r.LeaseId == leaseId && r.Applied)
-                    .OrderByDescending(r => r.ProcessedAt)
-                    .FirstOrDefaultAsync();
-
-                var lastIncreaseDate = lastIncrease?.ProcessedAt;
-                var referenceDate = lastIncreaseDate ?? lease.StartDate;
-                var oneYearAfter = referenceDate.AddYears(1);
-                var canIncreaseNow = lease.Status == LeaseStatus.Active
-                    && userId == lease.LandlordId
-                    && DateTime.UtcNow >= oneYearAfter;
-
-                string? cannotReason = null;
-                if (lease.Status != LeaseStatus.Active)
-                    cannotReason = "O contrato não está ativo.";
-                else if (userId != lease.LandlordId)
-                    cannotReason = "Apenas o senhorio pode solicitar atualização de renda.";
-                else if (DateTime.UtcNow < oneYearAfter)
-                    cannotReason = $"A atualização só é possível após {oneYearAfter:dd/MM/yyyy} (1 ano desde o início ou última atualização).";
-
-                var hasPending = await db.RentIncreaseRequests
-                    .AnyAsync(r => r.LeaseId == leaseId && (r.Status == "Pending" || r.Status == "Contested"));
-                if (hasPending)
-                {
-                    canIncreaseNow = false;
-                    cannotReason = "Já existe um pedido de aumento de renda pendente.";
-                }
-
-                // Coeficiente atual — falha explícita se o ano não tiver coeficiente configurado
-                // (nunca aplicar silenciosamente 1.0; Art. 24.º do NRAU).
-                var nextEffectiveDate = DateTime.UtcNow.AddDays(30);
-                if (nextEffectiveDate >= lease.EndDate)
-                {
-                    canIncreaseNow = false;
-                    cannotReason = "O contrato termina antes de a atualização poder produzir efeitos.";
-                }
+                var lastIncrease = await RentIncreasePolicy.LastAsync(db, leaseId);
+                var lastIncreaseDate = lastIncrease?.EffectiveDate;
+                var anchor = (lastIncreaseDate ?? lease.StartDate).Date;
+                var now = DateTime.UtcNow;
+                var nextEffectiveDate = RentIncreasePolicy.DueAfter(lease, now);
                 var currentYear = nextEffectiveDate.Year;
-                decimal currentCoeff = 0m;
-                decimal proposedRent = 0m;
-                decimal increasePercentage = 0m;
-                string? coefficientError = null;
-
+                var hasPending = await db.RentIncreaseRequests
+                    .AnyAsync(r => r.LeaseId == leaseId && RentIncreasePolicy.Open.Contains(r.Status));
+                var cannotReason = hasPending ? "Já existe um pedido em aberto." :
+                    userId != lease.LandlordId ? "Apenas o senhorio pode solicitar a atualização." :
+                    RentIncreasePolicy.BlockReason(lease, anchor, now, nextEffectiveDate);
+                decimal currentCoeff = 0m, proposedRent = 0m, increasePercentage = 0m;
+                decimal? accCoeff = null, accRent = null, accPercentage = null;
+                string? accDetails = null;
                 try
                 {
-                    currentCoeff = ineCoefficients.GetCoefficient(currentYear);
-                }
-                catch (InvalidOperationException ex)
-                {
-                    coefficientError = ex.Message;
-                    canIncreaseNow = false;
-                    cannotReason = ex.Message;
-                }
-
-                if (coefficientError == null)
-                {
+                    currentCoeff = RentIncreasePolicy.Quote(ineCoefficients, anchor, nextEffectiveDate, false).Value;
                     proposedRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, currentCoeff);
                     increasePercentage = Math.Round((currentCoeff - 1) * 100, 4);
                 }
+                catch (InvalidOperationException ex) { cannotReason ??= ex.Message; }
 
-                // Acumulação (se não aumentou nos últimos 3 anos)
-                var lastIncreaseYear = lastIncrease?.CoefficientYear ?? lease.StartDate.Year;
-                var yearsWithout = currentYear - lastIncreaseYear;
-                var canAccumulate = yearsWithout > 1;
-                decimal? accCoeff = null;
-                decimal? accRent = null;
-                decimal? accPercentage = null;
-                string? accDetails = null;
-
-                if (canAccumulate && coefficientError == null)
+                if (cannotReason == null)
                 {
                     try
                     {
-                        var (coefficient, details) = ineCoefficients.GetAccumulatedCoefficient(lastIncreaseYear, currentYear);
-                        accCoeff = coefficient;
-                        accRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, coefficient);
-                        accPercentage = Math.Round((coefficient - 1) * 100, 4);
-                        accDetails = details;
+                        var quote = RentIncreasePolicy.Quote(ineCoefficients, anchor, nextEffectiveDate, true);
+                        accCoeff = quote.Value;
+                        accDetails = quote.Details;
+                        accRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, quote.Value);
+                        accPercentage = Math.Round((quote.Value - 1) * 100, 4);
                     }
-                    catch (InvalidOperationException ex)
-                    {
-                        // Ano sem coeficiente configurado — sem no-op silencioso.
-                        canAccumulate = false;
-                        accDetails = ex.Message;
-                    }
+                    catch (InvalidOperationException ex) { accDetails = ex.Message; }
                 }
 
                 return Results.Ok(new RentIncreaseInfoDto
@@ -1181,10 +1129,12 @@ public static partial class LeaseEndpoints
                     ProposedRent = proposedRent,
                     IncreasePercentage = increasePercentage,
                     IncreaseAmount = proposedRent - lease.MonthlyRent,
-                    CanIncreaseNow = canIncreaseNow,
+                    CanIncreaseNow = cannotReason == null,
+                    EstimatedEffectiveDate = nextEffectiveDate,
+                    AgreementDeclaration = RentIncreasePolicy.Agreement,
                     CannotIncreaseReason = cannotReason,
-                    EarliestIncreaseDate = canIncreaseNow ? null : oneYearAfter,
-                    CanAccumulate = canAccumulate,
+                    EarliestIncreaseDate = anchor.AddYears(1),
+                    CanAccumulate = accCoeff.HasValue,
                     AccumulatedCoefficient = accCoeff,
                     AccumulatedProposedRent = accRent,
                     AccumulatedIncreasePercentage = accPercentage,
@@ -1196,8 +1146,7 @@ public static partial class LeaseEndpoints
 
         group.MapPost("/{leaseId:guid}/request-rent-increase",
             async (Guid leaseId, [FromBody] RequestRentIncreaseDto dto,
-                   LeasingDbContext db, IdentityDbContext identityDb, [FromServices] IIneCoefficientService ineCoefficients,
-                   INotificationService notificationService, IEmailService emailService, ICommunicationContentService communicationContentService,
+                   LeasingDbContext db, [FromServices] IIneCoefficientService ineCoefficients,
                    HttpContext httpContext, ClaimsPrincipal user) =>
             {
                 if (!TryGetUserId(user, out var userId))
@@ -1210,56 +1159,31 @@ public static partial class LeaseEndpoints
                 if (lease.Status != LeaseStatus.Active)
                     return Results.BadRequest("Apenas contratos ativos podem ter a renda atualizada.");
 
-                // Verificar 1 ano desde último aumento ou início
-                var lastIncrease = await db.RentIncreaseRequests
-                    .Where(r => r.LeaseId == leaseId && r.Applied)
-                    .OrderByDescending(r => r.ProcessedAt)
-                    .FirstOrDefaultAsync();
+                if (dto.AgreementDeclaration != RentIncreasePolicy.Agreement)
+                    return Results.BadRequest("Confirma o regime de atualização aplicável ao arrendamento.");
+                if (await db.RentIncreaseRequests.AnyAsync(r => r.LeaseId == leaseId && RentIncreasePolicy.Open.Contains(r.Status)))
+                    return Results.Conflict("Já existe um pedido de atualização em aberto.");
 
-                var referenceDate = lastIncrease?.ProcessedAt ?? lease.StartDate;
-                if (DateTime.UtcNow < referenceDate.AddYears(1))
-                    return Results.BadRequest($"A atualização só é possível após {referenceDate.AddYears(1):dd/MM/yyyy} (1 ano desde o início ou última atualização).");
+                var now = DateTime.UtcNow;
+                var anchor = (await RentIncreasePolicy.LastAsync(db, leaseId))?.EffectiveDate ?? lease.StartDate;
+                var effectiveDate = RentIncreasePolicy.DueAfter(lease, now);
+                if (RentIncreasePolicy.BlockReason(lease, anchor, now, effectiveDate) is { } blocked)
+                    return Results.BadRequest(blocked);
 
-                // Verificar pedido pendente
-                var hasPending = await db.RentIncreaseRequests
-                    .AnyAsync(r => r.LeaseId == leaseId && (r.Status == "Pending" || r.Status == "Contested"));
-                if (hasPending)
-                    return Results.BadRequest("Já existe um pedido de aumento de renda pendente.");
-
-                var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
-                var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
-
-                // Calcular coeficiente — um ano sem coeficiente configurado rejeita o pedido
-                // em vez de aplicar silenciosamente 1.0 (Art. 24.º do NRAU).
-                var effectiveDate = DateTime.UtcNow.AddDays(30);
-                if (effectiveDate >= lease.EndDate)
-                    return Results.BadRequest("O contrato termina antes de a atualização poder produzir efeitos.");
                 decimal coefficient;
                 string details;
-                bool accumulated = false;
-
                 try
                 {
-                    if (dto.UseAccumulated)
-                    {
-                        var lastYear = lastIncrease?.CoefficientYear ?? lease.StartDate.Year;
-                        (coefficient, details) = ineCoefficients.GetAccumulatedCoefficient(lastYear, effectiveDate.Year);
-                        accumulated = effectiveDate.Year - lastYear > 1;
-                    }
-                    else
-                    {
-                        coefficient = ineCoefficients.GetCoefficient(effectiveDate.Year);
-                        details = $"Coeficiente {effectiveDate.Year}: {coefficient}";
-                    }
+                    (coefficient, details) = RentIncreasePolicy.Quote(ineCoefficients, anchor.Date, effectiveDate, dto.UseAccumulated);
                 }
-                catch (InvalidOperationException ex)
-                {
-                    return Results.BadRequest(ex.Message);
-                }
+                catch (InvalidOperationException ex) { return Results.BadRequest(ex.Message); }
 
                 var newRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, coefficient);
+                if (dto.ExpectedRent != newRent || dto.ExpectedCoefficient != coefficient)
+                    return Results.Conflict("Os valores mudaram. Atualiza a página e confirma a nova proposta.");
                 var percentage = Math.Round((coefficient - 1) * 100, 4);
-                var contestDeadline = effectiveDate;
+                var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
+                var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
 
                 var request = new RentIncreaseRequest
                 {
@@ -1270,23 +1194,19 @@ public static partial class LeaseEndpoints
                     IncreasePercentage = percentage,
                     CoefficientApplied = coefficient,
                     CoefficientYear = effectiveDate.Year,
-                    AccumulatedCoefficients = accumulated,
-                    AccumulatedDetails = accumulated ? details : null,
+                    Status = "AwaitingDelivery",
+                    AgreementDeclaration = RentIncreasePolicy.Agreement,
+                    RequestedAt = now,
+                    AccumulatedCoefficients = dto.UseAccumulated,
+                    AccumulatedDetails = dto.UseAccumulated ? details : null,
                     EffectiveDate = effectiveDate,
-                    ContestationDeadline = contestDeadline,
+                    ContestationDeadline = RentIncreasePolicy.Day(now).AddDays(30),
                     RequesterIpAddress = ipAddress,
                     RequesterUserAgent = userAgent
                 };
                 db.RentIncreaseRequests.Add(request);
 
-                // Comunicação legal
-                var content = $"Atualização de renda comunicada pelo senhorio (Art. 1077.º CC / Art. 24.º NRAU). " +
-                    $"Renda atual: {lease.MonthlyRent:F2}€. Nova renda proposta: {newRent:F2}€ " +
-                    $"(aumento de {percentage}%, coeficiente {coefficient}). " +
-                    $"Data de entrada em vigor: {effectiveDate:dd/MM/yyyy}. " +
-                    $"Prazo para contestação: {contestDeadline:dd/MM/yyyy}. " +
-                    (accumulated ? $"Coeficientes acumulados: {details}." : $"Coeficiente {effectiveDate.Year}: {coefficient}.");
-
+                var content = RentIncreasePolicy.Notice(request);
                 db.LegalCommunicationLogs.Add(new LegalCommunicationLog
                 {
                     LeaseId = leaseId,
@@ -1301,32 +1221,11 @@ public static partial class LeaseEndpoints
                     ContentHash = ComputeSha256(content)
                 });
 
-                await db.SaveChangesAsync();
-
-                // Notificação ao inquilino
-                await notificationService.SendNotificationAsync(
-                    lease.TenantId, "RentIncrease",
-                    $"O senhorio comunicou uma atualização de renda de {lease.MonthlyRent:F2}€ para {newRent:F2}€ (aumento de {percentage}%). " +
-                    $"Entra em vigor a {effectiveDate:dd/MM/yyyy}. Tem até {contestDeadline:dd/MM/yyyy} para contestar.",
-                    lease.Id);
-
-                // Email ao inquilino
-                var tenantUser = await identityDb.Users.FindAsync(lease.TenantId);
-                if (tenantUser?.Email != null)
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException
+                    { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation, ConstraintName: "UX_RentIncrease_Open" })
                 {
-                    var renderedTemplate = await communicationContentService.RenderEmailTemplateAsync(
-                        CommunicationEmailTemplateKeys.LeaseRentIncreaseNotice,
-                        new Dictionary<string, string?>
-                        {
-                            ["LeaseReference"] = leaseId.ToString()[..8],
-                            ["CurrentRent"] = $"{lease.MonthlyRent:F2}€",
-                            ["NewRent"] = $"{newRent:F2}€ (aumento de {percentage}%)",
-                            ["IncreasePercentage"] = $"{percentage}%",
-                            ["CoefficientApplied"] = $"{coefficient}",
-                            ["EffectiveDate"] = effectiveDate.ToString("dd/MM/yyyy"),
-                            ["ContestationDeadline"] = contestDeadline.ToString("dd/MM/yyyy")
-                        });
-                    await emailService.SendEmailAsync(tenantUser.Email, renderedTemplate.Subject, renderedTemplate.BodyHtml);
+                    return Results.Conflict("Já existe um pedido de atualização em aberto.");
                 }
 
                 return Results.Ok(new RentIncreaseResultDto
@@ -1336,10 +1235,28 @@ public static partial class LeaseEndpoints
                     NewRent = newRent,
                     IncreasePercentage = percentage,
                     CoefficientApplied = coefficient,
-                    EffectiveDate = effectiveDate,
-                    ContestationDeadline = contestDeadline,
-                    Status = "Pending"
+                    EstimatedEffectiveDate = effectiveDate,
+                    Status = "AwaitingDelivery"
                 });
+            }).RequireAuthorization();
+
+        group.MapPost("/{leaseId:guid}/rent-increase/{requestId:guid}/withdraw",
+            async (Guid leaseId, Guid requestId, LeasingDbContext db, ClaimsPrincipal user) =>
+            {
+                if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+                var lease = await db.Leases.FindAsync(leaseId);
+                if (lease == null) return Results.NotFound();
+                if (actor != lease.LandlordId) return Results.Forbid();
+                var request = await db.RentIncreaseRequests.SingleOrDefaultAsync(r => r.LeaseId == leaseId && r.Id == requestId);
+                if (request == null) return Results.NotFound();
+                if (request.RequestedById != actor || request.Applied || request.Contested ||
+                    request.Status is not ("AwaitingDelivery" or "NeedsReview"))
+                    return Results.Conflict("Este pedido não pode ser retirado.");
+                request.Status = "Cancelled";
+                request.ProcessedAt = DateTime.UtcNow;
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict("O pedido mudou. Volta a consultar a atualização."); }
+                return Results.Ok(new { request.Status });
             }).RequireAuthorization();
 
         group.MapPost("/{leaseId:guid}/rent-increase/{requestId:guid}/contest",
@@ -1359,9 +1276,9 @@ public static partial class LeaseEndpoints
                 var request = await db.RentIncreaseRequests.FindAsync(requestId);
                 if (request == null || request.LeaseId != leaseId)
                     return Results.NotFound("Pedido de aumento não encontrado.");
-                if (request.Status != "Pending")
+                if (!RentIncreasePolicy.Open.Contains(request.Status) || request.Contested || request.Applied)
                     return Results.BadRequest("Este pedido já não pode ser contestado.");
-                if (DateTime.UtcNow > request.ContestationDeadline)
+                if (request.Status == "Scheduled" && RentIncreasePolicy.Day(DateTime.UtcNow) > request.ContestationDeadline)
                     return Results.BadRequest($"O prazo para contestação expirou em {request.ContestationDeadline:dd/MM/yyyy}.");
                 if (string.IsNullOrWhiteSpace(dto.Reason))
                     return Results.BadRequest("O motivo da contestação é obrigatório.");
@@ -1393,7 +1310,8 @@ public static partial class LeaseEndpoints
                     ContentHash = ComputeSha256(content)
                 });
 
-                await db.SaveChangesAsync();
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict("O pedido mudou. Volta a consultar a atualização."); }
 
                 // Notificação ao senhorio
                 await notificationService.SendNotificationAsync(
@@ -1431,6 +1349,7 @@ public static partial class LeaseEndpoints
                 if (userId != lease.TenantId && userId != lease.LandlordId)
                     return Results.Forbid();
 
+                var today = RentIncreasePolicy.Day(DateTime.UtcNow);
                 var history = await db.RentIncreaseRequests
                     .Where(r => r.LeaseId == leaseId)
                     .OrderByDescending(r => r.RequestedAt)
@@ -1445,8 +1364,11 @@ public static partial class LeaseEndpoints
                         r.AccumulatedCoefficients,
                         r.AccumulatedDetails,
                         r.RequestedAt,
-                        r.EffectiveDate,
-                        r.ContestationDeadline,
+                        EffectiveDate = r.Status == "Scheduled" || r.Applied ? (DateTime?)r.EffectiveDate : null,
+                        ContestationDeadline = r.Status == "Scheduled" ? (DateTime?)r.ContestationDeadline : null,
+                        ReviewReason = r.Status == "Pending" ? RentIncreasePolicy.Legacy : r.ReviewReason,
+                        CanContest = !r.Applied && !r.Contested && RentIncreasePolicy.Open.Contains(r.Status)
+                            && (r.Status != "Scheduled" || today <= r.ContestationDeadline),
                         r.Status,
                         r.Contested,
                         r.ContestedAt,

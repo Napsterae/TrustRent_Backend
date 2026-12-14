@@ -1,6 +1,11 @@
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Microsoft.AspNetCore.Mvc;
+using TrustRent.Modules.Identity.Contracts.Database;
+using TrustRent.Modules.Leasing.Contracts.Interfaces;
+using TrustRent.Shared.Communications;
+using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
 using TrustRent.Modules.Leasing.Services;
@@ -56,7 +61,9 @@ public static partial class LeaseEndpoints
     }
 
     private static async Task<IResult> RecordNoticeDeliveryAsync(Guid leaseId, Guid logId, DeliverySubmission input,
-        LeasingDbContext db, ClaimsPrincipal user, CancellationToken ct)
+        LeasingDbContext db, ClaimsPrincipal user, [FromServices] IIneCoefficientService rates,
+        INotificationService notifications, IdentityDbContext identity, ICommunicationContentService templates,
+        IEmailService email, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
         var lease = await db.Leases.AsNoTracking().SingleOrDefaultAsync(l => l.Id == leaseId, ct);
@@ -89,14 +96,64 @@ public static partial class LeaseEndpoints
             ContentHash = NoticeDeliveryRules.Hash(content), Declaration = NoticeDeliveryRules.Statement,
             CorrectionReason = latest is null ? null : input.CorrectionReason!.Trim()
         };
+        RentIncreaseRequest? change = null;
+        if (log.CommunicationType == "RentIncreaseNotice" && log.RentIncreaseRequestId.HasValue)
+        {
+            var request = await db.RentIncreaseRequests.SingleOrDefaultAsync(r =>
+                r.Id == log.RentIncreaseRequestId && r.LeaseId == lease.Id, ct);
+            if (request is { Applied: false, Contested: false, Status: "AwaitingDelivery" or "Scheduled" or "NeedsReview" })
+            {
+                change = request;
+                var anchor = (await RentIncreasePolicy.LastAsync(db, lease.Id))?.EffectiveDate ?? lease.StartDate;
+                request.DeliveryId = delivery.Id;
+                request.ReviewReason = RentIncreasePolicy.Check(lease, request, delivery, log, anchor.Date, rates);
+                request.Status = request.ReviewReason == null ? "Scheduled" : "NeedsReview";
+                request.ContestationDeadline = RentIncreasePolicy.Deadline(delivery);
+                request.EffectiveDate = RentIncreasePolicy.DueAfter(lease, delivery);
+            }
+        }
         db.NoticeDeliveries.Add(delivery);
         try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException) { return StaleDelivery(); }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException
             { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "UX_NoticeDelivery_Revision" })
         {
             return StaleDelivery();
         }
-        return Results.Ok(new { delivery.Id, delivery.Revision, delivery.RecordedAt, Status = "SenderDeclared" });
+        if (change != null)
+        {
+            var logger = loggerFactory.CreateLogger("RentIncrease");
+            var message = change.Status == "Scheduled"
+                ? $"O senhorio declarou a entrega da atualização para {change.ProposedRent:F2} €. Podes contestar até {change.ContestationDeadline:dd/MM/yyyy}. Vencimento previsto em {change.EffectiveDate:dd/MM/yyyy}."
+                : "A atualização da renda requer análise. A renda mantém-se inalterada.";
+            try { await notifications.SendNotificationAsync(lease.TenantId, "RentIncrease", message, lease.Id); }
+            catch (Exception ex) { logger.LogWarning(ex, "Rent change notification failed for {Id}", change.Id); }
+
+            if (change.Status == "Scheduled")
+            {
+                try
+                {
+                    var tenant = await identity.Users.FindAsync(lease.TenantId);
+                    if (tenant?.Email != null)
+                    {
+                        var template = await templates.RenderEmailTemplateAsync(CommunicationEmailTemplateKeys.LeaseRentIncreaseNotice,
+                            new Dictionary<string, string?>
+                            {
+                                ["LeaseReference"] = leaseId.ToString()[..8],
+                                ["CurrentRent"] = $"{change.CurrentRent:F2}€",
+                                ["NewRent"] = $"{change.ProposedRent:F2}€",
+                                ["IncreasePercentage"] = $"{change.IncreasePercentage}%",
+                                ["CoefficientApplied"] = $"{change.CoefficientApplied}",
+                                ["EffectiveDate"] = change.EffectiveDate.ToString("dd/MM/yyyy"),
+                                ["ContestationDeadline"] = change.ContestationDeadline.ToString("dd/MM/yyyy")
+                            });
+                        await email.SendEmailAsync(tenant.Email, template.Subject, template.BodyHtml);
+                    }
+                }
+                catch (Exception ex) { logger.LogWarning(ex, "Rent change email failed for {Id}", change.Id); }
+            }
+        }
+        return Results.Ok(new { delivery.Id, delivery.Revision, delivery.RecordedAt, Status = "SenderDeclared", RentStatus = change?.Status });
     }
 
     private static IResult StaleDelivery() => Results.Conflict(new

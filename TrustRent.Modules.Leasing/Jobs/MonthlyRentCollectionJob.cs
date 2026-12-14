@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Services;
 using TrustRent.Shared.Models;
 
 namespace TrustRent.Modules.Leasing.Jobs;
@@ -18,6 +19,7 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
     private readonly LeasingDbContext _db;
     private readonly IStripePaymentService _paymentService;
     private readonly ILogger<MonthlyRentCollectionJob> _logger;
+    private readonly RentIncreaseProcessor _increases;
     private readonly IArrearsService? _arrearsService;
 
     // Optional parameter preserved for unit-test compatibility; DI always injects IArrearsService.
@@ -25,8 +27,10 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
         LeasingDbContext db,
         IStripePaymentService paymentService,
         ILogger<MonthlyRentCollectionJob> logger,
+        RentIncreaseProcessor increases,
         IArrearsService? arrearsService = null)
     {
+        _increases = increases;
         _db = db;
         _paymentService = paymentService;
         _logger = logger;
@@ -35,13 +39,14 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
 
     public async Task ExecuteAsync()
     {
-        var today = DateTime.UtcNow.Date;
+        var today = RentIncreasePolicy.Day(DateTime.UtcNow);
+        await _increases.ApplyDueAsync(today);
         _logger.LogInformation("Starting monthly rent collection for {Date}", today);
 
         // Collect rent on the same day-of-month as lease start date.
         // Handle months with fewer days: a lease starting on the 31st collects on the
         // last day of shorter months (e.g. Feb 28/29, Apr 30).
-        var dueLeases = await _db.Leases
+        var dueLeases = await _db.Leases.AsNoTracking()
             .Where(l => l.Status == LeaseStatus.Active
                 && l.EndDate > today)
             .ToListAsync();

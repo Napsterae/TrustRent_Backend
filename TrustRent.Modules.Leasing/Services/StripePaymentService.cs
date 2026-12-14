@@ -430,6 +430,12 @@ public class StripePaymentService : IStripePaymentService
             return null;
         }
 
+        // Historical retries use the rent that was in force on that period's due date.
+        var dueDate = RentSchedule.DueDate(lease, periodStart);
+        var periodRent = await _db.RentIncreaseRequests.AsNoTracking()
+            .Where(r => r.LeaseId == leaseId && r.Applied && r.EffectiveDate.Date > dueDate)
+            .OrderBy(r => r.EffectiveDate).Select(r => (decimal?)r.CurrentRent).FirstOrDefaultAsync() ?? lease.MonthlyRent;
+
         // Generate deterministic idempotency key for this lease + tenant + billing period + attempt.
         // Attempt 0 uses the base key; retries append _r{attempt} so each retry gets a fresh
         // PaymentIntent on Stripe (the previous one failed/canceled).
@@ -528,7 +534,7 @@ public class StripePaymentService : IStripePaymentService
                     Amount = (decimal)stripePi.Amount / 100m,
                     PlatformFee = stripePi.ApplicationFeeAmount.HasValue ? (decimal)stripePi.ApplicationFeeAmount.Value / 100m : 0m,
                     LandlordAmount = (decimal)stripePi.Amount / 100m - (stripePi.ApplicationFeeAmount.HasValue ? (decimal)stripePi.ApplicationFeeAmount.Value / 100m : 0m),
-                    RentAmount = lease.MonthlyRent,
+                    RentAmount = customAmount ?? periodRent,
                     Currency = "eur",
                     Status = stripePi.Status switch
                     {
@@ -576,12 +582,12 @@ public class StripePaymentService : IStripePaymentService
         if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
             throw new InvalidOperationException("O proprietário não tem uma conta de recebimento configurada. Contacte o proprietário.");
 
-        var rent = customAmount ?? lease.MonthlyRent;
+        var rent = customAmount ?? periodRent;
         if (rent <= 0)
             throw new InvalidOperationException("Valor da renda inválido.");
         var amountInCents = (long)(rent * 100);
         var feeInCents = customAmount.HasValue
-            ? (int)Math.Round(lease.MonthlyRent > 0 ? _platformFeePerMonth * (rent / lease.MonthlyRent) : _platformFeePerMonth)
+            ? (int)Math.Round(periodRent > 0 ? _platformFeePerMonth * (rent / periodRent) : _platformFeePerMonth)
             : _platformFeePerMonth;
 
         var user = await _userService!.GetProfileAsync(tenantId);

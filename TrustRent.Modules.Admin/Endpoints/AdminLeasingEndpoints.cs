@@ -126,6 +126,14 @@ public static class AdminLeasingEndpoints
                     x.TenantSignatureVerified,
                     Status = x.Status.ToString(),
                     x.CreatedAt,
+                    RentIncreases = db.RentIncreaseRequests.Where(r => r.LeaseId == x.Id)
+                        .OrderByDescending(r => r.RequestedAt)
+                        .Select(r => new
+                        {
+                            r.Id, r.Status, r.CurrentRent, r.ProposedRent, r.RequestedAt, r.ReviewReason,
+                            EffectiveDate = r.Status == "Scheduled" || r.Applied ? (DateTime?)r.EffectiveDate : null,
+                            ContestationDeadline = r.Status == "Scheduled" ? (DateTime?)r.ContestationDeadline : null
+                        }).ToList(),
                     NoticeDeliveries = db.NoticeDeliveries.Where(d => d.Communication.LeaseId == x.Id)
                         .OrderByDescending(d => d.RecordedAt)
                         .Select(d => new

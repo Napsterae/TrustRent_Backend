@@ -237,6 +237,7 @@ builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IRevie
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IIneCoefficientService, TrustRent.Modules.Leasing.Services.IneCoefficientService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IContractGenerationJob, TrustRent.Modules.Leasing.Jobs.ContractGenerationJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IDailyMaintenanceJob, TrustRent.Modules.Leasing.Jobs.DailyMaintenanceJob>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.RentIncreaseProcessor>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IMonthlyRentCollectionJob, TrustRent.Modules.Leasing.Jobs.MonthlyRentCollectionJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IArrearsService, TrustRent.Modules.Leasing.Services.ArrearsService>();
 builder.Services.AddScoped<DataRetentionJob>();

@@ -217,6 +217,18 @@ public class LeasingDbContext : DbContext
             builder.HasIndex(n => n.Processed);
         });
 
+        modelBuilder.Entity<RentIncreaseRequest>(builder =>
+        {
+            builder.Property(r => r.Status).IsConcurrencyToken();
+            builder.Property(r => r.DeliveryId).IsConcurrencyToken();
+            builder.HasOne<NoticeDelivery>().WithMany().HasForeignKey(r => r.DeliveryId)
+                .OnDelete(DeleteBehavior.Restrict);
+            builder.HasIndex(r => r.LeaseId).IsUnique()
+                .HasFilter("\"Status\" IN ('AwaitingDelivery', 'Scheduled')")
+                .HasDatabaseName("UX_RentIncrease_Open");
+        });
+        modelBuilder.Entity<Lease>().Property(l => l.MonthlyRent).IsConcurrencyToken();
+
         modelBuilder.Entity<NoticeDelivery>(builder =>
         {
             builder.HasOne(d => d.Communication).WithMany().HasForeignKey(d => d.CommunicationId)

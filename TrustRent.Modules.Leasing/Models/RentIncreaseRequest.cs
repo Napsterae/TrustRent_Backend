@@ -23,12 +23,15 @@ public class RentIncreaseRequest
 
     // Datas
     public DateTime RequestedAt { get; set; } = DateTime.UtcNow;
-    /// <summary>Data a partir da qual o aumento entra em vigor (mín. 30 dias após comunicação).</summary>
+    // Estimates until scheduled. Effective dates are confirmed again before billing.
     public DateTime EffectiveDate { get; set; }
-    /// <summary>Data limite para o inquilino contestar (30 dias após comunicação).</summary>
     public DateTime ContestationDeadline { get; set; }
 
-    // Estado: Pending (aguarda 30 dias), Contested, Effective, Cancelled
+    // Legacy Pending rows have no agreement confirmation and are never scheduled implicitly.
+    public string? AgreementDeclaration { get; set; }
+    public Guid? DeliveryId { get; set; }
+    public string? ReviewReason { get; set; }
+
     public string Status { get; set; } = "Pending";
 
     // Contestação pelo inquilino

@@ -9,6 +9,8 @@ public class RentIncreaseInfoDto
     public decimal ProposedRent { get; set; }
     public decimal IncreasePercentage { get; set; }
     public decimal IncreaseAmount { get; set; }
+    public DateTime? EstimatedEffectiveDate { get; set; }
+    public string AgreementDeclaration { get; set; } = string.Empty;
     public bool CanIncreaseNow { get; set; }
     public string? CannotIncreaseReason { get; set; }
     public DateTime? EarliestIncreaseDate { get; set; }
@@ -27,7 +29,9 @@ public class RentIncreaseInfoDto
 
 public class RequestRentIncreaseDto
 {
-    /// <summary>Se true, aplica coeficientes acumulados dos últimos 3 anos sem aumento.</summary>
+    public string? AgreementDeclaration { get; set; }
+    public decimal ExpectedRent { get; set; }
+    public decimal ExpectedCoefficient { get; set; }
     public bool UseAccumulated { get; set; } = false;
 }
 
@@ -43,7 +47,6 @@ public class RentIncreaseResultDto
     public decimal NewRent { get; set; }
     public decimal IncreasePercentage { get; set; }
     public decimal CoefficientApplied { get; set; }
-    public DateTime EffectiveDate { get; set; }
-    public DateTime ContestationDeadline { get; set; }
+    public DateTime EstimatedEffectiveDate { get; set; }
     public string Status { get; set; } = string.Empty;
 }

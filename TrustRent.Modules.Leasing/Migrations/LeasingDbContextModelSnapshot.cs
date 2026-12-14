@@ -144,6 +144,7 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.Property<decimal>("MonthlyRent")
+                        .IsConcurrencyToken()
                         .HasColumnType("numeric");
 
                     b.Property<Guid>("PropertyId")
@@ -799,6 +800,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<string>("AccumulatedDetails")
                         .HasColumnType("text");
 
+                    b.Property<string>("AgreementDeclaration")
+                        .HasColumnType("text");
+
                     b.Property<bool>("Applied")
                         .HasColumnType("boolean");
 
@@ -825,6 +829,10 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<decimal>("CurrentRent")
                         .HasColumnType("numeric");
+
+                    b.Property<Guid?>("DeliveryId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
 
                     b.Property<DateTime>("EffectiveDate")
                         .HasColumnType("timestamp with time zone");
@@ -853,11 +861,22 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<string>("RequesterUserAgent")
                         .HasColumnType("text");
 
+                    b.Property<string>("ReviewReason")
+                        .HasColumnType("text");
+
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DeliveryId");
+
+                    b.HasIndex("LeaseId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_RentIncrease_Open")
+                        .HasFilter("\"Status\" IN ('AwaitingDelivery', 'Scheduled')");
 
                     b.ToTable("RentIncreaseRequests", "leasing");
                 });
@@ -1186,6 +1205,14 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsRequired();
 
                     b.Navigation("Communication");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.RentIncreaseRequest", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.NoticeDelivery", null)
+                        .WithMany()
+                        .HasForeignKey("DeliveryId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.TicketAttachment", b =>

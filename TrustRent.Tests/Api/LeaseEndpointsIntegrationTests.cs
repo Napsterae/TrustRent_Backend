@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -706,6 +707,14 @@ public partial class LeaseEndpointsIntegrationTests
 
             var leaseService = new Mock<ILeaseService>(MockBehavior.Strict);
             var arrearsService = new Mock<IArrearsService>(MockBehavior.Strict);
+            // Exercise future effective dates independently of the last published coefficient.
+            builder.Services.AddSingleton<IIneCoefficientService>(new IneCoefficientService(
+                new ConfigurationBuilder()
+                    .AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        [$"Leasing:IneCoefficients:{DateTime.UtcNow.Year}"] = "1.0224",
+                        [$"Leasing:IneCoefficients:{DateTime.UtcNow.Year + 1}"] = "1.0256"
+                    }).Build()));
             builder.Services.AddSingleton(leaseService.Object);
             builder.Services.AddSingleton(arrearsService.Object);
             builder.Services.AddSingleton(Mock.Of<IGuarantorService>());
