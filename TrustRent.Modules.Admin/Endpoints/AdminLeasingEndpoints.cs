@@ -126,6 +126,14 @@ public static class AdminLeasingEndpoints
                     x.TenantSignatureVerified,
                     Status = x.Status.ToString(),
                     x.CreatedAt,
+                    NoticeDeliveries = db.NoticeDeliveries.Where(d => d.Communication.LeaseId == x.Id)
+                        .OrderByDescending(d => d.RecordedAt)
+                        .Select(d => new
+                        {
+                            d.CommunicationId, d.Communication.CommunicationType, d.Revision, d.RecordedAt,
+                            d.ServedOn, SenderRole = d.ActorId == x.LandlordId ? "Landlord" : "Tenant",
+                            Status = "SenderDeclared"
+                        }).ToList(),
                     Signatures = x.Signatures
                         .OrderBy(s => s.SequenceOrder)
                         .Select(s => new

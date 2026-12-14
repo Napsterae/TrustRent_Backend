@@ -24,7 +24,7 @@ using TrustRent.Shared.Services;
 
 namespace TrustRent.Api.Endpoints;
 
-public static class LeaseEndpoints
+public static partial class LeaseEndpoints
 {
     public static void MapLeaseEndpoints(this WebApplication app)
     {
@@ -40,6 +40,9 @@ public static class LeaseEndpoints
                 return Results.BadRequest(ex.Message);
             }
         });
+
+        group.MapGet("/{leaseId:guid}/notice-deliveries", GetNoticeDeliveriesAsync).RequireAuthorization();
+        group.MapPost("/{leaseId:guid}/notice-deliveries/{logId:guid}", RecordNoticeDeliveryAsync).RequireAuthorization();
 
         var guest = app.MapGroup("/api/guarantor-guest/{token}/lease");
 
@@ -1288,6 +1291,7 @@ public static class LeaseEndpoints
                 {
                     LeaseId = leaseId,
                     CommunicationType = "RentIncreaseNotice",
+                    RentIncreaseRequestId = request.Id,
                     SenderId = userId,
                     RecipientId = lease.TenantId,
                     Content = content,
@@ -1379,6 +1383,7 @@ public static class LeaseEndpoints
                 {
                     LeaseId = leaseId,
                     CommunicationType = "RentIncreaseContestation",
+                    RentIncreaseRequestId = request.Id,
                     SenderId = userId,
                     RecipientId = lease.LandlordId,
                     Content = content,

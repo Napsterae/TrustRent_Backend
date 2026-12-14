@@ -136,6 +136,22 @@ public class AdminRgpdExportEndpointsTests
             Status = "Pending"
         });
 
+        foreach (var actor in new[] { userId, landlordId })
+        {
+            var log = new LegalCommunicationLog
+            {
+                LeaseId = leaseId, SenderId = actor, RecipientId = actor == userId ? landlordId : userId,
+                CommunicationType = "NonRenewalResponse"
+            };
+            harness.LeasingDb.LegalCommunicationLogs.Add(log);
+            harness.LeasingDb.NoticeDeliveries.Add(new NoticeDelivery
+            {
+                CommunicationId = log.Id, ActorId = actor, RecipientId = log.RecipientId, Revision = 1,
+                Reference = actor == userId ? "my-reference" : "private-reference",
+                DeliveredContent = "letter", ContentHash = "hash", Method = "RegisteredPost", Declaration = "statement"
+            });
+        }
+
         harness.CommunicationsDb.PlatformTermsAcceptances.AddRange(
             new PlatformTermsAcceptance { UserId = userId, Version = "1.1.0", BodyHtml = "Original", ContentHash = "mine", AcceptedAt = DateTime.UtcNow },
             new PlatformTermsAcceptance { UserId = Guid.NewGuid(), Version = "1.1.1", BodyHtml = "Other", ContentHash = "other", AcceptedAt = DateTime.UtcNow });
@@ -181,6 +197,10 @@ public class AdminRgpdExportEndpointsTests
         Assert.Equal(1, payload.GetProperty("leases").GetArrayLength());
         Assert.Equal(1, payload.GetProperty("payments").GetArrayLength());
         Assert.Equal(1, payload.GetProperty("terminationRequests").GetArrayLength());
+        var deliveries = payload.GetProperty("noticeDeliveries");
+        Assert.Equal(2, deliveries.GetArrayLength());
+        Assert.Contains("my-reference", deliveries.GetRawText());
+        Assert.DoesNotContain("private-reference", deliveries.GetRawText());
         var accepted = Assert.Single(payload.GetProperty("platformTermsAcceptances").EnumerateArray());
         Assert.Equal("mine", accepted.GetProperty("contentHash").GetString());
         Assert.Equal(1, payload.GetProperty("consents").GetArrayLength());

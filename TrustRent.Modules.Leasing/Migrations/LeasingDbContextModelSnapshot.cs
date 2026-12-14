@@ -575,6 +575,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid?>("RenewalNotificationId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("RentIncreaseRequestId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("SenderId")
                         .HasColumnType("uuid");
 
@@ -617,6 +620,67 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.HasIndex("SentAt");
 
                     b.ToTable("LegalCommunicationLogs", "leasing");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.NoticeDelivery", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CommunicationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("CorrectionReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Declaration")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("DeliveredContent")
+                        .IsRequired()
+                        .HasMaxLength(20000)
+                        .HasColumnType("character varying(20000)");
+
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<Guid>("RecipientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Reference")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("ServedOn")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CommunicationId", "Revision")
+                        .IsUnique()
+                        .HasDatabaseName("UX_NoticeDelivery_Revision");
+
+                    b.ToTable("NoticeDeliveries", "leasing");
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.Payment", b =>
@@ -1111,6 +1175,17 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsRequired();
 
                     b.Navigation("Lease");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.NoticeDelivery", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.LegalCommunicationLog", "Communication")
+                        .WithMany()
+                        .HasForeignKey("CommunicationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Communication");
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.TicketAttachment", b =>

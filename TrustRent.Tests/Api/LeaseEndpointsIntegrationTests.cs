@@ -29,7 +29,7 @@ using TrustRent.Shared.Models;
 
 namespace TrustRent.Tests.Api;
 
-public class LeaseEndpointsIntegrationTests
+public partial class LeaseEndpointsIntegrationTests
 {
     [Fact]
     public async Task SignatureStatus_WhenAuthenticated_ReturnsLeaseSignaturePayload()
@@ -590,6 +590,22 @@ public class LeaseEndpointsIntegrationTests
         public Mock<ILeaseService> LeaseService { get; }
 
         public Mock<IArrearsService> ArrearsService { get; }
+
+        public async Task<LegalCommunicationLog> SeedNoticeAsync(Guid leaseId, Guid sender, Guid recipient,
+            string type = "RentIncreaseNotice", bool tampered = false)
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+            var log = new LegalCommunicationLog
+            {
+                LeaseId = leaseId, SenderId = sender, RecipientId = recipient, CommunicationType = type,
+                SentAt = DateTime.UtcNow.AddDays(-3), Content = "Original",
+                ContentHash = NoticeDeliveryRules.Hash(tampered ? "Alterado" : "Original")
+            };
+            db.LegalCommunicationLogs.Add(log);
+            await db.SaveChangesAsync();
+            return log;
+        }
 
         public async Task SeedLeaseForRenewalAsync(Guid leaseId, Guid landlordId, Guid tenantId, decimal monthlyRent, decimal? deposit)
         {

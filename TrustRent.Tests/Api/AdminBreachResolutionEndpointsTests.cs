@@ -38,6 +38,38 @@ namespace TrustRent.Tests.Api;
 public class AdminBreachResolutionEndpointsTests
 {
     [Fact]
+    public async Task AdminLeaseDetail_OnlyExposesDeclarationMetadata()
+    {
+        await using var harness = await BreachEndpointHarness.CreateAsync();
+        var lease = CreateThreeMonthsLateLease();
+        harness.LeasingDb.Leases.Add(lease);
+        var log = new LegalCommunicationLog
+        {
+            LeaseId = lease.Id, SenderId = lease.LandlordId, RecipientId = lease.TenantId,
+            CommunicationType = "RentIncreaseNotice", Content = "Original"
+        };
+        harness.LeasingDb.LegalCommunicationLogs.Add(log);
+        harness.LeasingDb.NoticeDeliveries.Add(new NoticeDelivery
+        {
+            CommunicationId = log.Id, ActorId = lease.LandlordId, RecipientId = lease.TenantId, Revision = 1,
+            RecordedAt = DateTime.UtcNow, ServedOn = DateOnly.FromDateTime(DateTime.UtcNow),
+            Reference = "private-reference", DeliveredContent = "private-body", ContentHash = "hash",
+            Method = "RegisteredPost", Declaration = NoticeDeliveryRules.Statement
+        });
+        await harness.LeasingDb.SaveChangesAsync();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/admin/leases/{lease.Id}");
+        request.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+        request.Headers.Add(TestAuthHandler.UserIdHeader, Guid.NewGuid().ToString());
+        var response = await harness.Client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var delivery = Assert.Single(result.GetProperty("noticeDeliveries").EnumerateArray());
+        Assert.Equal("SenderDeclared", delivery.GetProperty("status").GetString());
+        Assert.DoesNotContain("private-", result.GetRawText());
+    }
+
+    [Fact]
     public async Task AdminRequestBreachResolution_WithAdminToken_SucceedsAndWritesAuditLog()
     {
         await using var harness = await BreachEndpointHarness.CreateAsync();

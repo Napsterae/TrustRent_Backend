@@ -17,6 +17,7 @@ public class LeasingDbContext : DbContext
     public DbSet<LeaseHistory> LeaseHistories { get; set; }
     public DbSet<Review> Reviews { get; set; }
     public DbSet<LeaseRenewalNotification> LeaseRenewalNotifications { get; set; }
+    public DbSet<NoticeDelivery> NoticeDeliveries { get; set; }
     public DbSet<LegalCommunicationLog> LegalCommunicationLogs { get; set; }
     public DbSet<LeaseTerminationRequest> LeaseTerminationRequests { get; set; }
     public DbSet<RentIncreaseRequest> RentIncreaseRequests { get; set; }
@@ -214,6 +215,19 @@ public class LeasingDbContext : DbContext
 
             builder.HasIndex(n => n.LeaseId);
             builder.HasIndex(n => n.Processed);
+        });
+
+        modelBuilder.Entity<NoticeDelivery>(builder =>
+        {
+            builder.HasOne(d => d.Communication).WithMany().HasForeignKey(d => d.CommunicationId)
+                .OnDelete(DeleteBehavior.Restrict);
+            builder.HasIndex(d => new { d.CommunicationId, d.Revision }).IsUnique()
+                .HasDatabaseName("UX_NoticeDelivery_Revision");
+            builder.Property(d => d.Method).HasMaxLength(40);
+            builder.Property(d => d.Reference).HasMaxLength(160);
+            builder.Property(d => d.DeliveredContent).HasMaxLength(20000);
+            builder.Property(d => d.ContentHash).HasMaxLength(64);
+            builder.Property(d => d.CorrectionReason).HasMaxLength(500);
         });
 
         // LegalCommunicationLog entity configuration
