@@ -247,15 +247,10 @@ public static class CommunicationsSeeder
 
         foreach (var definition in CommunicationCatalog.LegalDocuments)
         {
-            var exists = await context.LegalDocumentVersions.AnyAsync(document =>
-                document.DocumentType == definition.DocumentType
-                && document.Version == definition.DefaultVersion);
-            if (exists)
+            // A new default is not a published revision of an existing site's terms.
+            if (await context.LegalDocumentVersions.AnyAsync(document =>
+                    document.DocumentType == definition.DocumentType))
                 continue;
-
-            var hasCurrent = await context.LegalDocumentVersions.AnyAsync(document =>
-                document.DocumentType == definition.DocumentType
-                && document.IsCurrent);
 
             context.LegalDocumentVersions.Add(new LegalDocumentVersion
             {
@@ -267,7 +262,7 @@ public static class CommunicationsSeeder
                 ChangeSummary = definition.ChangeSummary,
                 BodyHtml = definition.BodyHtmlTemplate,
                 BodyText = definition.BodyTextTemplate,
-                IsCurrent = !hasCurrent,
+                IsCurrent = true,
                 NotifyUsers = false,
                 CreatedAt = now,
                 PublishedAt = now

@@ -27,6 +27,24 @@ public static class DeclarationEvidence
             d.PropertyId == propertyId && d.Id == id);
     }
 
+    public const string DemoVersion = "demo-fixture-v1";
+
+    // A test fixture has no human signatory or acceptance of legal terms.
+    internal static PropertyRentDeclaration ForDemo(Property p)
+    {
+        var id = Guid.NewGuid();
+        var submittedAt = DateTime.UtcNow;
+        var snapshot = JsonSerializer.Serialize(new
+        {
+            DeclarationId = id, submittedAt, version = DemoVersion, Property = Terms(p), Source = "CatalogSeeder"
+        });
+        return new PropertyRentDeclaration
+        {
+            Id = id, PropertyId = p.Id, LandlordId = p.LandlordId, SubmittedAt = submittedAt,
+            Version = DemoVersion, Snapshot = snapshot, ContentHash = RentalDeclaration.Hash(snapshot)
+        };
+    }
+
     public static PropertyRentDeclaration Capture(Property p, string? ip)
     {
         var id = Guid.NewGuid();

@@ -1,3 +1,5 @@
+using TrustRent.Modules.Communications.Contracts.Database;
+using TrustRent.Modules.Communications.Models;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
@@ -134,6 +136,11 @@ public class AdminRgpdExportEndpointsTests
             Status = "Pending"
         });
 
+        harness.CommunicationsDb.PlatformTermsAcceptances.AddRange(
+            new PlatformTermsAcceptance { UserId = userId, Version = "1.1.0", BodyHtml = "Original", ContentHash = "mine", AcceptedAt = DateTime.UtcNow },
+            new PlatformTermsAcceptance { UserId = Guid.NewGuid(), Version = "1.1.1", BodyHtml = "Other", ContentHash = "other", AcceptedAt = DateTime.UtcNow });
+        await harness.CommunicationsDb.SaveChangesAsync();
+
         harness.AdminDb.ConsentRecords.Add(new ConsentRecord
         {
             Id = Guid.NewGuid(),
@@ -174,6 +181,8 @@ public class AdminRgpdExportEndpointsTests
         Assert.Equal(1, payload.GetProperty("leases").GetArrayLength());
         Assert.Equal(1, payload.GetProperty("payments").GetArrayLength());
         Assert.Equal(1, payload.GetProperty("terminationRequests").GetArrayLength());
+        var accepted = Assert.Single(payload.GetProperty("platformTermsAcceptances").EnumerateArray());
+        Assert.Equal("mine", accepted.GetProperty("contentHash").GetString());
         Assert.Equal(1, payload.GetProperty("consents").GetArrayLength());
         Assert.Equal(1, payload.GetProperty("adminAuditEntries").GetArrayLength());
 
@@ -363,6 +372,7 @@ public class AdminRgpdExportEndpointsTests
             IdentityDb = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
             CatalogDb = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
             LeasingDb = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+            CommunicationsDb = scope.ServiceProvider.GetRequiredService<CommunicationsDbContext>();
             AdminDb = scope.ServiceProvider.GetRequiredService<AdminDbContext>();
         }
 
@@ -370,6 +380,7 @@ public class AdminRgpdExportEndpointsTests
         public IdentityDbContext IdentityDb { get; }
         public CatalogDbContext CatalogDb { get; }
         public LeasingDbContext LeasingDb { get; }
+        public CommunicationsDbContext CommunicationsDb { get; }
         public AdminDbContext AdminDb { get; }
 
         public Task<HttpResponseMessage> SendAdminAsync(string url, Guid adminId, params string[] grantedPermissions)
@@ -393,6 +404,7 @@ public class AdminRgpdExportEndpointsTests
             var dbSuffix = Guid.NewGuid().ToString();
             builder.Services.AddDbContext<LeasingDbContext>(o => o.UseInMemoryDatabase($"leasing-{dbSuffix}"));
             builder.Services.AddDbContext<CatalogDbContext>(o => o.UseInMemoryDatabase($"catalog-{dbSuffix}"));
+            builder.Services.AddDbContext<CommunicationsDbContext>(o => o.UseInMemoryDatabase($"communications-{dbSuffix}"));
             builder.Services.AddDbContext<AdminDbContext>(o => o.UseInMemoryDatabase($"admin-{dbSuffix}"));
             builder.Services.AddDbContext<IdentityDbContext>(o => o.UseInMemoryDatabase($"identity-{dbSuffix}"));
 

@@ -138,6 +138,27 @@ public class StagingAccessGuardAndEndpointsTests
     }
 
     [Fact]
+    public async Task StagingSwitch_ChangesSessionAndApiAccessTogetherForGuests()
+    {
+        await using var harness = await RealServiceApiHarness.CreateAsync("Staging");
+        using var scope = harness.Services.CreateScope();
+        var settings = scope.ServiceProvider.GetRequiredService<IStagingAccessService>();
+        await settings.CreateUserAsync(new CreateStagingAccessUserRequest("qa.user", "QA User", "StrongPassword123!"));
+        foreach (var enabled in new[] { true, false, true })
+        {
+            await settings.SetEnabledAsync(enabled);
+            var session = await harness.Client.GetAsync("/api/staging-access/session");
+            session.Headers.CacheControl?.NoStore.Should().BeTrue();
+            var state = await session.Content.ReadFromJsonAsync<JsonElement>();
+            state.GetProperty("accessEnabled").GetBoolean().Should().Be(enabled);
+            state.GetProperty("hasAccess").GetBoolean().Should().Be(!enabled);
+            state.GetProperty("hasConfiguredUsers").GetBoolean().Should().BeTrue();
+            var result = await harness.Client.GetAsync("/api/protected");
+            result.StatusCode.Should().Be(enabled ? HttpStatusCode.Unauthorized : HttpStatusCode.OK);
+        }
+    }
+
+    [Fact]
     public async Task GuardAndSession_InStaging_WithRealServiceAndCorruptUsersBlob_OpensEscapeHatchWithoutThrowing()
     {
         await using var harness = await RealServiceApiHarness.CreateAsync("Staging");

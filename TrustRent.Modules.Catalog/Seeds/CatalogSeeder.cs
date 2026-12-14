@@ -61,6 +61,56 @@ public static class CatalogSeeder
     private static readonly Guid GarageAmenityId = AmenityCatalog.GarageId;
     private static readonly Guid FurnishedAmenityId = AmenityCatalog.FurnishedId;
 
+    // Older demo installations already contain the core rows, so the normal seed is a no-op.
+    // Only the original generated fixtures qualify. Never infer consent from publication status.
+    public static async Task<int> UpgradeDemoListingsAsync(CatalogDbContext context)
+    {
+        if (!await context.Properties.AnyAsync(p => p.Id == Property1Id && p.LandlordId == IdentitySeeder.LandlordId))
+            return 0;
+
+        var candidates = await context.Properties.Where(p =>
+            p.IsPublic && !p.IsBlocked && !p.IsUnderMaintenance && p.TenantId == null &&
+            p.RentDeclarationId == null && p.UpdatedAt == p.CreatedAt.AddDays(1) &&
+            p.ModerationStatus != "flagged" && p.ModerationStatus != "rejected" &&
+            (p.Id == Property1Id || p.Id == Property2Id || p.Id == Property3Id || p.Id == Property4Id ||
+                p.Description.EndsWith("com termos contratuais completos e pronto para candidatura.")) &&
+            !context.RentDeclarations.Any(d => d.PropertyId == p.Id)).ToListAsync();
+
+        var count = 0;
+        foreach (var property in candidates.Where(IsOriginalDemoListing))
+        {
+            try { Services.PropertyPublicationValidator.ValidatePublication(property); }
+            catch (InvalidOperationException) { continue; }
+            AddDemoEvidence(context, property);
+            count++;
+        }
+
+        if (count > 0) await context.SaveChangesAsync();
+        return count;
+    }
+
+    private static bool IsOriginalDemoListing(Property p)
+    {
+        if (p.Id == Property1Id)
+            return p.LandlordId == IdentitySeeder.LandlordId && p.MatrixArticle == "U-1234" &&
+                p.EnergyCertificateNumber == "CERT-987654" && p.PermanentCertNumber == "1234-5678-9012";
+        if (p.Id == Property2Id)
+            return p.LandlordId == IdentitySeeder.LandlordId && p.MatrixArticle == "U-5678" &&
+                p.EnergyCertificateNumber == "CERT-123456" && p.PermanentCertNumber == "9012-3456-7890";
+
+        // The dynamic fixtures used random IDs and derived these three values from each ID.
+        var id = p.Id.ToString().ToUpperInvariant();
+        return p.MatrixArticle == $"M-{id[..6]}" && p.EnergyCertificateNumber == $"CERT-{id[..8]}" &&
+            p.PermanentCertNumber == $"PC-{id[..8]}";
+    }
+
+    private static void AddDemoEvidence(CatalogDbContext context, Property property)
+    {
+        var demo = Services.DeclarationEvidence.ForDemo(property);
+        context.RentDeclarations.Add(demo);
+        property.RentDeclarationId = demo.Id;
+    }
+
     public static async Task SeedAsync(CatalogDbContext context)
     {
         // Se já temos as propriedades core, assumimos que o seed já correu
@@ -928,13 +978,8 @@ public static class CatalogSeeder
 
         try
         {
-            // Synthetic evidence for new demo fixtures only.
             foreach (var property in properties)
-            {
-                var demo = Services.DeclarationEvidence.Capture(property, null);
-                context.RentDeclarations.Add(demo);
-                property.RentDeclarationId = demo.Id;
-            }
+                AddDemoEvidence(context, property);
             context.Properties.AddRange(properties);
             await context.SaveChangesAsync();
             Console.WriteLine($"[SEED] Catalog: {properties.Count} imoveis criados (9 core + 61 dinamicos).");

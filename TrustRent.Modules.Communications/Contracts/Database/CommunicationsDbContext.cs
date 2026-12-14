@@ -12,6 +12,7 @@ public class CommunicationsDbContext : DbContext
     public DbSet<PushDevice> PushDevices { get; set; }
     public DbSet<Broadcast> Broadcasts => Set<Broadcast>();
     public DbSet<EmailTemplate> EmailTemplates => Set<EmailTemplate>();
+    public DbSet<PlatformTermsAcceptance> PlatformTermsAcceptances => Set<PlatformTermsAcceptance>();
     public DbSet<LegalDocumentVersion> LegalDocumentVersions => Set<LegalDocumentVersion>();
     public DbSet<Banner> Banners => Set<Banner>();
 
@@ -61,6 +62,15 @@ public class CommunicationsDbContext : DbContext
             b.HasIndex(x => new { x.Key, x.Locale, x.IsActive });
             b.Property(x => x.Subject).HasMaxLength(300).IsRequired();
             b.Property(x => x.Locale).HasMaxLength(10);
+        });
+
+        modelBuilder.Entity<PlatformTermsAcceptance>(b =>
+        {
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Version).HasMaxLength(32);
+            b.Property(x => x.ContentHash).HasMaxLength(64);
+            b.HasIndex(x => new { x.UserId, x.AcceptanceCycle }).IsUnique();
+            b.HasIndex(x => new { x.AcceptanceCycle, x.AcceptedAt });
         });
 
         modelBuilder.Entity<LegalDocumentVersion>(b =>

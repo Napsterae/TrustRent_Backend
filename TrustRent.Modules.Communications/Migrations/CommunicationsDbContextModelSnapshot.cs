@@ -205,6 +205,9 @@ namespace TrustRent.Modules.Communications.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid>("AcceptanceCycle")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("BasedOnVersionId")
                         .HasColumnType("uuid");
 
@@ -343,6 +346,45 @@ namespace TrustRent.Modules.Communications.Migrations
                     b.HasIndex("UserId", "IsRead");
 
                     b.ToTable("Notifications", "communications");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Communications.Models.PlatformTermsAcceptance", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AcceptanceCycle")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("AcceptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("BodyHtml")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AcceptanceCycle", "AcceptedAt");
+
+                    b.HasIndex("UserId", "AcceptanceCycle")
+                        .IsUnique();
+
+                    b.ToTable("PlatformTermsAcceptances", "communications");
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Communications.Models.PushDevice", b =>

@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using TrustRent.Modules.Communications.Endpoints;
+using TrustRent.Modules.Communications.Services;
 using Microsoft.AspNetCore.Mvc;
 using TrustRent.Api.Services;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
@@ -15,11 +17,13 @@ public static class ApplicationEndpoints
         var group = app.MapGroup("/api");
 
         // Tenant submits an application
-        group.MapPost("/properties/{propertyId:guid}/applications", async (Guid propertyId, [FromBody] SubmitApplicationDto dto, IApplicationService service, ClaimsPrincipal user) =>
+        group.MapPost("/properties/{propertyId:guid}/applications", async (Guid propertyId, [FromBody] SubmitApplicationDto dto, IApplicationService service, ClaimsPrincipal user, [FromServices] PlatformTermsService terms) =>
         {
             var userIdString = user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (!Guid.TryParse(userIdString, out Guid tenantId))
                 return Results.Unauthorized();
+
+            if (!await terms.CanProceedAsync(tenantId)) return CommunicationsEndpoints.TermsRequired();
 
             try
             {

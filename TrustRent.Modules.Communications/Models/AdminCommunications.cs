@@ -58,6 +58,8 @@ public class LegalDocumentVersion
     public string BodyHtml { get; set; } = string.Empty;
     public string? BodyText { get; set; }
     public bool IsCurrent { get; set; }
+    // A material revision starts a new cycle. Editorial revisions inherit it.
+    public Guid AcceptanceCycle { get; set; }
     public bool NotifyUsers { get; set; }
     public Guid? BasedOnVersionId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

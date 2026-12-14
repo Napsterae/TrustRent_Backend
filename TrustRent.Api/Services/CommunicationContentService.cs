@@ -107,8 +107,16 @@ public sealed class CommunicationContentService : ICommunicationContentService
                 .AsNoTracking()
                 .FirstOrDefaultAsync(entry => entry.DocumentType == documentType && entry.Version == version, cancellationToken);
 
-        if (document is null && !string.IsNullOrWhiteSpace(version) && !string.Equals(version, definition.DefaultVersion, StringComparison.OrdinalIgnoreCase))
-            return null;
+        if (document is null)
+        {
+            // Once a site has published a document, only its own versions may be served.
+            if (!string.IsNullOrWhiteSpace(version) &&
+                !string.Equals(version, definition.DefaultVersion, StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (await _communicationsDb.LegalDocumentVersions.AnyAsync(
+                    entry => entry.DocumentType == documentType, cancellationToken))
+                return null;
+        }
 
         var supportedVariables = definition.SupportedVariables.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var resolvedVariables = await ResolveVariablesAsync(supportedVariables, new Dictionary<string, string?>(), cancellationToken);

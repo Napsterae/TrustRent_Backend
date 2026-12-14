@@ -7,7 +7,9 @@ using Moq;
 using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Catalog.Contracts.DTOs;
 using TrustRent.Modules.Catalog.Contracts.Interfaces;
+using TrustRent.Modules.Catalog.Mappers;
 using TrustRent.Modules.Catalog.Models;
+using TrustRent.Modules.Catalog.Repositories;
 using TrustRent.Modules.Catalog.Services;
 using TrustRent.Modules.Identity.Contracts.Interfaces;
 using TrustRent.Modules.Identity.Models;
@@ -105,6 +107,60 @@ public class PropertyServiceTests
         Assert.Null(result.ModerationWarning);
         _propertyRepoMock.Verify(r => r.AddAsync(It.Is<Property>(p => p.IsPublic && p.RentDeclarationId == evidence.Id
             && p.HasOfficialContract == generateContract)), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LegacyListing_StaysHiddenUntilOwnerRepublishesWithCurrentDeclaration(bool generateContract)
+    {
+        await using var db = CreateServiceWithContext().Context;
+        using var uow = new CatalogUnitOfWork(db);
+        var service = new PropertyService(uow, _bgJobsMock.Object, db, _userServiceMock.Object, _leasingAccessMock.Object);
+        var owner = Guid.NewGuid();
+        var dto = CreatePublishablePropertyDto();
+        dto.HasOfficialContract = generateContract;
+        var currentVersion = dto.AcceptedDeclarationVersion;
+        dto.AcceptedDeclarationVersion = null;
+        var legacy = dto.ToEntity(owner);
+        legacy.IsUnderMaintenance = false;
+        db.Properties.Add(legacy);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        Task<string?> Save(Guid actor) => service.UpdatePropertyAsync(
+            legacy.Id, actor, dto, [], [], [], -1, null, acceptedPeriodicities: [36]);
+
+        Assert.True(legacy.IsPublic);
+        Assert.True(legacy.ToSummaryDto().RequiresDeclaration);
+        Assert.Empty((await service.SearchPropertiesAsync(new PropertySearchQuery())).Items);
+        dto.IsPublic = false;
+        dto.Price = 600m;
+        await Save(owner);
+        db.ChangeTracker.Clear();
+        var draft = await db.Properties.AsNoTracking().SingleAsync();
+        Assert.False(draft.IsPublic);
+        Assert.Equal(600m, draft.Price);
+        Assert.Null(draft.RentDeclarationId);
+
+        dto.IsPublic = true;
+        await Assert.ThrowsAsync<ArgumentException>(() => Save(owner));
+        db.ChangeTracker.Clear();
+        dto.AcceptedDeclarationVersion = currentVersion;
+        await Assert.ThrowsAsync<Exception>(() => Save(Guid.NewGuid()));
+        Assert.Empty(await db.RentDeclarations.ToListAsync());
+        Assert.Empty((await service.SearchPropertiesAsync(new PropertySearchQuery())).Items);
+
+        await Save(owner);
+        db.ChangeTracker.Clear();
+        var evidence = await db.RentDeclarations.SingleAsync();
+        Assert.True(DeclarationEvidence.IsIntact(evidence));
+        Assert.Equal(owner, evidence.LandlordId);
+        Assert.Equal(legacy.Id, evidence.PropertyId);
+        var published = await db.Properties.SingleAsync();
+        Assert.Equal(evidence.Id, published.RentDeclarationId);
+        Assert.False(published.ToSummaryDto().RequiresDeclaration);
+        Assert.Equal(legacy.Id, Assert.Single((await service.SearchPropertiesAsync(new PropertySearchQuery())).Items).Id);
     }
 
     // --- GetPropertyByIdAsync ---

@@ -197,6 +197,7 @@ builder.Services.AddHttpClient<TrustRent.Modules.Communications.Services.IExpoPu
 });
 builder.Services.AddScoped<IImageService, CloudinaryImageService>();
 builder.Services.AddSingleton<IEmailTemplateService, EmailTemplateService>();
+builder.Services.AddScoped<TrustRent.Modules.Communications.Services.PlatformTermsService>();
 builder.Services.AddScoped<ICommunicationContentService, CommunicationContentService>();
 builder.Services.AddHttpClient<IResendEmailSender, ResendEmailSender>();
 builder.Services.AddScoped<IAmazonSesEmailSender, AmazonSesEmailSender>();
@@ -910,6 +911,13 @@ static async Task InitializeDatabasesAsync(WebApplication app)
     await IdentityReferenceDataSeeder.SeedAsync(identityDb);
     await AdminPermissionsSeeder.SeedAsync(adminDb);
     await AdminBootstrapSeeder.SeedAsync(adminDb, app.Configuration, app.Environment, adminLogger);
+
+    // A staging database may retain its demo fixtures after demo creation is turned off.
+    if (app.Environment.IsDevelopment() || app.Environment.IsStaging())
+    {
+        var upgraded = await CatalogSeeder.UpgradeDemoListingsAsync(catalogDb);
+        initLogger.LogInformation("Restored publication evidence for {Count} legacy demo listings.", upgraded);
+    }
 
     var runDemoSeeders = app.Environment.IsDevelopment()
         || app.Configuration.GetValue<bool>("SeedSettings:RunDemoData");
