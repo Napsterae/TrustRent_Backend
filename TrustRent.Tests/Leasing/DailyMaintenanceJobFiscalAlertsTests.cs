@@ -177,7 +177,7 @@ public class DailyMaintenanceJobFiscalAlertsTests
             lease.LandlordId,
             "InformalLeaseFiscalWarning",
             It.Is<string>(m =>
-                m.Contains("informal", StringComparison.OrdinalIgnoreCase) &&
+                m.Contains("Registo na AT ainda não confirmado", StringComparison.OrdinalIgnoreCase) &&
                 m.Contains("Modelo 2") &&
                 m.Contains("120,00€") &&
                 m.Contains("Verba 2 TGIS") &&

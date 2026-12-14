@@ -43,6 +43,9 @@ public class PropertyRepositoryTests
             Municipality = municipality ?? "Lisboa",
             Parish = parish ?? "Avenidas Novas",
             IsPublic = isPublic,
+            RentDeclarationId = Guid.NewGuid(),
+            EnergyClass = "A", EnergyCertificateNumber = "SCE-123456",
+            EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
             IsUnderMaintenance = isUnderMaintenance,
             IsBlocked = isBlocked,
             TenantId = tenantId,
@@ -64,7 +67,11 @@ public class PropertyRepositoryTests
         var blocked = CreateProperty("Blocked", 1400m, DateTime.UtcNow.AddDays(-4), isBlocked: true);
         var rented = CreateProperty("Rented", 1000m, DateTime.UtcNow.AddDays(-6), tenantId: Guid.NewGuid());
 
-        context.Properties.AddRange(olderVisible, newestVisible, hidden, maintenance, blocked, rented);
+        var expired = CreateProperty("Expired", 890m, DateTime.UtcNow);
+        expired.EnergyCertificateExpiryDate = DateTime.UtcNow.Date.AddDays(-1);
+        var missingClass = CreateProperty("Missing class", 900m, DateTime.UtcNow);
+        missingClass.EnergyClass = " ";
+        context.Properties.AddRange(olderVisible, newestVisible, hidden, maintenance, blocked, rented, expired, missingClass);
         await context.SaveChangesAsync();
 
         var repository = new PropertyRepository(context);

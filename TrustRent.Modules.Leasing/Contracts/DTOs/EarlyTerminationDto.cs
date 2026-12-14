@@ -15,6 +15,7 @@ public class EarlyTerminationInfoDto
     public bool IsOpenEnded { get; set; }
     public string DurationType { get; set; } = "FixedTerm";
     public DateTime OneThirdDate { get; set; }
+    public DateTime NoticeEndDate { get; set; }
     public bool CanTerminateNow { get; set; }
     public int RequiredNoticeDays { get; set; }
     public DateTime EarliestTerminationDate { get; set; }

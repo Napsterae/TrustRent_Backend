@@ -25,7 +25,7 @@ public static class AdminPropertiesEndpoints
 
     private static string NormalizeDigits(string? value) => new((value ?? string.Empty).Where(char.IsDigit).ToArray());
 
-    public record ModerateRequest(string Status, string? Reason); // approved|rejected|pending
+    public record ModerateRequest(string Status, string? Reason, Guid? DeclarationId = null); // approved|rejected|pending
     public record BlockRequest(string Reason);
     public record FeatureRequest(bool Featured);
     public record VerifyOwnershipRequest(string? Reason);
@@ -84,7 +84,7 @@ public static class AdminPropertiesEndpoints
                 .Select(p => new
                 {
                     p.Id, p.Title, p.LandlordId, p.Price, p.Municipality, p.District,
-                    p.ModerationStatus, p.ModerationReason, p.IsBlocked, p.IsPublic, p.IsFeatured, p.CreatedAt,
+                    p.RentDeclarationId, p.ModerationStatus, p.ModerationReason, p.IsBlocked, p.IsPublic, p.IsFeatured, p.CreatedAt,
                     p.OwnershipVerificationStatus, p.OwnershipVerifiedAt, p.OwnershipVerificationWarning
                 })
                 .ToListAsync();
@@ -109,6 +109,7 @@ public static class AdminPropertiesEndpoints
                     p.ModerationStatus,
                     p.ModerationReason,
                     p.IsBlocked,
+                    p.RentDeclarationId,
                     p.IsPublic,
                     p.IsFeatured,
                     p.CreatedAt,
@@ -158,6 +159,7 @@ public static class AdminPropertiesEndpoints
                     x.PostalCode,
                     x.Latitude,
                     x.Longitude,
+                    x.RentDeclarationId,
                     x.IsPublic,
                     x.IsUnderMaintenance,
                     x.CreatedAt,
@@ -314,9 +316,17 @@ public static class AdminPropertiesEndpoints
                     .FirstOrDefaultAsync()
                 : null;
 
+            var declarations = await db.RentDeclarations.AsNoTracking().Where(d => d.PropertyId == id)
+                .OrderByDescending(d => d.SubmittedAt).Take(10).ToListAsync();
             return Results.Ok(new
             {
                 p.Id,
+                p.RentDeclarationId,
+                RentDeclarations = declarations.Select(d => new
+                {
+                    d.Id, d.SubmittedAt, d.Version, d.ContentHash,
+                    IntegrityValid = DeclarationEvidence.IsIntact(d)
+                }),
                 p.LandlordId,
                 p.TenantId,
                 p.Title,
@@ -408,7 +418,8 @@ public static class AdminPropertiesEndpoints
                      : PermissionCodes.PropertiesEdit;
             var adminId = GetAdminId(ctx);
             if (!await permissions.HasPermissionAsync(adminId, perm)) return Results.Forbid();
-            var before = JsonSerializer.Serialize(new { p.ModerationStatus, p.ModerationReason, p.IsPublic });
+            var flagged = p.ModerationStatus == "flagged";
+            var before = JsonSerializer.Serialize(new { p.ModerationStatus, p.ModerationReason, p.IsPublic, p.RentDeclarationId });
             p.ModerationStatus = status;
             p.ModerationReason = req.Reason;
             p.ModeratedAt = DateTime.UtcNow;
@@ -419,7 +430,15 @@ public static class AdminPropertiesEndpoints
                 // (energy certificate + usage license; DL 101-D/2020, CC art. 1070.º).
                 try
                 {
+                    if (p.IsBlocked) return Results.BadRequest(new { error = "Imóvel bloqueado." });
                     PropertyPublicationValidator.ValidatePublication(p);
+                    var record = await DeclarationEvidence.CurrentAsync(db, id, p.RentDeclarationId);
+                    if (record == null || record.LandlordId != p.LandlordId || !DeclarationEvidence.IsIntact(record))
+                        return Results.BadRequest(new { error = "O senhorio tem de confirmar uma declaração de arrendamento válida antes da publicação." });
+                    if (req.DeclarationId != record.Id)
+                        return Results.BadRequest(new { error = "A declaração mudou. Atualiza a página e confirma os dados." });
+                    if (flagged && string.IsNullOrWhiteSpace(req.Reason))
+                        return Results.BadRequest(new { error = "Indica o motivo da aprovação do anúncio sinalizado." });
                 }
                 catch (InvalidOperationException ex)
                 {
@@ -427,9 +446,9 @@ public static class AdminPropertiesEndpoints
                 }
                 p.IsPublic = true;
             }
-            if (status == "rejected") p.IsPublic = false;
+            if (status != "approved") p.IsPublic = false;
             await db.SaveChangesAsync();
-            await audit.WriteAsync(adminId, $"property.moderate.{status}", "Property", id.ToString(), before, JsonSerializer.Serialize(new { p.ModerationStatus, p.ModerationReason, p.IsPublic }), req.Reason, ctx);
+            await audit.WriteAsync(adminId, $"property.moderate.{status}", "Property", id.ToString(), before, JsonSerializer.Serialize(new { p.ModerationStatus, p.ModerationReason, p.IsPublic, p.RentDeclarationId }), req.Reason, ctx);
             return Results.NoContent();
         }).RequireAuthorization(AdminModuleExtensions.AdminPolicy);
 

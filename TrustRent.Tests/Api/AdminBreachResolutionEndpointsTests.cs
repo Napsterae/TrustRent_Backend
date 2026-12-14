@@ -48,7 +48,7 @@ public class AdminBreachResolutionEndpointsTests
         var adminId = Guid.NewGuid();
         using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/leases/{lease.Id}/request-breach-resolution")
         {
-            Content = JsonContent.Create(new { reason = "Mora superior a 3 meses" })
+            Content = JsonContent.Create(new { reason = "Mora superior a 3 meses", notice = new { reference = "AR-123", servedOn = DateOnly.FromDateTime(DateTime.UtcNow) } })
         };
         request.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
         request.Headers.Add(TestAuthHandler.UserIdHeader, adminId.ToString());
@@ -96,10 +96,33 @@ public class AdminBreachResolutionEndpointsTests
         Assert.Empty(await harness.LeasingDb.LeaseTerminationRequests.ToListAsync());
     }
 
+    [Fact]
+    public async Task AdminRegisteredWarning_ValidatesTimingAndAuditsReceipt()
+    {
+        await using var harness = await BreachEndpointHarness.CreateAsync();
+        var lease = CreateThreeMonthsLateLease();
+        harness.LeasingDb.Leases.Add(lease);
+        await harness.LeasingDb.SaveChangesAsync();
+        var adminId = Guid.NewGuid();
+        foreach (var date in new[] { lease.StartDate, DateTime.UtcNow.Date })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/leases/{lease.Id}/late-payment-notice")
+            {
+                Content = JsonContent.Create(new { reference = "AR-123", servedOn = DateOnly.FromDateTime(date) })
+            };
+            request.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            request.Headers.Add(TestAuthHandler.UserIdHeader, adminId.ToString());
+            var response = await harness.Client.SendAsync(request);
+            Assert.Equal(date == lease.StartDate ? HttpStatusCode.BadRequest : HttpStatusCode.OK, response.StatusCode);
+        }
+        Assert.True(await harness.AdminDb.AuditLogs.AnyAsync(a => a.AdminUserId == adminId
+            && a.Action == "lease.record_late_notice" && a.EntityId == lease.Id.ToString()));
+    }
+
     private static Lease CreateThreeMonthsLateLease()
     {
         var dueAnchor = DateTime.UtcNow.Date.AddDays(-10);
-        var startDate = new DateTime(dueAnchor.AddMonths(-3).Year, dueAnchor.AddMonths(-3).Month,
+        var startDate = new DateTime(dueAnchor.AddMonths(-4).Year, dueAnchor.AddMonths(-4).Month,
             Math.Min(dueAnchor.Day, 28), 0, 0, 0, DateTimeKind.Utc);
         return new Lease
         {

@@ -928,6 +928,13 @@ public static class CatalogSeeder
 
         try
         {
+            // Synthetic evidence for new demo fixtures only.
+            foreach (var property in properties)
+            {
+                var demo = Services.DeclarationEvidence.Capture(property, null);
+                context.RentDeclarations.Add(demo);
+                property.RentDeclarationId = demo.Id;
+            }
             context.Properties.AddRange(properties);
             await context.SaveChangesAsync();
             Console.WriteLine($"[SEED] Catalog: {properties.Count} imoveis criados (9 core + 61 dinamicos).");

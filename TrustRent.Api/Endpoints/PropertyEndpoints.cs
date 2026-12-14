@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using TrustRent.Shared.Contracts.DTOs;
+using TrustRent.Modules.Leasing.Services;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Api.Services;
@@ -16,10 +18,32 @@ namespace TrustRent.Api.Endpoints;
 
 public static class PropertyEndpoints
 {
+    private static decimal? ReadAmount(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (!decimal.TryParse(value.Trim().Replace(',', '.'), System.Globalization.NumberStyles.AllowDecimalPoint,
+                System.Globalization.CultureInfo.InvariantCulture, out var amount))
+            throw new ArgumentException("Indica um montante válido sem separadores de milhares.");
+        return amount;
+    }
+
     public static void MapPropertyEndpoints(this IEndpointRouteBuilder app)
     {
         // Agrupamos os endpoints e exigimos que o utilizador esteja autenticado (Token JWT válido)
         var propertyGroup = app.MapGroup("/api/properties").RequireAuthorization();
+
+        propertyGroup.MapGet("/rental-declaration", () => Results.Ok(new
+        {
+            RentalDeclaration.Statement, RentalDeclaration.PlatformTerms,
+            RentalDeclaration.Clause, RentalDeclaration.Version
+        }));
+
+        propertyGroup.MapPost("/rent-estimate", (RentEstimateInput input, IIneCoefficientService coefficients) =>
+        {
+            try { return Results.Ok(RentEstimator.Calculate(input, coefficients, DateOnly.FromDateTime(DateTime.UtcNow))); }
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+            catch (InvalidOperationException) { return Results.BadRequest(new { error = "Não há coeficientes disponíveis para as datas indicadas." }); }
+        });
 
         propertyGroup.MapPost("/", async (HttpRequest request, ClaimsPrincipal userClaims, IPropertyService propertyService, IStripeAccountService stripeAccountService) =>
         {
@@ -49,7 +73,7 @@ public static class PropertyEndpoints
                     FurnishedDescription = form["furnishedDescription"].ToString(),
 
                     // Conversões seguras de números (se falhar, mete 0)
-                    Price = decimal.TryParse(form["price"], out var p) ? p : 0,
+                    Price = ReadAmount(form["price"]) ?? 0,
                     Area = decimal.TryParse(form["area"], out var a) ? a : 0,
                     Rooms = int.TryParse(form["rooms"], out var r) ? r : 0,
                     Bathrooms = int.TryParse(form["bathrooms"], out var b) ? b : 0,
@@ -64,6 +88,8 @@ public static class PropertyEndpoints
                     IsFurnished = form["isFurnished"] == "true",
 
                     IsPublic = form["isPublic"] == "true",
+                    AcceptedDeclarationVersion = form["acceptedDeclarationVersion"].ToString(),
+                    DeclarationIp = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
                     HasOfficialContract = form["hasOfficialContract"] == "true",
                     AcceptsGuarantor = form["acceptsGuarantor"] == "true",
                     GuarantorPolicyNote = form["guarantorPolicyNote"].ToString(),
@@ -88,7 +114,7 @@ public static class PropertyEndpoints
                     UsageLicensePre1951Proof = form["usageLicensePre1951Proof"].ToString(),
 
                     // Caução e Despesas
-                    Deposit = decimal.TryParse(form["deposit"], out var dep) ? dep : null,
+                    Deposit = ReadAmount(form["deposit"]),
                     AdvanceRentMonths = int.TryParse(form["advanceRentMonths"], out var advanceMonths) ? advanceMonths : 0,
                     CondominiumFeesPaidBy = form["condominiumFeesPaidBy"].ToString() is { Length: > 0 } condo ? condo : "Inquilino",
                     WaterPaidBy = form["waterPaidBy"].ToString() is { Length: > 0 } water ? water : "Inquilino",
@@ -114,7 +140,7 @@ public static class PropertyEndpoints
                     if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
                         return Results.BadRequest(new { Error = "É necessário configurar um meio de recebimento de pagamentos antes de publicar o imóvel." });
 
-                    if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrEmpty(dto.NonPermanentReason))
+                    if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrWhiteSpace(dto.NonPermanentReason))
                         return Results.BadRequest(new { Error = "O motivo é obrigatório para regime não permanente." });
                 }
 
@@ -319,7 +345,7 @@ public static class PropertyEndpoints
                     Parish = form["parish"].ToString(),
                     DoorNumber = form["doorNumber"].ToString(),
                     FurnishedDescription = form["furnishedDescription"].ToString(),
-                    Price = decimal.TryParse(form["price"], out var p) ? p : 0,
+                    Price = ReadAmount(form["price"]) ?? 0,
                     Area = decimal.TryParse(form["area"], out var a) ? a : 0,
                     Rooms = int.TryParse(form["rooms"], out var r) ? r : 0,
                     Bathrooms = int.TryParse(form["bathrooms"], out var b) ? b : 0,
@@ -331,6 +357,8 @@ public static class PropertyEndpoints
                     AllowsPets = form["allowsPets"] == "true",
                     IsFurnished = form["isFurnished"] == "true",
                     IsPublic = form["isPublic"] == "true",
+                    AcceptedDeclarationVersion = form["acceptedDeclarationVersion"].ToString(),
+                    DeclarationIp = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
                     HasOfficialContract = form["hasOfficialContract"] == "true",
                     AcceptsGuarantor = form["acceptsGuarantor"] == "true",
                     GuarantorPolicyNote = form["guarantorPolicyNote"].ToString(),
@@ -355,7 +383,7 @@ public static class PropertyEndpoints
                     UsageLicensePre1951Proof = form["usageLicensePre1951Proof"].ToString(),
 
                     // Caução e Despesas
-                    Deposit = decimal.TryParse(form["deposit"], out var dep) ? dep : null,
+                    Deposit = ReadAmount(form["deposit"]),
                     AdvanceRentMonths = int.TryParse(form["advanceRentMonths"], out var advanceMonths) ? advanceMonths : 0,
                     CondominiumFeesPaidBy = form["condominiumFeesPaidBy"].ToString() is { Length: > 0 } condo ? condo : "Inquilino",
                     WaterPaidBy = form["waterPaidBy"].ToString() is { Length: > 0 } water ? water : "Inquilino",
@@ -386,7 +414,7 @@ public static class PropertyEndpoints
                     if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
                         return Results.BadRequest(new { Error = "É necessário configurar um meio de recebimento de pagamentos antes de publicar o imóvel." });
 
-                    if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrEmpty(dto.NonPermanentReason))
+                    if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrWhiteSpace(dto.NonPermanentReason))
                         return Results.BadRequest(new { Error = "O motivo é obrigatório para regime não permanente." });
 
                     // Regra de ocupação: imóvel com arrendamento em curso/finalização não pode ser publicado,
@@ -563,6 +591,14 @@ public static class PropertyEndpoints
                     }
                 }
             }
+
+            // Private listings stay accessible to the owner and existing participants.
+            if (currentUserId != property.LandlordId && !(currentUserId.HasValue && currentUserId == property.TenantId)
+                && (existingApplication == null || !IsActiveApplicationStatus(existingApplication.Status))
+                && (!property.IsPublic || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance || property.TenantId.HasValue
+                    || string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
+                || !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date)))
+                return Results.NotFound();
 
             // 4. Ir buscar o senhorio ao Identity
             var landlord = await userService.GetProfileAsync(property.LandlordId);

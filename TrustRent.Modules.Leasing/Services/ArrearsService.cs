@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -14,35 +13,8 @@ using TrustRent.Shared.Models;
 
 namespace TrustRent.Modules.Leasing.Services;
 
-/// <summary>
-/// Motor legal de rendas em atraso (mora) — CC arts. 1041.º, 1083.º e 1084.º.
-///
-/// Regras implementadas:
-/// - Período de tolerância (Art. 1041.º n.º 2 CC): renda paga até 8 dias após o vencimento
-///   extingue a penalidade e o direito de resolução; após o 8.º dia o contrato entra em mora.
-/// - Indemnização legal de 20% (Art. 1041.º n.º 1 CC) sobre as rendas em mora — configurável
-///   (Lease:LatePaymentIndemnityEnabled, por defeito ON) para computação/exibição.
-/// - Art. 1041.º n.º 4 CC: com rendas + indemnização em atraso, o senhorio pode recusar
-///   rendas subsequentes (exposto como indicador LandlordMayRefuseSubsequentRent).
-/// - Art. 1083.º n.º 3 CC: ≥3 meses de rendas em mora = justa causa de resolução.
-/// - Art. 1083.º n.º 4 e n.º 6 CC: repetição de atrasos além da tolerância (mais de 4 em 12 meses)
-///   com aviso escrito por registo após o 3.º atraso (n.º 6) = justa causa de resolução. O contador
-///   rolante de atrasos e o aviso por registo são mantidos por este serviço.
-/// - Art. 1084.º CC: sanação da resolução extrajudicial pagando as rendas em atraso dentro
-///   de 1 mês — usável UMA vez por contrato (Lease.BreachCureUsed). A indemnização legal de
-///   20% (Art. 1041.º n.º 1 CC) é calculada e apresentada a título informativo.
-///
-/// Convenções do mapa de mora:
-/// - Períodos de cobrança = meses civis; vencimento no dia do mês do início do contrato
-///   (ajustado a meses curtos, como o MonthlyRentCollectionJob).
-/// - Os primeiros (1 + AdvanceRentMonths) meses são pré-pagos pelo pagamento inicial
-///   (renda do mês corrente + rendas antecipadas) e ficam fora do mapa.
-/// - Um mês está pago quando existem pagamentos MonthlyRent Succeeded que correspondem ao
-///   período (por IdempotencyKey yyyy-MM, para suportar retries em meses seguintes, ou por
-///   CreatedAt no período). Em contratos com co-inquilino e partilha (TenantSharePercentage),
-///   todas as partes com quota > 0% têm de ter pagamento Succeeded (suporta 50/50, 100/0 e 0/100).
-/// </summary>
-public partial class ArrearsService : IArrearsService
+/// <summary>Rent arrears and breach evidence under CC arts. 1041, 1083 and 1084.</summary>
+public class ArrearsService : IArrearsService
 {
     private readonly LeasingDbContext _db;
     private readonly INotificationService _notificationService;
@@ -52,13 +24,9 @@ public partial class ArrearsService : IArrearsService
     private readonly decimal _indemnityPercent;
     private readonly bool _indemnityEnabled;
     private readonly int _resolutionArrearsMonths;
-    private readonly int _cureDays;
     private readonly int _frequencyWindowMonths;
     private readonly int _frequencyMaxEvents;
     private readonly int _frequencyNoticeThreshold;
-
-    [GeneratedRegex(@"_(\d{4})-(\d{2})(?:_|$)", RegexOptions.CultureInvariant)]
-    private static partial Regex IdempotencyPeriodRegex();
 
     public ArrearsService(
         LeasingDbContext db,
@@ -74,7 +42,6 @@ public partial class ArrearsService : IArrearsService
         _indemnityPercent = configuration.GetValue("Lease:LatePaymentIndemnityPercent", 20m);
         _indemnityEnabled = configuration.GetValue("Lease:LatePaymentIndemnityEnabled", true);
         _resolutionArrearsMonths = configuration.GetValue("Lease:BreachResolutionArrearsMonths", 3);
-        _cureDays = configuration.GetValue("Lease:BreachCureDays", 30);
         _frequencyWindowMonths = configuration.GetValue("Lease:LateFrequencyWindowMonths", 12);
         _frequencyMaxEvents = configuration.GetValue("Lease:LateFrequencyMaxEvents", 4);
         _frequencyNoticeThreshold = configuration.GetValue("Lease:LateFrequencyNoticeThreshold", 3);
@@ -90,7 +57,8 @@ public partial class ArrearsService : IArrearsService
         if (lease == null) return null;
 
         var payments = await GetMonthlyPaymentsAsync(leaseId);
-        var ledger = ComputeLedger(lease, payments, DateTime.UtcNow.Date);
+        var ledger = ComputeLedger(lease, payments, DateTime.UtcNow.Date, await GetIncreasesAsync(leaseId));
+        await ExcludeSystemNoticesAsync(ledger);
 
         var pending = await _db.LeaseTerminationRequests
             .Where(r => r.LeaseId == leaseId && r.TerminationType == "BreachResolution" && r.Status == "Pending")
@@ -99,10 +67,8 @@ public partial class ArrearsService : IArrearsService
 
         if (pending != null)
         {
-            var effectiveDeadline = !lease.BreachCureUsed
-                ? (DateTime?)(pending.CureDeadline ?? pending.RequestedAt.AddDays(_cureDays))
-                : null;
-
+            var effectiveDeadline = lease.BreachCureUsed ? null : pending.CureDeadline;
+            ledger.CanCure = effectiveDeadline >= DateTime.UtcNow;
             ledger.CureDeadline = effectiveDeadline;
             ledger.PendingBreachResolution = new BreachResolutionInfoDto
             {
@@ -120,11 +86,14 @@ public partial class ArrearsService : IArrearsService
     /// Cálculo puro do mapa de mora. Um mês vencido conta como "não pago"; entra em mora
     /// quando o período de tolerância (Art. 1041.º n.º 2 CC) expira sem pagamento.
     /// </summary>
-    public ArrearsLedgerDto ComputeLedger(Lease lease, IReadOnlyList<Payment> monthlyPayments, DateTime asOfUtc)
+    public ArrearsLedgerDto ComputeLedger(Lease lease, IReadOnlyList<Payment> monthlyPayments, DateTime asOfUtc,
+        IReadOnlyList<RentIncreaseRequest>? increases = null)
     {
         var asOf = asOfUtc.Date;
         var isSplitConfigured = lease.CoTenantId.HasValue && lease.TenantSharePercentage.HasValue;
-        var expectedPayers = GetExpectedPayers(lease, lease.MonthlyRent);
+        var history = increases?.Where(r => r.Applied && r.LeaseId == lease.Id).OrderBy(r => r.EffectiveDate).ToList();
+        var settled = monthlyPayments.Where(p => p.Status == PaymentStatus.Succeeded
+            && (p.PaidAt ?? p.CreatedAt).Date <= asOf).ToLookup(RentSchedule.BillingPeriod);
 
         var ledger = new ArrearsLedgerDto
         {
@@ -132,7 +101,7 @@ public partial class ArrearsService : IArrearsService
             GraceDays = _graceDays,
             IndemnityPercent = _indemnityPercent,
             IndemnityEnabled = _indemnityEnabled,
-            LateSince = lease.LateSince,
+
             CureUsed = lease.BreachCureUsed,
             CureUsedAt = lease.BreachCureUsedAt
         };
@@ -140,23 +109,18 @@ public partial class ArrearsService : IArrearsService
         foreach (var (year, month) in EnumerateBillableMonths(lease, asOf))
         {
             var periodStart = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
-            var periodEnd = periodStart.AddMonths(1);
-            var dueDay = Math.Min(lease.StartDate.Day, DateTime.DaysInMonth(year, month));
-            var dueDate = new DateTime(year, month, dueDay, 0, 0, 0, DateTimeKind.Utc);
+            var dueDate = RentSchedule.DueDate(lease, periodStart);
+            if (dueDate > asOf || !RentSchedule.IsBillable(lease, periodStart)) continue;
 
-            // Ainda não venceu ou o contrato já terminou antes do vencimento — não entra no mapa.
-            if (dueDate > asOf || dueDate >= lease.EndDate.Date) continue;
-
-            var periodSucceeded = monthlyPayments
-                .Where(p => p.Status == PaymentStatus.Succeeded
-                    && BelongsToBillingPeriod(p, year, month, periodStart, periodEnd))
-                .OrderByDescending(p => p.PaidAt ?? p.CreatedAt)
-                .ToList();
-
-            var paid = isSplitConfigured
-                ? expectedPayers.All(payer => periodSucceeded.Any(p => p.TenantId == payer.TenantId))
-                : periodSucceeded.Count > 0;
-
+            // The first subsequent increase records the rate before that increase.
+            var rent = history?.FirstOrDefault(r => r.EffectiveDate.Date > dueDate)?.CurrentRent ?? lease.MonthlyRent;
+            var expectedPayers = RentSchedule.GetExpectedPayers(lease, rent);
+            var periodSucceeded = settled[periodStart].OrderByDescending(p => p.PaidAt ?? p.CreatedAt).ToList();
+            var outstanding = isSplitConfigured
+                ? expectedPayers.Where(payer => !periodSucceeded.Any(p => p.TenantId == payer.TenantId))
+                    .Sum(payer => payer.Amount)
+                : periodSucceeded.Count == 0 ? rent : 0m;
+            var paid = outstanding == 0;
             var latestSucceeded = periodSucceeded.FirstOrDefault();
 
             // Art. 1083.º n.º 4 e n.º 6 CC: um período conta como "atraso" quando a tolerância expirou
@@ -171,14 +135,14 @@ public partial class ArrearsService : IArrearsService
             // Art. 1041.º n.º 2 CC: pagamento dentro da tolerância extingue a penalidade.
             // Dia 8 após o vencimento ainda extingue; a partir do dia 9 há mora.
             var isLate = !paid && asOf > dueDate.AddDays(_graceDays);
-            var daysOverdue = isLate ? (asOf - dueDate).Days : 0;
+            var daysOverdue = paid ? 0 : (asOf - dueDate).Days;
 
             ledger.Periods.Add(new ArrearsPeriodDto
             {
                 Year = year,
                 Month = month,
                 DueDate = dueDate,
-                AmountDue = lease.MonthlyRent,
+                AmountDue = outstanding,
                 Paid = paid,
                 PaidAt = paid ? latestSucceeded?.PaidAt : null,
                 DaysOverdue = daysOverdue,
@@ -194,7 +158,7 @@ public partial class ArrearsService : IArrearsService
                     Year = year,
                     Month = month,
                     DueDate = dueDate,
-                    Amount = lease.MonthlyRent,
+                    Amount = outstanding,
                     DaysOverdue = daysOverdue,
                     IsLate = isLate
                 });
@@ -202,7 +166,7 @@ public partial class ArrearsService : IArrearsService
                 if (isLate)
                 {
                     ledger.LateUnpaidMonths++;
-                    ledger.TotalArrearsAmount += lease.MonthlyRent;
+                    ledger.TotalArrearsAmount += outstanding;
                 }
             }
 
@@ -229,18 +193,20 @@ public partial class ArrearsService : IArrearsService
         }
 
         ledger.IsLate = ledger.LateUnpaidMonths > 0;
+        ledger.LateSince = ledger.UnpaidMonths.FirstOrDefault(m => m.IsLate)?.DueDate.AddDays(_graceDays + 1);
 
         // Art. 1041.º n.º 1 CC: indemnização de 20% sobre as rendas em mora (configurável).
         ledger.IndemnityAmount = _indemnityEnabled
             ? Math.Round(ledger.TotalArrearsAmount * _indemnityPercent / 100m, 2, MidpointRounding.AwayFromZero)
             : 0m;
 
-        // Art. 1041.º n.º 4 CC: com rendas + indemnização em atraso, o senhorio pode
+        // Art. 1041.º n.º 3 CC: com rendas + indemnização em atraso, o senhorio pode
         // recusar rendas subsequentes.
         ledger.LandlordMayRefuseSubsequentRent = ledger.IsLate;
 
         // Art. 1083.º n.º 3 CC: ≥3 meses de rendas em mora = justa causa de resolução.
-        ledger.IsResolutionEligible = ledger.LateUnpaidMonths >= _resolutionArrearsMonths;
+        ledger.IsResolutionEligible = ledger.UnpaidMonths.Any(m =>
+            m.IsLate && m.DueDate.AddMonths(_resolutionArrearsMonths) <= asOf);
 
         // Art. 1083.º n.º 4 e n.º 6 CC: contador rolante de atrasos (12 meses) e elegibilidade da
         // resolução por repetição de atrasos — mais de 4 atrasos E aviso escrito por registo (n.º 6).
@@ -248,55 +214,18 @@ public partial class ArrearsService : IArrearsService
         ledger.RegisteredNoticeSentAt = lease.RegisteredLatePaymentNoticeSentAt;
         ledger.FrequencyResolutionEligible =
             ledger.LateEvents12Months > _frequencyMaxEvents
-            && lease.RegisteredLatePaymentNoticeSentAt != null;
+            && lease.RegisteredLatePaymentNoticeSentAt is DateTime notified
+            && notified.Date <= asOf
+            && ledger.LateEvents.Count(e => e.GraceDeadline < notified.Date) >= _frequencyNoticeThreshold
+            && ledger.LateEvents.Any(e => e.GraceDeadline >= notified.Date);
 
         return ledger;
     }
 
-    private static IReadOnlyList<(Guid TenantId, decimal Amount)> GetExpectedPayers(Lease lease, decimal totalAmount)
-    {
-        if (!lease.CoTenantId.HasValue || !lease.TenantSharePercentage.HasValue)
-            return new[] { (lease.TenantId, totalAmount) };
-
-        var sharePct = Math.Clamp(lease.TenantSharePercentage.Value, 0m, 100m);
-        if (sharePct >= 100m)
-            return new[] { (lease.TenantId, totalAmount) };
-        if (sharePct <= 0m)
-            return new[] { (lease.CoTenantId.Value, totalAmount) };
-
-        var tenantAmount = Math.Round(totalAmount * (sharePct / 100m), 2, MidpointRounding.AwayFromZero);
-        var coTenantAmount = totalAmount - tenantAmount;
-        return new[]
-        {
-            (lease.TenantId, tenantAmount),
-            (lease.CoTenantId.Value, coTenantAmount)
-        };
-    }
-
-    private static bool BelongsToBillingPeriod(Payment payment, int year, int month, DateTime periodStart, DateTime periodEnd)
-    {
-        if (!string.IsNullOrEmpty(payment.IdempotencyKey))
-        {
-            var match = IdempotencyPeriodRegex().Match(payment.IdempotencyKey);
-            if (match.Success
-                && int.TryParse(match.Groups[1].Value, out var keyYear)
-                && int.TryParse(match.Groups[2].Value, out var keyMonth))
-            {
-                return keyYear == year && keyMonth == month;
-            }
-        }
-
-        return payment.CreatedAt >= periodStart && payment.CreatedAt < periodEnd;
-    }
-
-    /// <summary>
-    /// Meses de cobrança do contrato: do mês seguinte aos meses pré-pagos pelo pagamento
-    /// inicial (1 mês corrente + AdvanceRentMonths) até ao mês de referência.
-    /// </summary>
     private static IEnumerable<(int Year, int Month)> EnumerateBillableMonths(Lease lease, DateTime asOf)
     {
         var first = new DateTime(lease.StartDate.Year, lease.StartDate.Month, 1)
-            .AddMonths(1 + Math.Max(0, lease.AdvanceRentMonths));
+            .AddMonths(1);
         var last = new DateTime(asOf.Year, asOf.Month, 1);
 
         var cursor = first;
@@ -306,6 +235,21 @@ public partial class ArrearsService : IArrearsService
             cursor = cursor.AddMonths(1);
         }
     }
+
+    private async Task ExcludeSystemNoticesAsync(ArrearsLedgerDto ledger)
+    {
+        if (ledger.RegisteredNoticeSentAt.HasValue && await _db.LegalCommunicationLogs.AnyAsync(log =>
+            log.LeaseId == ledger.LeaseId && log.CommunicationType == "LatePaymentRegisteredNotice"
+            && log.SenderIpAddress == "system" && log.SentAt == ledger.RegisteredNoticeSentAt))
+        {
+            ledger.RegisteredNoticeSentAt = null;
+            ledger.FrequencyResolutionEligible = false;
+        }
+    }
+
+    private async Task<List<RentIncreaseRequest>> GetIncreasesAsync(Guid leaseId) =>
+        await _db.RentIncreaseRequests.AsNoTracking().Where(r => r.LeaseId == leaseId && r.Applied)
+            .OrderBy(r => r.EffectiveDate).ToListAsync();
 
     private async Task<List<Payment>> GetMonthlyPaymentsAsync(Guid leaseId)
         => await _db.Payments
@@ -330,6 +274,8 @@ public partial class ArrearsService : IArrearsService
             .Where(p => leaseIds.Contains(p.LeaseId) && p.Type == PaymentType.MonthlyRent)
             .ToListAsync();
 
+        var increases = (await _db.RentIncreaseRequests.AsNoTracking()
+            .Where(r => leaseIds.Contains(r.LeaseId) && r.Applied).ToListAsync()).ToLookup(r => r.LeaseId);
         var pendingBreachRequests = await _db.LeaseTerminationRequests
             .Where(r => leaseIds.Contains(r.LeaseId)
                 && r.TerminationType == "BreachResolution"
@@ -341,7 +287,7 @@ public partial class ArrearsService : IArrearsService
         foreach (var lease in activeLeases)
         {
             var leasePayments = payments.Where(p => p.LeaseId == lease.Id).ToList();
-            var ledger = ComputeLedger(lease, leasePayments, asOf);
+            var ledger = ComputeLedger(lease, leasePayments, asOf, increases[lease.Id].ToList());
 
             // Deteção automática de sanação: se as rendas em atraso foram pagas via Stripe
             // dentro do prazo de 1 mês e o direito de sanação ainda não foi usado, sanar.
@@ -353,7 +299,7 @@ public partial class ArrearsService : IArrearsService
             if (pendingBreach != null
                 && !lease.BreachCureUsed
                 && ledger.LateUnpaidMonths == 0
-                && (!pendingBreach.CureDeadline.HasValue || now <= pendingBreach.CureDeadline.Value))
+                && pendingBreach.CureDeadline >= now)
             {
                 await MarkBreachCuredAsync(
                     lease, pendingBreach, lease.TenantId, now,
@@ -362,50 +308,24 @@ public partial class ArrearsService : IArrearsService
                 changed = true;
             }
 
-            // Art. 1083.º n.º 6 CC: após o 3.º atraso além da tolerância em 12 meses, regista-se o
-            // aviso escrito por registo ao inquilino — pré-requisito da resolução por repetição de
-            // atrasos (n.º 4). Enviado uma única vez por contrato.
+            // An in-app reminder is never evidence of registered delivery.
             if (ledger.LateEvents12Months >= _frequencyNoticeThreshold
-                && lease.RegisteredLatePaymentNoticeSentAt == null)
+                && lease.RegisteredLatePaymentNoticeSentAt == null
+                && !await _db.LegalCommunicationLogs.AnyAsync(log => log.LeaseId == lease.Id
+                    && log.CommunicationType == "LatePaymentNoticeReminder"))
             {
-                var noticeAt = now;
-                lease.RegisteredLatePaymentNoticeSentAt = noticeAt;
-                lease.UpdatedAt = noticeAt;
-                changed = true;
-
-                var noticeContent = "Aviso escrito por registo (Art. 1083.º n.º 6 do Código Civil). " +
-                    $"O senhorio comunica que o pagamento da renda esteve em atraso por mais de {_graceDays} dias " +
-                    $"em {ledger.LateEvents12Months} períodos de faturação nos últimos {_frequencyWindowMonths} meses. " +
-                    "Nos termos do Art. 1083.º n.º 4 do Código Civil, a repetição de atrasos em mais de 4 períodos " +
-                    "nos 12 meses seguintes constitui justa causa para a resolução do contrato.";
-
+                const string reminder = "Após o terceiro atraso, se pretende invocar a repetição de atrasos, " +
+                    "informe o inquilino dessa intenção por carta registada com aviso de receção " +
+                    "(Art. 1083.º n.º 4 e Art. 1083.º n.º 6 do Código Civil). Guarde o comprovativo.";
                 _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
                 {
-                    LeaseId = lease.Id,
-                    CommunicationType = "LatePaymentRegisteredNotice",
-                    SenderId = lease.LandlordId,
-                    RecipientId = lease.TenantId,
-                    Content = noticeContent,
-                    SentAt = noticeAt,
-                    SenderIpAddress = "system",
-                    ContentHash = ComputeSha256(noticeContent)
+                    LeaseId = lease.Id, CommunicationType = "LatePaymentNoticeReminder",
+                    SenderId = Guid.Empty, RecipientId = lease.LandlordId, Content = reminder,
+                    SentAt = now, SenderIpAddress = "system", ContentHash = ComputeSha256(reminder)
                 });
-
-                await _notificationService.SendNotificationAsync(
-                    lease.TenantId, "LatePaymentRegisteredNotice",
-                    "Aviso por registo (Art. 1083.º n.º 6 CC): o pagamento da renda esteve em atraso para além do " +
-                    $"período de tolerância em {ledger.LateEvents12Months} períodos nos últimos {_frequencyWindowMonths} meses. " +
-                    "A repetição de atrasos pode fundamentar a resolução do contrato (Art. 1083.º n.º 4 CC).",
-                    lease.Id);
-                await _notificationService.SendNotificationAsync(
-                    lease.LandlordId, "LatePaymentRegisteredNotice",
-                    "Aviso escrito por registo registado no contrato (Art. 1083.º n.º 6 CC). " +
-                    "Com mais de 4 atrasos em 12 meses podes resolver o contrato por repetição de atrasos (Art. 1083.º n.º 4 CC).",
-                    lease.Id);
-
-                _logger.LogInformation(
-                    "Lease {LeaseId}: aviso escrito por registo (Art. 1083.º n.º 6 CC) registado apos {Events} atrasos",
-                    lease.Id, ledger.LateEvents12Months);
+                changed = true;
+                await _notificationService.SendNotificationAsync(lease.LandlordId,
+                    "LatePaymentNoticeReminder", reminder, lease.Id);
             }
 
             if (ledger.IsLate)
@@ -413,7 +333,7 @@ public partial class ArrearsService : IArrearsService
                 // Início da mora: dia seguinte ao fim da tolerância do primeiro mês em mora.
                 var moraStart = ledger.Periods.Where(p => p.IsLate).Min(p => p.DueDate).AddDays(_graceDays + 1);
 
-                if (lease.LateSince == null)
+                if (lease.LateSince != moraStart)
                 {
                     lease.LateSince = moraStart;
                     lease.UpdatedAt = DateTime.UtcNow;
@@ -430,6 +350,8 @@ public partial class ArrearsService : IArrearsService
                             : ".");
 
                     await _notificationService.SendNotificationAsync(lease.TenantId, "RentLate", message, lease.Id);
+                    if (lease.GuarantorUserId.HasValue || lease.GuarantorRecordId.HasValue)
+                        message += " A fiança exige que notifique o fiador da mora e das quantias em dívida nos 90 dias seguintes ao fim da tolerância (Art. 1041.º, n.os 5 e 6).";
                     await _notificationService.SendNotificationAsync(lease.LandlordId, "RentLate", message, lease.Id);
                 }
 
@@ -437,12 +359,11 @@ public partial class ArrearsService : IArrearsService
                 foreach (var period in ledger.Periods.Where(p => p.IsLate))
                 {
                     var periodStart = new DateTime(period.Year, period.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-                    var periodEnd = periodStart.AddMonths(1);
 
                     foreach (var payment in leasePayments.Where(p =>
                         p.Status != PaymentStatus.Succeeded
                         && p.MarkedLateAt == null
-                        && BelongsToBillingPeriod(p, period.Year, period.Month, periodStart, periodEnd)))
+                        && RentSchedule.BillingPeriod(p) == periodStart))
                     {
                         payment.MarkedLateAt = DateTime.UtcNow;
                         payment.UpdatedAt = DateTime.UtcNow;
@@ -471,7 +392,7 @@ public partial class ArrearsService : IArrearsService
 
     public async Task<LeaseTerminationRequest> RequestBreachResolutionAsync(Guid leaseId, Guid requestedBy,
         string? reason, string? requesterIpAddress, string? requesterUserAgent, bool isAdmin = false,
-        BreachResolutionGround ground = BreachResolutionGround.ArrearsMonths)
+        BreachResolutionGround ground = BreachResolutionGround.ArrearsMonths, BreachNotice? notice = null)
     {
         var lease = await _db.Leases.FirstOrDefaultAsync(l => l.Id == leaseId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
@@ -488,7 +409,8 @@ public partial class ArrearsService : IArrearsService
             throw new InvalidOperationException("Já existe uma resolução por incumprimento pendente para este contrato.");
 
         var payments = await GetMonthlyPaymentsAsync(leaseId);
-        var ledger = ComputeLedger(lease, payments, DateTime.UtcNow.Date);
+        var ledger = ComputeLedger(lease, payments, DateTime.UtcNow.Date, await GetIncreasesAsync(leaseId));
+        await ExcludeSystemNoticesAsync(ledger);
 
         var isFrequencyGround = ground == BreachResolutionGround.LateFrequency;
 
@@ -498,8 +420,8 @@ public partial class ArrearsService : IArrearsService
                 $"mais de {_frequencyMaxEvents} atrasos superiores a {_graceDays} dias em {_frequencyWindowMonths} meses, " +
                 $"com aviso escrito por registo (Art. 1083.º n.º 6 CC). Atualmente há {ledger.LateEvents12Months} " +
                 $"atraso(s) e o aviso por registo " +
-                (lease.RegisteredLatePaymentNoticeSentAt.HasValue
-                    ? "já foi enviado."
+                (ledger.RegisteredNoticeSentAt.HasValue
+                    ? "não cumpre os requisitos temporais."
                     : "ainda não foi enviado."));
 
         if (!isFrequencyGround && !ledger.IsResolutionEligible)
@@ -510,17 +432,28 @@ public partial class ArrearsService : IArrearsService
 
         var now = DateTime.UtcNow;
 
+        if (notice == null || string.IsNullOrWhiteSpace(notice.Reference) || notice.Reference.Length > 200
+            || notice.ServedOn > DateOnly.FromDateTime(now) || notice.ServedOn < DateOnly.FromDateTime(lease.StartDate))
+            throw new InvalidOperationException("Indique a data e a referência do comprovativo de comunicação formal da resolução (Art. 9.º, n.º 7 do NRAU).");
+
+        var served = notice.ServedOn.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        if (!isFrequencyGround && !ledger.UnpaidMonths.Any(m => m.IsLate && m.DueDate.AddMonths(_resolutionArrearsMonths) <= served)
+            || isFrequencyGround && (ledger.RegisteredNoticeSentAt?.Date > served
+                || ledger.LateEvents.Count(e => e.GraceDeadline < served) <= _frequencyMaxEvents))
+            throw new InvalidOperationException("O fundamento indicado ainda não se verificava na data da comunicação.");
+
         // Decisão de implementação: a resolução por repetição de atrasos (Art. 1083.º n.º 4 CC)
         // não abre o prazo de sanação de 1 mês do Art. 1084.º CC — o direito de sanação única por
         // contrato fica reservado ao fundamento de ≥3 meses de rendas em mora (n.º 3).
-        var cureDeadline = isFrequencyGround || lease.BreachCureUsed ? (DateTime?)null : now.AddDays(_cureDays);
-        var effectiveTerminationDate = cureDeadline ?? now;
+        var cureDeadline = isFrequencyGround || lease.BreachCureUsed ? (DateTime?)null : served.AddMonths(1).AddDays(1).AddTicks(-10);
+        var effectiveTerminationDate = cureDeadline ?? served;
 
         // Prova documental do incumprimento: meses, valores e datas do mapa de mora
         // (fundamento n.º 3) ou registo de atrasos repetidos (fundamento n.º 4).
         object evidence = isFrequencyGround
             ? (object)new
             {
+                Notice = notice,
                 ComputedAt = now,
                 Ground = ground.ToString(),
                 WindowMonths = _frequencyWindowMonths,
@@ -541,6 +474,7 @@ public partial class ArrearsService : IArrearsService
             }
             : (object)new
             {
+                Notice = notice,
                 ComputedAt = now,
                 Ground = ground.ToString(),
                 GraceDays = _graceDays,
@@ -570,11 +504,8 @@ public partial class ArrearsService : IArrearsService
             RequiredNoticeDays = 0,
             EarliestTerminationDate = effectiveTerminationDate,
             ProposedTerminationDate = effectiveTerminationDate,
-            IndemnificationAmount = ledger.IndemnityAmount,
-            IndemnificationRequired = ledger.IndemnityAmount > 0,
-            IndemnificationReason = ledger.IndemnityAmount > 0
-                ? $"Indemnização legal de {ledger.IndemnityPercent:F0}% sobre rendas em mora (Art. 1041.º n.º 1 CC)."
-                : null,
+            IndemnificationAmount = null,
+            IndemnificationRequired = false,
             CureDeadline = cureDeadline,
             ArrearsEvidence = JsonSerializer.Serialize(evidence),
             RequesterIpAddress = requesterIpAddress,
@@ -618,9 +549,6 @@ public partial class ArrearsService : IArrearsService
             : $"Resolução do contrato por incumprimento (Art. 1083.º n.º 3 do Código Civil). " +
               $"O senhorio comunica a resolução do contrato com fundamento em {ledger.LateUnpaidMonths} meses de rendas em mora " +
               $"({ledger.TotalArrearsAmount:F2}€ em atraso). " +
-              (ledger.IndemnityAmount > 0
-                  ? $"É devida indemnização legal de {ledger.IndemnityPercent:F0}% ({ledger.IndemnityAmount:F2}€), Art. 1041.º n.º 1 CC. "
-                  : string.Empty) +
               cureNoticeClause;
 
         _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
@@ -692,13 +620,17 @@ public partial class ArrearsService : IArrearsService
 
         var now = DateTime.UtcNow;
 
-        if (request.CureDeadline.HasValue && now > request.CureDeadline.Value)
+        if (!request.CureDeadline.HasValue)
+            throw new InvalidOperationException("Esta resolução não admite sanação ao abrigo do Art. 1084.º do Código Civil.");
+
+        if (now > request.CureDeadline.Value)
             throw new InvalidOperationException(
                 $"O prazo de sanação de 1 mês (Art. 1084.º CC) expirou em {request.CureDeadline.Value:dd/MM/yyyy}. " +
                 "A resolução mantém-se.");
 
         var payments = await GetMonthlyPaymentsAsync(leaseId);
-        var ledger = ComputeLedger(lease, payments, now.Date);
+        var increases = await GetIncreasesAsync(leaseId);
+        var ledger = ComputeLedger(lease, payments, now.Date, increases);
 
         if (!isAdmin && !isLandlord)
         {
@@ -721,20 +653,20 @@ public partial class ArrearsService : IArrearsService
             foreach (var unpaid in ledger.UnpaidMonths.Where(u => u.IsLate))
             {
                 var periodStart = new DateTime(unpaid.Year, unpaid.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-                var periodEnd = periodStart.AddMonths(1);
 
-                foreach (var (payerId, payerAmount) in GetExpectedPayers(lease, unpaid.Amount))
+                var rent = increases.FirstOrDefault(r => r.EffectiveDate.Date > unpaid.DueDate)?.CurrentRent ?? lease.MonthlyRent;
+                foreach (var (payerId, payerAmount) in RentSchedule.GetExpectedPayers(lease, rent))
                 {
                     var alreadyPaid = payments.Any(p =>
                         p.TenantId == payerId
                         && p.Status == PaymentStatus.Succeeded
-                        && BelongsToBillingPeriod(p, unpaid.Year, unpaid.Month, periodStart, periodEnd));
+                        && RentSchedule.BillingPeriod(p) == periodStart);
                     if (alreadyPaid) continue;
 
                     var existing = payments
                         .Where(p => p.TenantId == payerId
                             && p.Status != PaymentStatus.Succeeded
-                            && BelongsToBillingPeriod(p, unpaid.Year, unpaid.Month, periodStart, periodEnd))
+                            && RentSchedule.BillingPeriod(p) == periodStart)
                         .OrderByDescending(p => p.CreatedAt)
                         .FirstOrDefault();
 

@@ -28,6 +28,8 @@ public class ContractPropertyInfo
     public string? UsageLicenseNumber { get; set; }
     public string? UsageLicenseDate { get; set; }
     public string? UsageLicenseIssuer { get; set; }
+    public string? NonPermanentReason { get; set; }
+    public bool UsageLicensePre1951Exempt { get; set; }
     public string? EnergyCertificateNumber { get; set; }
     public string? EnergyClass { get; set; }
 }

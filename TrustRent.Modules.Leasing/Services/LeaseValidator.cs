@@ -8,7 +8,6 @@ public static class LeaseValidator
     public const int DefaultFixedTermMonths = 60;       // CC art. 1094.º n.º 3 (5 anos)
     public const int MaxFixedTermMonths = 360;          // CC art. 1095.º n.º 2 (30 anos)
     public const int OpenEndedMinimumMonths = 6;        // CC art. 1100.º n.º 1 (6 meses)
-    public const int OpenEndedTenantNoticeDays = 120;   // CC art. 1100.º n.º 1 (120 dias)
     public const decimal NewContractMaxRentMultiplier = 1.02m; // Art. 34.º n.º 1 Lei 56/2023 (+2%)
 
     /// <summary>
@@ -73,15 +72,6 @@ public static class LeaseValidator
         }
     }
 
-    /// <summary>
-    /// A3: Valida o teto de 2% à renda inicial em novos contratos para imóveis com contrato anterior
-    /// terminado nos últimos 5 anos (Art. 34.º da Lei n.º 56/2023, em vigor em nov. 2026),
-    /// acrescido dos coeficientes do INE não aplicados nos últimos 3 anos.
-    /// Decisão block-vs-warn: validação bloqueante (lança ArgumentException, tal como ValidateDepositCap),
-    /// impedindo a celebração do contrato acima do teto legal na iniciação.
-    /// Nota: a exceção para obras profundas certificadas (até 15%/ano, art. 34.º n.º 3) está fora
-    /// de âmbito em P1 por ausência de metadados certificados de obras na propriedade.
-    /// </summary>
     public static void ValidateNewContractRentCap(decimal proposedRent, decimal priorRent, decimal omittedIneCoefficient = 1.0m)
     {
         var effectiveMultiplier = NewContractMaxRentMultiplier * omittedIneCoefficient;
@@ -90,7 +80,7 @@ public static class LeaseValidator
         if (proposedRent > maxAllowedRent)
         {
             throw new ArgumentException(
-                $"Nos termos do Art. 34.º da Lei n.º 56/2023, existindo contrato anterior terminado nos últimos 5 anos, " +
+                $"Nos termos do Art. 34.º da Lei n.º 56/2023, para este imóvel, " +
                 $"a renda inicial ({proposedRent:F2}€) não pode exceder a renda anterior acrescida de 2% e atualizações legais omitidas " +
                 $"(limite máximo: {maxAllowedRent:F2}€; renda anterior: {priorRent:F2}€).");
         }
@@ -98,7 +88,7 @@ public static class LeaseValidator
 
     /// <summary>
     /// Limite legal da caução: 2 rendas mensais (Art. 1076.º n.º 2 do Código Civil,
-    /// redação introduzida pela Lei 56/2023). Aplica-se em qualquer momento do contrato:
+    /// redação introduzida pela Lei 24-D/2022). Aplica-se em qualquer momento do contrato:
     /// criação, renovação e após qualquer atualização de renda.
     /// </summary>
     public const decimal MaxDepositRentMultiplier = 2m;
@@ -107,17 +97,24 @@ public static class LeaseValidator
         => deposit.HasValue && deposit.Value > MaxDepositRentMultiplier * monthlyRent;
 
     public static string DepositCapExceededMessage(decimal monthlyRent, decimal? deposit)
-        => "Nos termos do Art. 1076.º n.º 2 do Código Civil (redação da Lei 56/2023), a caução não pode " +
+        => "Nos termos do Art. 1076.º n.º 2 do Código Civil (redação da Lei 24-D/2022), a caução não pode " +
            $"exceder o valor de 2 rendas mensais. Caução: {deposit:F2}€, limite máximo: {MaxDepositRentMultiplier * monthlyRent:F2}€.";
 
     /// <summary>
     /// Rejeita valores de caução acima do limite legal de 2 rendas mensais
-    /// (Art. 1076.º n.º 2 do CC, Lei 56/2023).
+    /// (Art. 1076.º n.º 2 do CC, Lei 24-D/2022).
     /// </summary>
     public static void ValidateDepositCap(decimal monthlyRent, decimal? deposit)
     {
         if (DepositExceedsCap(monthlyRent, deposit))
             throw new ArgumentException(DepositCapExceededMessage(monthlyRent, deposit));
+    }
+
+    public static void ValidateEnergyCertificate(string? number, string? energyClass, DateTime? expires)
+    {
+        if (string.IsNullOrWhiteSpace(number) || string.IsNullOrWhiteSpace(energyClass)
+            || !expires.HasValue || expires.Value.Date < DateTime.UtcNow.Date)
+            throw new InvalidOperationException("Indique um certificado energético válido e a respetiva classe antes de avançar com o contrato.");
     }
 
     public static void ValidateConfirmStartDate(Lease lease, Guid userId, DateTime startDate)
@@ -178,12 +175,22 @@ public static class LeaseValidator
         if (lease.Status != LeaseStatus.AwaitingSignatures)
             throw new InvalidOperationException("O contrato não está em fase de assinatura.");
 
+        if (lease.ContractType != "Official")
+            throw new InvalidOperationException("Usa a aceitação dos termos para este acordo.");
+
         // Multi-parte: se já existe assinatura registada para este utilizador
         var sig = lease.Signatures.FirstOrDefault(s => s.UserId == userId);
         if (sig != null && sig.Signed)
             throw new InvalidOperationException("Já assinaste este contrato.");
 
         EnsureNextSigner(lease, userId);
+    }
+
+    public static void ValidateDeclaration(Lease lease, TrustRent.Shared.Contracts.Interfaces.ApplicationContext application)
+    {
+        if (lease.RentDeclarationId == null || lease.RentDeclarationId != application.RentDeclarationId
+            || lease.MonthlyRent != application.Price || application.HasOfficialContract != (lease.ContractType == "Official"))
+            throw new ArgumentException("A declaração do senhorio mudou ou está em falta. Revê o anúncio e inicia um novo acordo.");
     }
 
     public static void ValidateAcceptTerms(Lease lease, Guid userId)
@@ -194,10 +201,10 @@ public static class LeaseValidator
             throw new InvalidOperationException("O contrato não está em fase de aceitação.");
 
         if (lease.ContractType != "Informal")
-            throw new InvalidOperationException("Aceitação de termos apenas disponível para contratos informais.");
+            throw new InvalidOperationException("Esta confirmação só se aplica à gestão sem minuta da WeKaza.");
 
         if (lease.TermAcceptances.Any(t => t.UserId == userId))
-            throw new InvalidOperationException("Já aceitaste os termos deste contrato.");
+            throw new InvalidOperationException("Já confirmaste os dados da gestão.");
 
         EnsureNextSigner(lease, userId);
     }
@@ -213,34 +220,64 @@ public static class LeaseValidator
             throw new InvalidOperationException("Este arrendamento já foi cancelado.");
     }
 
-    /// <summary>
-    /// Prazo legal de pré-aviso (em dias) para denúncia pelo inquilino:
-    /// - Duração indeterminada / sem prazo: 120 dias (Art. 1100.º n.º 1 CC).
-    /// - Prazo certo ≥ 12 meses: 120 dias; &lt; 12 meses: 60 dias (Art. 1098.º n.ºs 3–5 CC).
-    /// </summary>
-    public static int GetTenantDenunciaNoticeDays(Lease lease)
-        => lease.IsOpenEnded ? OpenEndedTenantNoticeDays : (lease.DurationMonths >= 12 ? 120 : 60);
+    public static int RenewalMonths(Lease lease) => lease.LeaseRegime == LeaseRegime.NonPermanentHousing
+        ? lease.DurationMonths : Math.Max(36, lease.DurationMonths);
 
-    /// <summary>
-    /// Data mínima a partir da qual o inquilino pode exercer a denúncia:
-    /// - Duração indeterminada / sem prazo: após 6 meses de duração efetiva (Art. 1100.º n.º 1 CC).
-    /// - Prazo certo: após 1/3 da duração do contrato (Art. 1098.º n.º 3 CC).
-    /// </summary>
-    public static DateTime GetTenantDenunciaEarliestEligibilityDate(Lease lease)
+    public static bool IsFirstRenewalProtected(Lease lease) =>
+        !lease.RenewalDate.HasValue && lease.LeaseRegime != LeaseRegime.NonPermanentHousing
+        && lease.EndDate.Date < (lease.ContractSignedAt ?? lease.StartDate).Date.AddYears(3);
+
+    public static DateTime ResponseDeadline(LeaseRenewalNotification notice, bool landlord)
     {
-        if (lease.IsOpenEnded)
-            return lease.StartDate.AddMonths(OpenEndedMinimumMonths);
-
-        var oneThirdDays = lease.DurationMonths * 30.44 / 3;
-        return lease.StartDate.AddDays(oneThirdDays);
+        var days = landlord ? notice.LandlordNoticeDays : notice.TenantNoticeDays;
+        return days <= 0 ? notice.DeadlineDate.Date : notice.DeadlineDate.Date.AddDays(
+            Math.Max(notice.LandlordNoticeDays, notice.TenantNoticeDays) - days);
     }
+
+    public static void Renew(Lease lease)
+    {
+        ValidateDepositCap(lease.MonthlyRent, lease.Deposit);
+        // Keep the original commencement date for billing, tax and arrears history.
+        lease.RenewalDate = lease.EndDate;
+        lease.EndDate = lease.EndDate.AddMonths(RenewalMonths(lease));
+        lease.UpdatedAt = DateTime.UtcNow;
+    }
+
+    private static (DateTime Start, int Months) CurrentTerm(Lease lease, DateTime now)
+    {
+        if (lease.RenewalDate == null || now.Date < lease.StartDate.Date.AddMonths(lease.DurationMonths))
+            return (lease.StartDate.Date, lease.DurationMonths);
+        var months = RenewalMonths(lease);
+        var start = lease.RenewalDate.Value.Date;
+        return (start > now.Date ? start.AddMonths(-months) : start, months);
+    }
+
+    public static int GetTenantDenunciaNoticeDays(Lease lease, DateTime? asOfUtc = null, bool landlordOpposed = false)
+    {
+        var now = asOfUtc ?? DateTime.UtcNow;
+        if (landlordOpposed) return 30;
+        if (lease.IsOpenEnded) return now.Date < lease.StartDate.Date.AddYears(1) ? 60 : 120;
+        return CurrentTerm(lease, now).Months >= 12 ? 120 : 60;
+    }
+
+    public static DateTime GetTenantDenunciaEarliestEligibilityDate(Lease lease, bool landlordOpposed = false)
+    {
+        if (landlordOpposed) return lease.StartDate.Date;
+        if (lease.IsOpenEnded) return lease.StartDate.Date.AddMonths(OpenEndedMinimumMonths);
+        var (start, months) = CurrentTerm(lease, DateTime.UtcNow);
+        return months % 3 == 0 ? start.AddMonths(months / 3)
+            : start.AddDays(Math.Ceiling((start.AddMonths(months) - start).TotalDays / 3));
+    }
+
+    public static DateTime MonthEnd(DateTime day) =>
+        new(day.Year, day.Month, DateTime.DaysInMonth(day.Year, day.Month), 0, 0, 0, DateTimeKind.Utc);
 
     /// <summary>
     /// Valida denúncia antecipada pelo inquilino:
     /// - Prazo certo (Art. 1098.º CC): após 1/3 da duração do contrato.
-    /// - Duração indeterminada / sem prazo (Art. 1100.º n.º 1 CC): após 6 meses de duração efetiva, com 120 dias de pré-aviso.
+    /// - Duração indeterminada / sem prazo (Art. 1100.º n.º 1 CC): após 6 meses de duração efetiva, com 60 ou 120 dias de pré-aviso.
     /// </summary>
-    public static void ValidateEarlyTermination(Lease lease, Guid userId)
+    public static void ValidateEarlyTermination(Lease lease, Guid userId, bool landlordOpposed = false)
     {
         EnsureParticipant(lease, userId);
 
@@ -255,12 +292,12 @@ public static class LeaseValidator
             throw new InvalidOperationException("Apenas o inquilino pode efetuar denúncia antecipada. O senhorio deve utilizar os mecanismos de resolução por justa causa ou necessidade de habitação.");
         }
 
-        var earliestDate = GetTenantDenunciaEarliestEligibilityDate(lease);
+        var earliestDate = GetTenantDenunciaEarliestEligibilityDate(lease, landlordOpposed);
         if (DateTime.UtcNow < earliestDate)
         {
             if (lease.IsOpenEnded)
                 throw new InvalidOperationException(
-                    $"Nos termos do Art. 1100.º n.º 1 do Código Civil, num contrato de duração indeterminada a denúncia pelo inquilino só é possível após 6 meses de duração (a partir de {earliestDate:dd/MM/yyyy}), com pré-aviso de {OpenEndedTenantNoticeDays} dias.");
+                    $"Nos termos do Art. 1100.º n.º 1 do Código Civil, num contrato de duração indeterminada a denúncia pelo inquilino só é possível após 6 meses de duração (a partir de {earliestDate:dd/MM/yyyy}), com pré-aviso de {GetTenantDenunciaNoticeDays(lease)} dias.");
 
             throw new InvalidOperationException(
                 $"Nos termos do Art. 1098.º do CC, a denúncia só é possível após {earliestDate:dd/MM/yyyy} (1/3 da duração do contrato).");
@@ -268,7 +305,7 @@ public static class LeaseValidator
     }
 
     /// <summary>
-    /// Valida denúncia de contrato de duração indeterminada pelo inquilino com verificação do pré-aviso mínimo de 120 dias (CC art. 1100.º n.º 1).
+    /// Valida denúncia de contrato de duração indeterminada pelo inquilino com verificação do pré-aviso mínimo de 60 ou 120 dias (CC art. 1100.º n.º 1).
     /// </summary>
     public static void ValidateTenantOpenEndedDenuncia(Lease lease, Guid userId, DateTime proposedTerminationDate, DateTime? asOfUtc = null)
     {
@@ -292,15 +329,15 @@ public static class LeaseValidator
             throw new InvalidOperationException(
                 $"Nos termos do Art. 1100.º n.º 1 do Código Civil, a denúncia pelo inquilino só é possível após 6 meses de duração (a partir de {minEligibilityDate:dd/MM/yyyy}).");
 
-        var minNoticeDate = now.Date.AddDays(OpenEndedTenantNoticeDays);
+        var minNoticeDate = now.Date.AddDays(GetTenantDenunciaNoticeDays(lease, now));
         if (proposedTerminationDate.ToUniversalTime().Date < minNoticeDate)
             throw new ArgumentException(
-                $"Nos termos do Art. 1100.º n.º 1 do Código Civil, a denúncia pelo inquilino exige um pré-aviso mínimo de {OpenEndedTenantNoticeDays} dias (data mínima: {minNoticeDate:dd/MM/yyyy}).");
+                $"Nos termos do Art. 1100.º n.º 1 do Código Civil, a denúncia pelo inquilino exige um pré-aviso mínimo de {GetTenantDenunciaNoticeDays(lease)} dias (data mínima: {minNoticeDate:dd/MM/yyyy}).");
     }
 
     /// <summary>
     /// Valida a renovação de um contrato: a caução tem de continuar a respeitar o
-    /// limite legal de 2 rendas mensais (Art. 1076.º n.º 2 do CC, Lei 56/2023).
+    /// limite legal de 2 rendas mensais (Art. 1076.º n.º 2 do CC, Lei 24-D/2022).
     /// A verificação bloqueia apenas o senhorio (quem define e pode corrigir a caução),
     /// para não penalizar o inquilino ao responder à notificação de renovação.
     /// </summary>

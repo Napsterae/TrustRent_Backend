@@ -352,14 +352,14 @@ public static class CommunicationCatalog
             "Email enviado à próxima parte que precisa de assinar ou aceitar o contrato.",
             "1.0.0",
             "Default 2026",
-            $"A tua assinatura é necessária — {Token("AppName")}",
+            $"Ação necessária no arrendamento — {Token("AppName")}",
             $"""
-            <p style="margin:0 0 16px;font-size:16px;line-height:1.7;color:#334155">Chegou a vez de <strong>{Token("SignerRoleLabel")}</strong> concluir o próximo passo do contrato associado ao imóvel <strong>{Token("PropertyTitle")}</strong>.</p>
+            <p style="margin:0 0 16px;font-size:16px;line-height:1.7;color:#334155">Chegou a vez de <strong>{Token("SignerRoleLabel")}</strong> concluir o próximo passo do arrendamento do imóvel <strong>{Token("PropertyTitle")}</strong>.</p>
             {AccentPanel("Próximo passo", Token("MessageBody"))}
-            {ActionButton("LeaseUrl", "Abrir contrato")}
+            {ActionButton("LeaseUrl", "Consultar arrendamento")}
             {FallbackLink("LeaseUrl")}
             """,
-            $"É necessária a assinatura de {Token("SignerRoleLabel")} para o contrato de {Token("PropertyTitle")}. {Token("MessageBody")} {Token("LeaseUrl")}",
+            $"É necessária a intervenção de {Token("SignerRoleLabel")} no arrendamento de {Token("PropertyTitle")}. {Token("MessageBody")} {Token("LeaseUrl")}",
             ["AppName", "SignerRoleLabel", "PropertyTitle", "MessageBody", "LeaseUrl"]),
         new(
             CommunicationEmailTemplateKeys.LeaseGuarantorContractStarted,
@@ -390,8 +390,8 @@ public static class CommunicationCatalog
             "Aviso enviado ao fiador convidado quando a sua ação é necessária.",
             "1.0.0",
             "Default 2026",
-            $"Assinatura pendente — {Token("AppName")}",
-            GuestLeaseEmailHtml("Assinatura pendente", Token("MessageBody")),
+            $"Ação pendente no arrendamento — {Token("AppName")}",
+            GuestLeaseEmailHtml("Ação pendente no arrendamento", Token("MessageBody")),
             $"{Token("MessageBody")} Inicia sessão na plataforma TrustRent para acederes aos teus contratos.",
             ["AppName", "GuestAccessUrl", "MessageBody"]),
         new(
@@ -580,11 +580,11 @@ public static class CommunicationCatalog
         new(
             "terms_of_use",
             "Termos de Utilização",
-            "1.0.0",
+            "1.1.0",
             "Regras de utilização da plataforma para senhorios, inquilinos e convidados.",
-            "Versão inicial dos termos de utilização.",
+            "Declaração do senhorio e responsabilidade pelos dados do arrendamento.",
             TermsOfUseHtml(),
-            $"Termos de Utilização de {Token("AppName")} em vigor. Contacto: {Token("SupportEmail")}",
+            $"Termos de Utilização de {Token("AppName")} em vigor. Contacto: {Token("SupportEmail")}. {Contracts.DTOs.RentalDeclaration.PlatformTerms}",
             ["AppName", "CompanyName", "CompanyAddress", "SupportEmail", "WebsiteUrl", "CurrentYear"])
     ];
 
@@ -694,6 +694,10 @@ public static class CommunicationCatalog
             <div>
                 <h3 style="margin:0 0 8px;font-size:18px;color:#0f172a">4. Conteúdo e responsabilidade dos utilizadores</h3>
                 <p style="margin:0;font-size:15px;line-height:1.8;color:#475569">Cada utilizador é responsável pelo conteúdo, documentos, comunicações e declarações que submete. {Token("CompanyName")} pode moderar, limitar ou remover conteúdo que viole estes termos, direitos de terceiros ou obrigações legais.</p>
+            </div>
+            <div>
+                <h3 style="margin:0 0 8px;font-size:18px;color:#0f172a">4.1. Declaração do senhorio</h3>
+                <p style="margin:0;font-size:15px;line-height:1.8;color:#475569">{Contracts.DTOs.RentalDeclaration.PlatformTerms}</p>
             </div>
             <div>
                 <h3 style="margin:0 0 8px;font-size:18px;color:#0f172a">5. Serviços, pagamentos e disponibilidade</h3>

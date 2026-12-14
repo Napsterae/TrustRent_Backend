@@ -15,13 +15,13 @@ public static class PropertyPublicationValidator
 {
     public static void ValidatePublication(CreatePropertyDto dto)
     {
-        ValidateEnergyCertificate(dto.EnergyCertificateNumber, ParseExpiry(dto.EnergyCertificateExpiryDate));
+        ValidateEnergyCertificate(dto.EnergyClass, dto.EnergyCertificateNumber, ParseExpiry(dto.EnergyCertificateExpiryDate));
         ValidateUsageLicense(dto.UsageLicenseNumber, dto.UsageLicenseDate, dto.UsageLicenseIssuer, dto.UsageLicensePre1951Exempt);
     }
 
     public static void ValidatePublication(Property property)
     {
-        ValidateEnergyCertificate(property.EnergyCertificateNumber, property.EnergyCertificateExpiryDate);
+        ValidateEnergyCertificate(property.EnergyClass, property.EnergyCertificateNumber, property.EnergyCertificateExpiryDate);
         ValidateUsageLicense(property.UsageLicenseNumber, property.UsageLicenseDate, property.UsageLicenseIssuer, property.UsageLicensePre1951Exempt);
     }
 
@@ -42,12 +42,15 @@ public static class PropertyPublicationValidator
             : null;
     }
 
-    private static void ValidateEnergyCertificate(string? certificateNumber, DateTime? expiryDate)
+    private static void ValidateEnergyCertificate(string? energyClass, string? certificateNumber, DateTime? expiryDate)
     {
         if (string.IsNullOrWhiteSpace(certificateNumber))
             throw new InvalidOperationException(
                 "É obrigatório indicar o número do Certificado Energético para publicar o anúncio " +
                 "(DL 101-D/2020, arts. 18.º e 20.º).");
+
+        if (string.IsNullOrWhiteSpace(energyClass))
+            throw new InvalidOperationException("Indique a classe energética do certificado para publicar o anúncio.");
 
         if (!expiryDate.HasValue)
             throw new InvalidOperationException(

@@ -45,14 +45,14 @@ public class IneCoefficientService : IIneCoefficientService
 
     public decimal GetCurrentCoefficient() => GetCoefficient(DateTime.UtcNow.Year);
 
-    public (decimal coefficient, string details) GetAccumulatedCoefficient(int lastIncreaseYear)
+    public (decimal coefficient, string details) GetAccumulatedCoefficient(int lastIncreaseYear, int? effectiveYear = null)
     {
-        var currentYear = DateTime.UtcNow.Year;
+        var currentYear = effectiveYear ?? DateTime.UtcNow.Year;
         var yearsWithoutIncrease = currentYear - lastIncreaseYear;
 
         if (yearsWithoutIncrease <= 1)
         {
-            var coeff = GetCurrentCoefficient();
+            var coeff = GetCoefficient(currentYear);
             return (coeff, $"Coeficiente {currentYear}: {coeff}");
         }
 
@@ -84,7 +84,8 @@ public class IneCoefficientService : IIneCoefficientService
             foreach (var child in section.GetChildren())
             {
                 if (int.TryParse(child.Key, out var year)
-                    && decimal.TryParse(child.Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var coeff))
+                    && decimal.TryParse(child.Value?.Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var coeff)
+                    && coeff > 0)
                 {
                     _overrides[year] = coeff;
                 }

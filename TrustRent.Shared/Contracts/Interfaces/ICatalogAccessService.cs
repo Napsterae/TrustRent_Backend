@@ -17,6 +17,7 @@ public interface ICatalogAccessService
 
 public class ApplicationContext
 {
+    public Guid? RentDeclarationId { get; set; }
     public Guid Id { get; set; }
     public Guid PropertyId { get; set; }
     public Guid TenantId { get; set; }
@@ -31,7 +32,7 @@ public class ApplicationContext
     public int AdvanceRentMonths { get; set; }
     public LeaseRegime? LeaseRegime { get; set; }
     public bool HasOfficialContract { get; set; }
-    public bool AllowsRenewal { get; set; }
+    public bool AllowsRenewal { get; set; } = true;
     public string CondominiumFeesPaidBy { get; set; } = "Inquilino";
     public string WaterPaidBy { get; set; } = "Inquilino";
     public string ElectricityPaidBy { get; set; } = "Inquilino";
@@ -51,6 +52,8 @@ public class ApplicationContext
     public string? UsageLicenseDate { get; set; }
     public string? UsageLicenseIssuer { get; set; }
     public bool UsageLicensePre1951Exempt { get; set; }
+    public string? NonPermanentReason { get; set; }
+    public DateTime? EnergyCertificateExpiryDate { get; set; }
     public string? EnergyCertificateNumber { get; set; }
     public string? EnergyClass { get; set; }
     public string? PropertyTitle { get; set; }

@@ -83,15 +83,20 @@ public class LeaseService : ILeaseService
             appContext.UsageLicenseIssuer,
             appContext.UsageLicensePre1951Exempt);
 
-        // A3: Teto de 2% à renda inicial quando o imóvel teve contrato terminado nos últimos 5 anos (Art. 34.º Lei 56/2023)
-        await ValidateNewContractRentCapAsync(appContext.PropertyId, appContext.Price);
-
-        // Art. 1076.º n.º 2 do CC (Lei 56/2023): a caução não pode exceder 2 rendas mensais.
+        LeaseValidator.ValidateEnergyCertificate(appContext.EnergyCertificateNumber, appContext.EnergyClass, appContext.EnergyCertificateExpiryDate);
+        if (!isOpenEnded && appContext.LeaseRegime == LeaseRegime.NonPermanentHousing
+            && string.IsNullOrWhiteSpace(appContext.NonPermanentReason))
+            throw new ArgumentException("Indique a finalidade do arrendamento não permanente.");
+        await ValidateNewContractRentCapAsync(appContext);
         LeaseValidator.ValidateDepositCap(appContext.Price, appContext.Deposit);
 
         var effectiveDurationMonths = isOpenEnded
             ? 0
             : LeaseValidator.NormalizeFixedTermDurationMonths(appContext.DurationMonths);
+
+        if (appContext.AdvanceRentMonths is < 0 or > 2
+            || (!isOpenEnded && appContext.AdvanceRentMonths >= effectiveDurationMonths))
+            throw new ArgumentException("As rendas antecipadas não podem exceder dois meses nem incluir o primeiro mês já pago.");
 
         var endDate = isOpenEnded
             ? Lease.OpenEndedSentinelEndDate
@@ -110,12 +115,13 @@ public class LeaseService : ILeaseService
             StartDate = dto.ProposedStartDate.ToUniversalTime(),
             EndDate = endDate,
             DurationMonths = effectiveDurationMonths,
-            AllowsRenewal = !isOpenEnded,
+            AllowsRenewal = !isOpenEnded && appContext.AllowsRenewal && appContext.LeaseRegime != LeaseRegime.NonPermanentHousing,
             MonthlyRent = appContext.Price,
             Deposit = appContext.Deposit,
             AdvanceRentMonths = appContext.AdvanceRentMonths,
             LeaseRegime = isOpenEnded ? Shared.Models.LeaseRegime.OpenEnded : appContext.LeaseRegime,
             HousingPurpose = appContext.LeaseRegime,
+            RentDeclarationId = appContext.RentDeclarationId,
             ContractType = appContext.HasOfficialContract ? "Official" : "Informal",
             CondominiumFeesPaidBy = appContext.CondominiumFeesPaidBy,
             WaterPaidBy = appContext.WaterPaidBy,
@@ -221,6 +227,9 @@ public class LeaseService : ILeaseService
             ?? throw new KeyNotFoundException("Candidatura associada não encontrada.");
 
         LeaseValidator.ValidateConfirmStartDate(lease, userId, dto.StartDate);
+        LeaseValidator.ValidateDeclaration(lease, appContext);
+        await ValidateNewContractRentCapAsync(appContext);
+        LeaseValidator.ValidateEnergyCertificate(appContext.EnergyCertificateNumber, appContext.EnergyClass, appContext.EnergyCertificateExpiryDate);
 
         lease.StartDate = dto.StartDate.ToUniversalTime();
         if (lease.IsOpenEnded)
@@ -254,6 +263,7 @@ public class LeaseService : ILeaseService
         }
         else
         {
+            lease.AgreementText = BuildServiceAcknowledgment(lease, appContext);
             lease.Status = LeaseStatus.AwaitingSignatures;
         }
 
@@ -288,22 +298,22 @@ public class LeaseService : ILeaseService
             if (nextSignature == null)
             {
                 await _notificationService.SendNotificationAsync(recipientId, "lease",
-                    "A data de início foi confirmada. Aguarda a aceitação dos termos do arrendamento.", lease.Id);
+                    "A data de início foi confirmada. Aguarda a confirmação dos dados da gestão.", lease.Id);
             }
             else
             {
                 if (recipientId != nextSignature.UserId)
                 {
                     await _notificationService.SendNotificationAsync(recipientId, "lease",
-                        "A data de início foi confirmada. O contrato entrou em fase de aceitação.", lease.Id);
+                        "A data de início foi confirmada. Falta confirmar os dados da gestão na WeKaza.", lease.Id);
                 }
 
                 await NotifySignaturePendingAsync(lease, nextSignature,
-                    "A data de início foi confirmada. É a tua vez de aceitar os termos do arrendamento.");
+                    "A data de início foi confirmada. É a tua vez de confirmar a gestão na WeKaza.");
             }
 
             await NotifyExtraPartiesAsync(lease, nextSignature?.UserId ?? userId, "lease",
-                "O contrato avançou. Verifica o teu painel para o próximo passo.");
+                "Verifica no teu painel os dados para a gestão na WeKaza.");
 
             return lease.ToDto();
         }
@@ -476,6 +486,20 @@ public class LeaseService : ILeaseService
         return lease.ToDto();
     }
 
+    private static string BuildServiceAcknowledgment(Lease lease, ApplicationContext property)
+    {
+        var pt = System.Globalization.CultureInfo.GetCultureInfo("pt-PT");
+        var duration = lease.IsOpenEnded ? "duração indeterminada" : $"{lease.DurationMonths} meses, até {lease.EndDate:dd/MM/yyyy}";
+        return string.Join("\n\n",
+            $"Gestão do arrendamento na WeKaza · {lease.Id}",
+            $"Imóvel em {property.Street}, {property.DoorNumber}, {property.PostalCode} {property.Municipality}.",
+            $"Início previsto em {lease.StartDate:dd/MM/yyyy}, {duration}.",
+            $"Renda mensal de {lease.MonthlyRent.ToString("C2", pt)}. A primeira renda integra o pagamento inicial. As seguintes estão previstas para o dia {lease.StartDate.Day} de cada mês ou o último dia de um mês mais curto.",
+            $"Caução de {(lease.Deposit ?? 0).ToString("C2", pt)}. Rendas antecipadas para os últimos meses — {lease.AdvanceRentMonths}.",
+            "Confirmo os dados para a gestão de pagamentos, pedidos de manutenção, comunicações e avaliações na WeKaza. A plataforma não gera uma minuta nesta modalidade. Cabe ao senhorio e ao arrendatário celebrar o contrato por escrito e cumprir as obrigações legais e fiscais. Esta confirmação não substitui o contrato de arrendamento nem constitui uma fiança.",
+            "As comunicações na plataforma não dispensam as formalidades legais aplicáveis às notificações.");
+    }
+
     public async Task<LeaseDto> AcceptLeaseTermsAsync(Guid leaseId, Guid userId, AcceptLeaseTermsDto dto)
     {
         using var activity = Telemetry.Source.StartActivity("LeaseStateTransition");
@@ -491,6 +515,12 @@ public class LeaseService : ILeaseService
 
         if (!dto.AcceptTerms)
             throw new ArgumentException("É necessário aceitar os termos para continuar.");
+
+        if (string.IsNullOrEmpty(lease.AgreementText) || RentalDeclaration.Hash(lease.AgreementText) != dto.AcceptedDocumentHash)
+            throw new ArgumentException("Os dados de gestão mudaram. Atualiza a página e confirma a versão atual.");
+        var application = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId)
+            ?? throw new KeyNotFoundException("Candidatura não encontrada.");
+        LeaseValidator.ValidateDeclaration(lease, application);
 
         var now = DateTime.UtcNow;
 
@@ -512,23 +542,23 @@ public class LeaseService : ILeaseService
             : (lease.CoTenantId == userId ? LeaseSignatoryRole.CoTenant
             : LeaseSignatoryRole.Guarantor);
 
-        lease.TermAcceptances.Add(new LeaseTermAcceptance
+        _context.LeaseTermAcceptances.Add(new LeaseTermAcceptance
         {
             Id = Guid.NewGuid(),
             LeaseId = lease.Id,
             UserId = userId,
             Role = role,
             AcceptedAt = now,
-            AcceptedDocumentHash = string.IsNullOrWhiteSpace(dto.AcceptedDocumentHash) ? null : dto.AcceptedDocumentHash.Trim()
+            AcceptedDocumentHash = RentalDeclaration.Hash(lease.AgreementText)
         });
 
-        // Também marca a assinatura como dada (em informais aceitação = assinatura)
+        // Reuse the participant sequence for management consent without verifying a signature.
         var sig = lease.Signatures.FirstOrDefault(s => s.UserId == userId);
         if (sig != null)
         {
             sig.Signed = true;
             sig.SignedAt = now;
-            sig.SignatureVerified = true;
+            sig.SignatureVerified = false; // Acceptance is tracked separately from certificate verification.
             sig.UpdatedAt = now;
         }
 
@@ -537,7 +567,7 @@ public class LeaseService : ILeaseService
             LeaseId = lease.Id,
             ActorId = userId,
             Action = "TermsAccepted",
-            Message = "Termos do arrendamento aceites."
+            Message = "Gestão na WeKaza confirmada."
         });
 
         lease.UpdatedAt = now;
@@ -556,7 +586,7 @@ public class LeaseService : ILeaseService
             if (nextSignature != null)
             {
                 await NotifySignaturePendingAsync(lease, nextSignature,
-                    "Uma das partes aceitou os termos. É a tua vez de aceitar o contrato.");
+                    "É a tua vez de confirmar os dados para a gestão na WeKaza.");
             }
         }
 
@@ -850,7 +880,7 @@ public class LeaseService : ILeaseService
     private async Task ActivateLeaseAsync(Lease lease)
     {
         lease.Status = LeaseStatus.AwaitingPayment;
-        lease.ContractSignedAt = DateTime.UtcNow;
+        if (lease.ContractType == "Official") lease.ContractSignedAt = DateTime.UtcNow;
 
         var initialPaymentAmount = CalculateInitialPaymentAmount(lease);
 
@@ -859,12 +889,12 @@ public class LeaseService : ILeaseService
             LeaseId = lease.Id,
             ActorId = Guid.Empty,
             Action = "AwaitingPayment",
-            Message = "Contrato assinado/aceite por ambas as partes. Aguarda pagamento inicial do inquilino."
+            Message = lease.ContractType == "Official" ? "Contrato assinado. Aguarda pagamento inicial." : "Gestão confirmada. Aguarda pagamento inicial."
         });
 
         await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.AwaitingPayment, Guid.Empty,
             "Aguarda Pagamento",
-            "Termos aceites por ambas as partes. O inquilino deve efetuar o pagamento inicial para ativar o arrendamento.");
+            "O inquilino deve efetuar o pagamento inicial para ativar a gestão do arrendamento.");
 
         await _notificationService.SendNotificationAsync(lease.TenantId, "payment",
             "O contrato foi aceite por ambas as partes. Efetua o pagamento inicial para ativar o arrendamento.", lease.Id);
@@ -895,62 +925,44 @@ public class LeaseService : ILeaseService
             lease,
             Guid.Empty,
             "payment",
-            "O contrato foi aceite por todas as partes e entrou em fase de pagamento inicial.");
+            "O arrendamento passou à fase de pagamento inicial.");
     }
 
-    /// <summary>
-    /// A3: Aplica o teto de 2% à renda inicial de novos contratos quando o imóvel teve um contrato
-    /// terminado nos últimos 5 anos (Art. 34.º da Lei n.º 56/2023, em vigor em nov. 2026),
-    /// acrescentando os coeficientes do INE omitidos nos últimos 3 anos.
-    /// Obras profundas certificadas (até 15%/ano, art. 34.º n.º 3) estão fora de âmbito P1
-    /// por ausência de metadados certificados no modelo Property.
-    /// </summary>
-    private async Task ValidateNewContractRentCapAsync(Guid propertyId, decimal proposedRent)
+    private async Task ValidateNewContractRentCapAsync(ApplicationContext application)
     {
+        if (application.RentDeclarationId == null)
+            throw new ArgumentException("É necessária a declaração do senhorio para iniciar o arrendamento.");
+
+        // Only use recorded leases. Optional simulations never enter this workflow.
         var now = DateTime.UtcNow;
-        var fiveYearsAgo = now.AddYears(-5);
+        if (now.Year > 2029) return;
+
+        var generalLimit = InitialRentLimit.GeneralLimit(application.Municipality, application.District, application.Typology);
+        if (application.Price <= generalLimit) return;
 
         var endedLeases = await _context.Leases
             .AsNoTracking()
-            .Where(l => l.PropertyId == propertyId
+            .Where(l => l.PropertyId == application.PropertyId
                 && (l.Status == LeaseStatus.Expired || l.Status == LeaseStatus.TerminatedEarly))
             .ToListAsync();
 
-        if (endedLeases.Count == 0)
+        // The property must have a qualifying contract. The last rent may
+        // come from a later contract on the same property.
+        if (!endedLeases.Any(l => InitialRentLimit.QualifyingContract(l.ContractSignedAt ?? l.StartDate)))
             return;
 
-        var mostRecentPrior = endedLeases
-            .Select(l => new
-            {
-                Lease = l,
-                EffectiveEndDate = GetEffectiveLeaseEndDate(l)
-            })
-            .OrderByDescending(x => x.EffectiveEndDate)
-            .First();
-
-        if (mostRecentPrior.EffectiveEndDate < fiveYearsAgo)
-            return;
-
-        var priorLease = mostRecentPrior.Lease;
+        var priorLease = endedLeases.OrderByDescending(GetEffectiveLeaseEndDate).First();
         var lastAppliedIncrease = await _context.RentIncreaseRequests
             .AsNoTracking()
             .Where(r => r.LeaseId == priorLease.Id && r.Applied)
             .OrderByDescending(r => r.CoefficientYear)
             .FirstOrDefaultAsync();
 
-        var lastUpdateYear = lastAppliedIncrease != null
-            ? (lastAppliedIncrease.CoefficientYear > 0
-                ? lastAppliedIncrease.CoefficientYear
-                : lastAppliedIncrease.ProcessedAt?.Year ?? priorLease.StartDate.Year)
-            : priorLease.StartDate.Year;
-        var omittedIneCoefficient = 1.0m;
-        if (lastUpdateYear < now.Year)
-        {
-            var (accumulated, _) = _ineCoefficientService.GetAccumulatedCoefficient(lastUpdateYear);
-            omittedIneCoefficient = accumulated;
-        }
-
-        LeaseValidator.ValidateNewContractRentCap(proposedRent, priorLease.MonthlyRent, omittedIneCoefficient);
+        var lastUpdate = lastAppliedIncrease?.EffectiveDate ?? priorLease.StartDate;
+        var lastYear = lastAppliedIncrease?.CoefficientYear ?? lastUpdate.Year;
+        var omitted = RentEstimator.OmittedMultiplier(DateOnly.FromDateTime(lastUpdate),
+            DateOnly.FromDateTime(GetEffectiveLeaseEndDate(priorLease)), DateOnly.FromDateTime(now), lastYear, _ineCoefficientService);
+        LeaseValidator.ValidateNewContractRentCap(application.Price, priorLease.MonthlyRent, omitted);
     }
 
     private static DateTime GetEffectiveLeaseEndDate(Lease lease)
@@ -1090,7 +1102,7 @@ public class LeaseService : ILeaseService
         var profile = isGuestGuarantor ? null : await _userService.GetPublicProfileAsync(signatoryUserId, userId);
         var effectiveSigned = signed || (useAcceptedTermsAsSignatureFallback && acceptedTermsAt.HasValue);
         var effectiveSignedAt = effectiveSigned ? signedAt ?? acceptedTermsAt : null;
-        var effectiveSignatureVerified = signatureVerified || (useAcceptedTermsAsSignatureFallback && acceptedTermsAt.HasValue);
+        var effectiveSignatureVerified = lease.ContractType == "Official" && signatureVerified;
 
         return new LeaseSignatoryDto
         {

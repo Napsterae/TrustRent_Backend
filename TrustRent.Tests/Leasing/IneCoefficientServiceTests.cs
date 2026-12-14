@@ -85,4 +85,11 @@ public class IneCoefficientServiceTests
         // Fallback para a tabela hardcoded em vez de rebentar com valores inválidos.
         Assert.Equal(1.0256m, service.GetCoefficient(2027));
     }
+
+    [Fact]
+    public void AccumulatedCoefficient_UsesEffectiveYearAndPortugueseDecimalSeparator()
+    {
+        var service = CreateService(new Dictionary<string, string?> { ["Leasing:IneCoefficients:2027"] = "1,0256" });
+        Assert.Equal(1.0224m * 1.0256m, service.GetAccumulatedCoefficient(2025, 2027).coefficient);
+    }
 }

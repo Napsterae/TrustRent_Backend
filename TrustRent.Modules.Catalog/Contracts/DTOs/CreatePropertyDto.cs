@@ -2,6 +2,8 @@ namespace TrustRent.Modules.Catalog.Contracts.DTOs;
 
 public class CreatePropertyDto
 {
+    public string? AcceptedDeclarationVersion { get; set; }
+    public string? DeclarationIp { get; set; }
     public bool IsPublic { get; set; }
 
     public string Title { get; set; } = string.Empty;

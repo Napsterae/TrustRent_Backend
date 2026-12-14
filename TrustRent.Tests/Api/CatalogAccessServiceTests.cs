@@ -191,6 +191,9 @@ public class CatalogAccessServiceTests
         var tenantId = Guid.NewGuid();
         var property = CreateTestProperty();
         property.TenantId = tenantId;
+        var declaration = TrustRent.Modules.Catalog.Services.DeclarationEvidence.Capture(property, null);
+        context.RentDeclarations.Add(declaration);
+        property.RentDeclarationId = declaration.Id;
         property.IsPublic = false; // property was delisted on approval
         context.Properties.Add(property);
 

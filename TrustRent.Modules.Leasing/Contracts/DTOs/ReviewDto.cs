@@ -57,6 +57,7 @@ public class RenewalResponseDto
 
 public class LeaseRenewalStatusDto
 {
+    public bool FirstRenewalProtected { get; set; }
     public Guid Id { get; set; }
     public Guid LeaseId { get; set; }
     public Guid LandlordId { get; set; }

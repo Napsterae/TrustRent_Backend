@@ -12,6 +12,8 @@ public static class LeaseMappers
         return new LeaseDto
         {
             Id = lease.Id,
+            AgreementText = lease.AgreementText,
+            AgreementHash = lease.AgreementText == null ? null : RentalDeclaration.Hash(lease.AgreementText),
             PropertyId = lease.PropertyId,
             TenantId = lease.TenantId,
             LandlordId = lease.LandlordId,
@@ -54,7 +56,7 @@ public static class LeaseMappers
             TaxRegistrationDeadline = DailyMaintenanceJob.GetTaxRegistrationDeadline(lease.StartDate),
             ImpostoDoSeloAmount = DailyMaintenanceJob.CalculateImpostoDoSelo(lease.MonthlyRent),
             FiscalWarning = !lease.IsRegisteredWithTaxAuthority && lease.ContractType == "Informal"
-                ? $"Contrato informal sem registo na AT: Declaração Modelo 2 e Imposto do Selo ({DailyMaintenanceJob.CalculateImpostoDoSelo(lease.MonthlyRent).ToString("F2", CultureInfo.GetCultureInfo("pt-PT"))}€) devidos até {DailyMaintenanceJob.GetTaxRegistrationDeadline(lease.StartDate).ToString("dd/MM/yyyy", CultureInfo.GetCultureInfo("pt-PT"))} (Portaria n.º 98-A/2015)."
+                ? $"Registo na AT ainda não confirmado na WeKaza: Declaração Modelo 2 e Imposto do Selo ({DailyMaintenanceJob.CalculateImpostoDoSelo(lease.MonthlyRent).ToString("F2", CultureInfo.GetCultureInfo("pt-PT"))}€) devidos até {DailyMaintenanceJob.GetTaxRegistrationDeadline(lease.StartDate).ToString("dd/MM/yyyy", CultureInfo.GetCultureInfo("pt-PT"))} (Portaria n.º 98-A/2015)."
                 : null,
             Status = lease.Status.ToString(),
             CreatedAt = lease.CreatedAt,

@@ -30,7 +30,7 @@ public class CatalogAccessService : ICatalogAccessService
 
     public async Task<ApplicationContext?> GetApplicationContextAsync(Guid applicationId)
     {
-        return await _catalogDb.Applications
+        var result = await _catalogDb.Applications
             .Include(a => a.Property)
             .Where(a => a.Id == applicationId)
             .Select(a => new ApplicationContext
@@ -42,12 +42,14 @@ public class CatalogAccessService : ICatalogAccessService
                 DurationMonths = a.DurationMonths,
                 Status = (int)a.Status,
                 LandlordId = a.Property!.LandlordId,
+                RentDeclarationId = a.Property.IsBlocked || a.Property.ModerationStatus == "flagged" || a.Property.ModerationStatus == "rejected"
+                    ? null : a.Property.RentDeclarationId,
                 Price = a.Property.Price,
                 Deposit = a.Property.Deposit,
                 AdvanceRentMonths = a.Property.AdvanceRentMonths,
                 LeaseRegime = a.Property.LeaseRegime,
                 HasOfficialContract = a.Property.HasOfficialContract,
-                AllowsRenewal = true,
+                AllowsRenewal = a.Property.AllowsRenewal,
                 CondominiumFeesPaidBy = a.Property.CondominiumFeesPaidBy,
                 WaterPaidBy = a.Property.WaterPaidBy,
                 ElectricityPaidBy = a.Property.ElectricityPaidBy,
@@ -65,6 +67,8 @@ public class CatalogAccessService : ICatalogAccessService
                 UsageLicenseDate = a.Property.UsageLicenseDate,
                 UsageLicenseIssuer = a.Property.UsageLicenseIssuer,
                 UsageLicensePre1951Exempt = a.Property.UsageLicensePre1951Exempt,
+                NonPermanentReason = a.Property.NonPermanentReason,
+                EnergyCertificateExpiryDate = a.Property.EnergyCertificateExpiryDate,
                 EnergyCertificateNumber = a.Property.EnergyCertificateNumber,
                 EnergyClass = a.Property.EnergyClass,
                 PropertyTitle = a.Property.Title,
@@ -88,6 +92,13 @@ public class CatalogAccessService : ICatalogAccessService
                     .FirstOrDefault()
             })
             .FirstOrDefaultAsync();
+        if (result?.RentDeclarationId != null)
+        {
+            var record = await DeclarationEvidence.CurrentAsync(_catalogDb, result.PropertyId, result.RentDeclarationId);
+            if (record == null || record.LandlordId != result.LandlordId || !DeclarationEvidence.IsIntact(record))
+                result.RentDeclarationId = null;
+        }
+        return result;
     }
 
     public async Task<PropertyContext?> GetPropertyContextAsync(Guid propertyId)
@@ -149,6 +160,10 @@ public class CatalogAccessService : ICatalogAccessService
                 try
                 {
                     PropertyPublicationValidator.ValidatePublication(property);
+                    var declaration = await DeclarationEvidence.CurrentAsync(_catalogDb, property.Id, property.RentDeclarationId);
+                    if (property.IsBlocked || property.ModerationStatus is "flagged" or "rejected"
+                        || declaration == null || !DeclarationEvidence.IsIntact(declaration))
+                        throw new InvalidOperationException("Revê o estado do anúncio e confirma a declaração do senhorio.");
                     property.IsPublic = true;
                 }
                 catch (InvalidOperationException ex)

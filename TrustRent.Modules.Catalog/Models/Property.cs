@@ -44,6 +44,7 @@ public class Property
     public double Longitude { get; set; }
 
     // Status da Plataforma
+    public Guid? RentDeclarationId { get; set; }
     public bool IsPublic { get; set; } = false;
     public bool IsUnderMaintenance { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
