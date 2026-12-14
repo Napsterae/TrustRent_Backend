@@ -805,6 +805,10 @@ namespace TrustRent.Modules.Catalog.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("RentDeclarationId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
                     b.Property<int>("Rooms")
                         .HasColumnType("integer");
 
@@ -919,6 +923,43 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.HasIndex("PropertyId");
 
                     b.ToTable("PropertyPeriodicities", "catalog");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.PropertyRentDeclaration", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("IpAddress")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("LandlordId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Snapshot")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("SubmittedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PropertyId", "SubmittedAt");
+
+                    b.ToTable("RentDeclarations", "catalog");
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Catalog.Models.ReferenceData.District", b =>

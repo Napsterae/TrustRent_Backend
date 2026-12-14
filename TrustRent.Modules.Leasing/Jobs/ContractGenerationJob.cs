@@ -42,7 +42,7 @@ public class ContractGenerationJob : IContractGenerationJob
             .Include(l => l.History)
             .FirstOrDefaultAsync(l => l.Id == leaseId);
 
-        if (lease == null || lease.Status != LeaseStatus.GeneratingContract)
+        if (lease == null || lease.ContractType != "Official" || lease.Status != LeaseStatus.GeneratingContract)
             return;
 
         try
@@ -50,6 +50,7 @@ public class ContractGenerationJob : IContractGenerationJob
             var appContext = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId)
                 ?? throw new KeyNotFoundException("Candidatura associada não encontrada.");
 
+            Services.LeaseValidator.ValidateDeclaration(lease, appContext);
             Services.LeaseValidator.ValidateEnergyCertificate(appContext.EnergyCertificateNumber, appContext.EnergyClass, appContext.EnergyCertificateExpiryDate);
             var landlordProfile = await _userService.GetProfileAsync(lease.LandlordId);
             var tenantProfile = await _userService.GetProfileAsync(lease.TenantId);
@@ -125,7 +126,7 @@ public class ContractGenerationJob : IContractGenerationJob
                 "O contrato de arrendamento foi gerado e está pronto para assinatura.");
 
             await _notificationService.SendNotificationAsync(lease.LandlordId, "lease",
-                "O contrato foi gerado com sucesso. Descarrega, assina e faz upload do contrato para dar início ao processo.", lease.Id);
+                "O contrato foi gerado. Revê a minuta e assina para avançar.", lease.Id);
 
             await _notificationService.SendNotificationAsync(lease.TenantId, "lease",
                 "O contrato foi gerado com sucesso. O proprietário deve assiná-lo primeiro.", lease.Id);

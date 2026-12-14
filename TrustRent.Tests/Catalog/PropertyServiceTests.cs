@@ -69,6 +69,44 @@ public class PropertyServiceTests
 
     private static List<int> CreateValidAcceptedPeriodicities() => new() { 36 };
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("outdated")]
+    public async Task PublicListing_RequiresCurrentDeclaration(string? version)
+    {
+        var (service, db) = CreateServiceWithContext();
+        var dto = CreatePublishablePropertyDto();
+        dto.AcceptedDeclarationVersion = version;
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.CreatePropertyAsync(Guid.NewGuid(), dto, [], [], 0, [], acceptedPeriodicities: [36]));
+        Assert.Empty(db.RentDeclarations.Local);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Publication_CapturesDeclarationWithoutRentHistory(bool generateContract)
+    {
+        var (service, db) = CreateServiceWithContext();
+        var dto = CreatePublishablePropertyDto();
+        var owner = Guid.NewGuid();
+        dto.HasOfficialContract = generateContract;
+        dto.DeclarationIp = "127.0.0.1";
+        var result = await service.CreatePropertyAsync(owner, dto, [], [], 0, [], acceptedPeriodicities: [36]);
+        var evidence = Assert.Single(db.RentDeclarations.Local);
+        Assert.Equal(owner, evidence.LandlordId);
+        Assert.Equal(result.PropertyId, evidence.PropertyId);
+        Assert.Equal(dto.DeclarationIp, evidence.IpAddress);
+        Assert.True(DeclarationEvidence.IsIntact(evidence));
+        Assert.DoesNotContain("LastRent", evidence.Snapshot);
+        using var snapshot = System.Text.Json.JsonDocument.Parse(evidence.Snapshot);
+        Assert.Equal(generateContract, snapshot.RootElement.GetProperty("Property").GetProperty("HasOfficialContract").GetBoolean());
+        Assert.Equal(generateContract, snapshot.RootElement.GetProperty("Clause").GetString() != null);
+        Assert.Null(result.ModerationWarning);
+        _propertyRepoMock.Verify(r => r.AddAsync(It.Is<Property>(p => p.IsPublic && p.RentDeclarationId == evidence.Id
+            && p.HasOfficialContract == generateContract)), Times.Once);
+    }
+
     // --- GetPropertyByIdAsync ---
 
     [Fact]
@@ -440,6 +478,7 @@ public class PropertyServiceTests
         AdvanceRentMonths = 0,
         LeaseRegime = "PermanentHousing",
         IsPublic = true,
+        AcceptedDeclarationVersion = TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Version,
         EnergyClass = "B",
         EnergyCertificateNumber = "SCE-123456",
         EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1).ToString("yyyy-MM-dd"),

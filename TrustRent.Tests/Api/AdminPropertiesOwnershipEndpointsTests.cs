@@ -32,6 +32,64 @@ namespace TrustRent.Tests.Api;
 public class AdminPropertiesOwnershipEndpointsTests
 {
     [Fact]
+    public async Task Moderate_FlaggedListingRequiresMatchingReferenceAndReason()
+    {
+        await using var harness = await AdminPropertyHarness.CreateAsync();
+        var property = new Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A",
+            EnergyCertificateNumber = "123", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
+            UsageLicensePre1951Exempt = true, ModerationStatus = "flagged"
+        };
+        var evidence = TrustRent.Modules.Catalog.Services.DeclarationEvidence.Capture(property, null);
+        property.RentDeclarationId = evidence.Id;
+        harness.CatalogDb.RentDeclarations.Add(evidence);
+        harness.CatalogDb.Properties.Add(property);
+        await harness.CatalogDb.SaveChangesAsync();
+
+        async Task<HttpStatusCode> Approve(Guid declarationId, string reason)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/properties/{property.Id}/moderate")
+            {
+                Content = JsonContent.Create(new { status = "approved", declarationId, reason })
+            };
+            request.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            request.Headers.Add(TestAuthHandler.UserIdHeader, Guid.NewGuid().ToString());
+            using var response = await harness.Client.SendAsync(request);
+            return response.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, await Approve(Guid.NewGuid(), "verified"));
+        Assert.Equal(HttpStatusCode.BadRequest, await Approve(evidence.Id, ""));
+        Assert.Equal(HttpStatusCode.NoContent, await Approve(evidence.Id, "Verified supporting record 42"));
+        Assert.True((await harness.CatalogDb.Properties.AsNoTracking().SingleAsync()).IsPublic);
+    }
+
+    [Fact]
+    public async Task Moderate_RequiresCurrentDeclarationEvenWhenDocumentsAreValid()
+    {
+        await using var harness = await AdminPropertyHarness.CreateAsync();
+        var property = new Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A",
+            EnergyCertificateNumber = "123", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
+            UsageLicensePre1951Exempt = true
+        };
+        harness.CatalogDb.Properties.Add(property);
+        await harness.CatalogDb.SaveChangesAsync();
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/properties/{property.Id}/moderate")
+        {
+            Content = JsonContent.Create(new { status = "approved" })
+        };
+        request.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+        request.Headers.Add(TestAuthHandler.UserIdHeader, Guid.NewGuid().ToString());
+        var response = await harness.Client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("declaração", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        Assert.False((await harness.CatalogDb.Properties.AsNoTracking().SingleAsync()).IsPublic);
+    }
+
+    [Fact]
     public async Task VerifyOwnership_MarksVerified_ClearsWarning_AndWritesAuditLog()
     {
         await using var harness = await AdminPropertyHarness.CreateAsync();
@@ -199,7 +257,9 @@ public class AdminPropertiesOwnershipEndpointsTests
             builder.Services.AddDbContext<IdentityDbContext>(o => o.UseInMemoryDatabase($"identity-{dbSuffix}"));
             builder.Services.AddDbContext<AdminDbContext>(o => o.UseInMemoryDatabase($"admin-{dbSuffix}"));
             builder.Services.AddScoped<IAuditLogService, AuditLogService>();
-            builder.Services.AddSingleton(Mock.Of<IPermissionService>());
+            var permissions = new Mock<IPermissionService>();
+            permissions.Setup(p => p.HasPermissionAsync(It.IsAny<Guid>(), PermissionCodes.PropertiesApprove, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+            builder.Services.AddSingleton(permissions.Object);
 
             builder.Services
                 .AddAuthentication(options =>

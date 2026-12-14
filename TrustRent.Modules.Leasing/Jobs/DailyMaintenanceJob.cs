@@ -1001,7 +1001,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
 
                 if (!informalWarningSentToday)
                 {
-                    var informalContent = $"Aviso fiscal: Contrato informal sem registo na AT. A Declaração Modelo 2 e o Imposto do Selo de {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS) são devidos até {deadlineStr} (Portaria 98-A/2015).";
+                    var informalContent = $"Aviso fiscal: Registo na AT ainda não confirmado na WeKaza. A Declaração Modelo 2 e o Imposto do Selo de {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS) são devidos até {deadlineStr} (Portaria 98-A/2015).";
 
                     await _notificationService.SendNotificationAsync(
                         lease.LandlordId, "InformalLeaseFiscalWarning", informalContent, lease.Id);

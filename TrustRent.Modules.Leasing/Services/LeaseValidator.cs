@@ -175,12 +175,22 @@ public static class LeaseValidator
         if (lease.Status != LeaseStatus.AwaitingSignatures)
             throw new InvalidOperationException("O contrato não está em fase de assinatura.");
 
+        if (lease.ContractType != "Official")
+            throw new InvalidOperationException("Usa a aceitação dos termos para este acordo.");
+
         // Multi-parte: se já existe assinatura registada para este utilizador
         var sig = lease.Signatures.FirstOrDefault(s => s.UserId == userId);
         if (sig != null && sig.Signed)
             throw new InvalidOperationException("Já assinaste este contrato.");
 
         EnsureNextSigner(lease, userId);
+    }
+
+    public static void ValidateDeclaration(Lease lease, TrustRent.Shared.Contracts.Interfaces.ApplicationContext application)
+    {
+        if (lease.RentDeclarationId == null || lease.RentDeclarationId != application.RentDeclarationId
+            || lease.MonthlyRent != application.Price || application.HasOfficialContract != (lease.ContractType == "Official"))
+            throw new ArgumentException("A declaração do senhorio mudou ou está em falta. Revê o anúncio e inicia um novo acordo.");
     }
 
     public static void ValidateAcceptTerms(Lease lease, Guid userId)
@@ -191,10 +201,10 @@ public static class LeaseValidator
             throw new InvalidOperationException("O contrato não está em fase de aceitação.");
 
         if (lease.ContractType != "Informal")
-            throw new InvalidOperationException("Aceitação de termos apenas disponível para contratos informais.");
+            throw new InvalidOperationException("Esta confirmação só se aplica à gestão sem minuta da WeKaza.");
 
         if (lease.TermAcceptances.Any(t => t.UserId == userId))
-            throw new InvalidOperationException("Já aceitaste os termos deste contrato.");
+            throw new InvalidOperationException("Já confirmaste os dados da gestão.");
 
         EnsureNextSigner(lease, userId);
     }

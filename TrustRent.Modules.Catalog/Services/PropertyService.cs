@@ -50,6 +50,7 @@ public class PropertyService : IPropertyService
 
         // 1. Mapear o DTO para o nosso Modelo da Base de Dados
         var property = dto.ToEntity(landlordId);
+        RecordDeclaration(property, dto);
 
         // Adicionar comodidades selecionadas
         if (normalizedAmenityIds.Count > 0)
@@ -221,7 +222,10 @@ public class PropertyService : IPropertyService
             !string.Equals(NifValidator.Normalize(property.CadernetaOwnerNif), NifValidator.Normalize(dto.CadernetaOwnerNif), StringComparison.Ordinal) ||
             !string.Equals(property.CadernetaOwnerName?.Trim(), dto.CadernetaOwnerName?.Trim(), StringComparison.Ordinal);
 
+        var previousKey = DeclarationEvidence.PropertyKey(property);
         dto.UpdateEntity(property);
+        if (previousKey != DeclarationEvidence.PropertyKey(property)) property.RentDeclarationId = null;
+        RecordDeclaration(property, dto);
         property.UpdatedAt = DateTime.UtcNow;
         var moderationWarning = ApplyListingModeration(property);
         await ApplyOwnershipVerificationAsync(property, landlordId, cadernetaChanged);
@@ -377,8 +381,19 @@ public class PropertyService : IPropertyService
         return await _uow.Properties.GetAllAmenitiesAsync();
     }
 
-    // Discriminatory text (CC art. 1067.º-A; Lei 93/2017) holds publication:
-    // flagged listings stay private with the reason stored for backoffice review.
+    private void RecordDeclaration(Property property, CreatePropertyDto dto)
+    {
+        if (!dto.IsPublic) return;
+        if (property.IsBlocked)
+            throw new InvalidOperationException("Este imóvel está bloqueado. Contacta o apoio da WeKaza.");
+        if (dto.AcceptedDeclarationVersion != RentalDeclaration.Version)
+            throw new ArgumentException("Lê e confirma a declaração do senhorio antes de publicar.");
+
+        var record = DeclarationEvidence.Capture(property, dto.DeclarationIp);
+        _context.RentDeclarations.Add(record);
+        property.RentDeclarationId = record.Id;
+    }
+
     private static string? ApplyListingModeration(Property property)
     {
         if (ListingTextModerationFilter.TryFlag(property.Title, property.Description, property.FurnishedDescription, out var reason))
@@ -389,7 +404,7 @@ public class PropertyService : IPropertyService
             return reason;
         }
 
-        if (property.ModerationStatus == "flagged")
+        if (property.IsPublic && property.ModerationStatus == "flagged" && property.RentDeclarationId.HasValue)
         {
             // Text is clean again: release the flag so the landlord can publish.
             property.ModerationStatus = "pending";
@@ -502,6 +517,8 @@ public class PropertyService : IPropertyService
 
     private static void ValidateFinancialTerms(CreatePropertyDto dto)
     {
+        if (dto.IsPublic && (dto.Price <= 0 || decimal.Round(dto.Price, 2) != dto.Price))
+            throw new InvalidOperationException("Indica uma renda positiva com até duas casas decimais.");
         if (dto.AdvanceRentMonths < 0 || dto.AdvanceRentMonths > 2)
             throw new InvalidOperationException("As rendas antecipadas só podem ir de 0 a 2 meses.");
 

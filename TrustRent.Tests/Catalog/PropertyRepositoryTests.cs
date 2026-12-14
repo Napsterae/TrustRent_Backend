@@ -43,6 +43,7 @@ public class PropertyRepositoryTests
             Municipality = municipality ?? "Lisboa",
             Parish = parish ?? "Avenidas Novas",
             IsPublic = isPublic,
+            RentDeclarationId = Guid.NewGuid(),
             EnergyClass = "A", EnergyCertificateNumber = "SCE-123456",
             EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
             IsUnderMaintenance = isUnderMaintenance,

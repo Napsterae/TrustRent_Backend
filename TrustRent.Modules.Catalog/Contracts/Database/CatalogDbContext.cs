@@ -11,6 +11,7 @@ public class CatalogDbContext : DbContext
 {
     public CatalogDbContext(DbContextOptions<CatalogDbContext> options) : base(options) { }
 
+    public DbSet<PropertyRentDeclaration> RentDeclarations => Set<PropertyRentDeclaration>();
     public DbSet<Property> Properties { get; set; }
     public DbSet<PropertyImage> PropertyImages { get; set; }
     public DbSet<Application> Applications { get; set; }
@@ -38,9 +39,13 @@ public class CatalogDbContext : DbContext
         modelBuilder.HasPostgresExtension("pg_trgm");
         modelBuilder.HasPostgresExtension("unaccent");
 
+        modelBuilder.Entity<PropertyRentDeclaration>()
+            .HasIndex(d => new { d.PropertyId, d.SubmittedAt });
+
         modelBuilder.Entity<Property>(builder =>
         {
             builder.HasKey(p => p.Id);
+            builder.Property(p => p.RentDeclarationId).IsConcurrencyToken();
 
             builder.HasMany(p => p.Images)
                    .WithOne()

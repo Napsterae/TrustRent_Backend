@@ -34,6 +34,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(0);
 
+                    b.Property<string>("AgreementText")
+                        .HasColumnType("text");
+
                     b.Property<bool>("AllowsRenewal")
                         .HasColumnType("boolean");
 
@@ -151,6 +154,9 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<DateTime?>("RenewalDate")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RentDeclarationId")
+                        .HasColumnType("uuid");
 
                     b.Property<int>("RequiredSignaturesCount")
                         .HasColumnType("integer");

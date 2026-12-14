@@ -61,6 +61,7 @@ public class ApplicationServiceTests
             Street = "Rua Test",
             PostalCode = "1000-001",
             IsPublic = true,
+            RentDeclarationId = Guid.NewGuid(),
             EnergyClass = "A", EnergyCertificateNumber = "SCE-123456",
             EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
             IsUnderMaintenance = false

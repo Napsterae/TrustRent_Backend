@@ -166,6 +166,7 @@ public class LeaseServiceTests
         var landlordId = Guid.NewGuid();
         var landlordSignedAt = DateTime.UtcNow.AddHours(-1);
         var lease = CreateTestLease(tenantId: tenantId, landlordId: landlordId, status: LeaseStatus.AwaitingSignatures);
+        lease.ContractType = "Official";
         lease.RequiredSignaturesCount = 0;
         lease.Signatures.Add(new LeaseSignature
         {
@@ -323,6 +324,7 @@ public class LeaseServiceTests
         var tenantId = Guid.NewGuid();
         var lease = CreateTestLease(tenantId: tenantId, landlordId: landlordId, status: LeaseStatus.Pending);
         lease.ContractType = "Informal";
+        lease.RentDeclarationId = Guid.NewGuid();
         lease.Signatures.Add(new LeaseSignature
         {
             Id = Guid.NewGuid(),
@@ -349,6 +351,8 @@ public class LeaseServiceTests
             TenantId = tenantId,
             LandlordId = landlordId,
             DurationMonths = lease.DurationMonths,
+            RentDeclarationId = lease.RentDeclarationId,
+            Price = lease.MonthlyRent,
             EnergyClass = "B", EnergyCertificateNumber = "SCE-123456",
             EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
         });
@@ -365,10 +369,15 @@ public class LeaseServiceTests
         });
 
         Assert.Equal(LeaseStatus.AwaitingSignatures.ToString(), result.Status);
+        Assert.Contains("não substitui o contrato", result.AgreementText);
+        Assert.DoesNotContain(TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Clause, result.AgreementText);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.AcceptLeaseTermsAsync(lease.Id, landlordId,
+            new AcceptLeaseTermsDto { AcceptTerms = true, AcceptedDocumentHash = "stale" }));
+        Assert.Empty(lease.TermAcceptances);
         _notificationMock.Verify(n => n.SendNotificationAsync(
             landlordId,
             "lease",
-            It.Is<string>(message => message.Contains("É a tua vez de aceitar")),
+            It.Is<string>(message => message.Contains("É a tua vez de confirmar")),
             lease.Id), Times.Once);
         _notificationMock.Verify(n => n.SendNotificationAsync(
             landlordId,
@@ -381,6 +390,20 @@ public class LeaseServiceTests
             It.IsAny<string>(),
             lease.Id), Times.Once);
 
+        await service.AcceptLeaseTermsAsync(lease.Id, landlordId,
+            new AcceptLeaseTermsDto { AcceptTerms = true, AcceptedDocumentHash = result.AgreementHash });
+        Assert.Equal(result.AgreementHash, Assert.Single(lease.TermAcceptances).AcceptedDocumentHash);
+        Assert.False(lease.Signatures.Single(s => s.UserId == landlordId).SignatureVerified);
+        var ready = await service.AcceptLeaseTermsAsync(lease.Id, tenantId,
+            new AcceptLeaseTermsDto { AcceptTerms = true, AcceptedDocumentHash = result.AgreementHash });
+        Assert.Equal("AwaitingPayment", ready.Status);
+        Assert.Null(ready.ContractSignedAt);
+        Assert.Null(lease.ContractFilePath);
+        _bgJobsMock.Verify(j => j.Create(It.Is<Hangfire.Common.Job>(job =>
+            job.Type == typeof(TrustRent.Modules.Leasing.Jobs.IContractGenerationJob)),
+            It.IsAny<Hangfire.States.IState>()), Times.Never);
+        Assert.Equal(2, lease.TermAcceptances.Count);
+        Assert.All(lease.Signatures, signature => Assert.False(signature.SignatureVerified));
         context.Dispose();
     }
 
@@ -574,6 +597,26 @@ public class LeaseServiceTests
         context.Dispose();
     }
 
+    [Theory]
+    [InlineData(1000, 1020)]
+    [InlineData(500, 900)]
+    public void RentEstimator_UsesMunicipalThresholdAndLastRent(decimal rent, decimal expected)
+    {
+        var result = RentEstimator.Calculate(new(rent, "Lisboa", "Lisboa", "T1"), new IneCoefficientService(), new(2026, 12, 14));
+        Assert.Equal(expected, result.EstimatedLimit);
+    }
+
+    [Fact]
+    public void RentEstimator_DatesOptionalButMustBeConsistent()
+    {
+        var input = new RentEstimateInput(1000m, "Lisboa", "Lisboa", "T1", new(2024, 1, 1));
+        var today = new DateOnly(2026, 12, 14);
+        var coefficients = new IneCoefficientService();
+        Assert.Throws<ArgumentException>(() => RentEstimator.Calculate(input, coefficients, today));
+        var result = RentEstimator.Calculate(input with { LastEnd = new(2025, 12, 1) }, coefficients, today);
+        Assert.Equal(1042.04m, result.EstimatedLimit);
+    }
+
     // --- B4 / B5 / A3: Lease initiation rules ---
 
     private static ApplicationContext CreateValidAppContext(
@@ -595,6 +638,7 @@ public class LeaseServiceTests
             DurationMonths = durationMonths,
             Status = (int)ApplicationStatus.Accepted,
             Price = price,
+            RentDeclarationId = Guid.NewGuid(),
             EnergyClass = "B", EnergyCertificateNumber = "SCE-123456",
             EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
             Deposit = price,
@@ -724,6 +768,13 @@ public class LeaseServiceTests
         });
 
         Assert.Equal("Official", result.ContractType);
+        var confirmed = await service.ConfirmLeaseStartDateAsync(result.Id, appCtx.TenantId,
+            new ConfirmLeaseStartDateDto { StartDate = DateTime.UtcNow.AddDays(10) });
+        Assert.Equal("GeneratingContract", confirmed.Status);
+        Assert.Null(confirmed.AgreementText);
+        _bgJobsMock.Verify(j => j.Create(It.Is<Hangfire.Common.Job>(job =>
+            job.Type == typeof(TrustRent.Modules.Leasing.Jobs.IContractGenerationJob)),
+            It.IsAny<Hangfire.States.IState>()), Times.Once);
 
         context.Dispose();
     }

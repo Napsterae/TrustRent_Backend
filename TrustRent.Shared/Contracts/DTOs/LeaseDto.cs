@@ -4,6 +4,8 @@ namespace TrustRent.Shared.Contracts.DTOs;
 
 public class LeaseDto
 {
+    public string? AgreementText { get; set; }
+    public string? AgreementHash { get; set; }
     public Guid Id { get; set; }
     public Guid PropertyId { get; set; }
     public Guid TenantId { get; set; }

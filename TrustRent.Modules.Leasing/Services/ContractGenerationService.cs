@@ -199,6 +199,8 @@ public class ContractGenerationService : IContractGenerationService
                             DrawClause(clausulas, "4-A. Rendas Antecipadas", $"No início do contrato, o Segundo Outorgante entregará {lease.AdvanceRentMonths} {(lease.AdvanceRentMonths == 1 ? "renda antecipada" : "rendas antecipadas")}, no valor global de {(lease.MonthlyRent * lease.AdvanceRentMonths).ToString("C2", ptCulture)}, a imputar ao pagamento dos últimos {lease.AdvanceRentMonths} {(lease.AdvanceRentMonths == 1 ? "mês" : "meses")} do contrato, salvo acordo escrito em contrário.");
                         DrawClause(clausulas, "5. Benfeitorias", "O Segundo Outorgante não poderá realizar obras ou benfeitorias sem autorização prévia e por escrito do Primeiro Outorgante. As obras autorizadas ficarão a fazer parte integrante do imóvel, sem direito a qualquer retenção ou indemnização.");
                         DrawClause(clausulas, "6. Rescisão", "A denúncia ou oposição à renovação do contrato por qualquer das partes obedece aos prazos e formas previstos na lei em vigor (NRAU).");
+                        DrawClause(clausulas, "6-A. Declaração do senhorio", TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Clause
+                            + $" Referência da declaração — {lease.RentDeclarationId}.");
                         DrawClause(clausulas, "7. Foro Competente", "Para dirimir quaisquer litígios emergentes da interpretação ou execução deste contrato, as partes estipulam como competente o foro da comarca onde se situa o imóvel.");
                     });
 
@@ -206,14 +208,10 @@ public class ContractGenerationService : IContractGenerationService
                     col.Item().PaddingTop(15).Element(c => SectionHeader(c, "VI. COMUNICAÇÕES E NOTIFICAÇÕES"));
                     col.Item().PaddingTop(5).Column(comms =>
                     {
-                        DrawClause(comms, "1. Comunicações legais",
-                            "As partes devem cumprir as formalidades previstas nos artigos 9.º e 10.º do NRAU, " +
-                            "incluindo, quando exigida, carta registada com aviso de receção. A resolução pelo " +
-                            "senhorio está sujeita às formas específicas do artigo 9.º, n.º 7.");
-                        DrawClause(comms, "2. Registos da plataforma",
-                            "As mensagens e os registos eletrónicos servem de apoio às partes. O envio pela " +
-                            "plataforma ou por correio eletrónico não substitui as formalidades legais nem " +
-                            "estabelece, por si só, a receção ou a data de produção de efeitos.");
+                        DrawClause(comms, "1. Comunicações eletrónicas", TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Communications);
+                        DrawClause(comms, "2. Comunicações legais",
+                            "Sempre que exigida, deve ser utilizada carta registada com aviso de receção ou meio legalmente equivalente. " +
+                            "A resolução pelo senhorio está sujeita às formas específicas do artigo 9.º, n.º 7, do NRAU.");
                     });
 
                     // === ASSINATURAS ===

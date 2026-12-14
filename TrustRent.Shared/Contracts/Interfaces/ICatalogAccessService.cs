@@ -17,6 +17,7 @@ public interface ICatalogAccessService
 
 public class ApplicationContext
 {
+    public Guid? RentDeclarationId { get; set; }
     public Guid Id { get; set; }
     public Guid PropertyId { get; set; }
     public Guid TenantId { get; set; }
