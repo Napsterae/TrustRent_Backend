@@ -299,7 +299,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
 
         foreach (var request in upcoming)
         {
-            var lease = await _db.Leases.FindAsync(request.LeaseId);
+            var lease = await _db.Leases.Include(l => l.Disputes).FirstOrDefaultAsync(l => l.Id == request.LeaseId);
             if (lease == null || lease.Status != LeaseStatus.Active)
                 continue;
 
@@ -403,7 +403,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
 
         foreach (var request in dueRequests)
         {
-            var lease = await _db.Leases.FindAsync(request.LeaseId);
+            var lease = await _db.Leases.Include(l => l.Disputes).FirstOrDefaultAsync(l => l.Id == request.LeaseId);
             if (lease == null || lease.Status != LeaseStatus.Active)
             {
                 request.Status = "Cancelled";

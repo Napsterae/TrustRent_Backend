@@ -53,7 +53,7 @@ public class ArrearsService : IArrearsService
 
     public async Task<ArrearsLedgerDto?> GetArrearsLedgerAsync(Guid leaseId)
     {
-        var lease = await _db.Leases.FirstOrDefaultAsync(l => l.Id == leaseId);
+        var lease = await _db.Leases.Include(l => l.Disputes).FirstOrDefaultAsync(l => l.Id == leaseId);
         if (lease == null) return null;
 
         var payments = await GetMonthlyPaymentsAsync(leaseId);
@@ -111,7 +111,7 @@ public class ArrearsService : IArrearsService
         {
             var periodStart = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
             var dueDate = RentSchedule.DueDate(lease, periodStart);
-            if (dueDate > asOf || !RentSchedule.IsBillable(lease, periodStart)) continue;
+            if (dueDate > asOf || !RentSchedule.IsBillable(lease, periodStart) || RentDisputePolicy.Held(lease, dueDate)) continue;
 
             // The first subsequent increase records the rate before that increase.
             var rent = history?.FirstOrDefault(r => r.EffectiveDate.Date > dueDate)?.CurrentRent ?? lease.MonthlyRent;
@@ -266,7 +266,7 @@ public class ArrearsService : IArrearsService
         var now = asOfUtc ?? DateTime.UtcNow;
         var asOf = now.Date;
 
-        var activeLeases = await _db.Leases
+        var activeLeases = await _db.Leases.Include(l => l.Disputes)
             .Where(l => l.Status == LeaseStatus.Active && l.EndDate > asOf)
             .ToListAsync();
 
@@ -395,7 +395,7 @@ public class ArrearsService : IArrearsService
         string? reason, string? requesterIpAddress, string? requesterUserAgent, bool isAdmin = false,
         BreachResolutionGround ground = BreachResolutionGround.ArrearsMonths, BreachNotice? notice = null)
     {
-        var lease = await _db.Leases.FirstOrDefaultAsync(l => l.Id == leaseId)
+        var lease = await _db.Leases.Include(l => l.Disputes).FirstOrDefaultAsync(l => l.Id == leaseId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
 
         if (!isAdmin && requestedBy != lease.LandlordId)
@@ -597,7 +597,7 @@ public class ArrearsService : IArrearsService
         string? requesterIpAddress, string? requesterUserAgent,
         bool isAdmin = false, string? confirmationNote = null)
     {
-        var lease = await _db.Leases.FirstOrDefaultAsync(l => l.Id == leaseId)
+        var lease = await _db.Leases.Include(l => l.Disputes).FirstOrDefaultAsync(l => l.Id == leaseId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
 
         var isTenant = requestedBy == lease.TenantId || requestedBy == lease.CoTenantId;

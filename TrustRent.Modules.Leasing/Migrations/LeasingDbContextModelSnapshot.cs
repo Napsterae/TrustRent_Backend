@@ -232,6 +232,61 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("Leases", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LeaseDispute", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("DecisionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("HoldFrom")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("OpenedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OpenedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Proposal")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("ProposedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ReferredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Resolution")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DecisionId")
+                        .IsUnique()
+                        .HasFilter("\"ResolvedAt\" IS NULL");
+
+                    b.HasIndex("LeaseId");
+
+                    b.ToTable("LeaseDisputes", "leasing");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LeaseHistory", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1199,6 +1254,15 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("TicketComments", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LeaseDispute", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany("Disputes")
+                        .HasForeignKey("LeaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LeaseHistory", b =>
                 {
                     b.HasOne("TrustRent.Modules.Leasing.Models.Lease", "Lease")
@@ -1275,6 +1339,8 @@ namespace TrustRent.Modules.Leasing.Migrations
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.Lease", b =>
                 {
+                    b.Navigation("Disputes");
+
                     b.Navigation("History");
 
                     b.Navigation("Signatures");

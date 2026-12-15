@@ -22,8 +22,10 @@ public sealed class RentIncreaseProcessor(LeasingDbContext db, IIneCoefficientSe
             var request = await db.RentIncreaseRequests.SingleAsync(r => r.Id == id);
             if (request.Status != "Scheduled" || request.Applied || request.Contested || request.EffectiveDate > today)
                 continue;
-            var lease = await db.Leases.SingleOrDefaultAsync(l => l.Id == request.LeaseId);
-            var reason = lease == null ? "Arrendamento indisponível." : await ValidateAsync(lease, request, today);
+            var lease = await db.Leases.Include(l => l.Disputes).SingleOrDefaultAsync(l => l.Id == request.LeaseId);
+            var reason = lease == null ? "Arrendamento indisponível."
+                : RentDisputePolicy.Held(lease, request.EffectiveDate) ? "Período de cobrança em análise."
+                : await ValidateAsync(lease, request, today);
             try
             {
                 if (reason != null || lease == null)

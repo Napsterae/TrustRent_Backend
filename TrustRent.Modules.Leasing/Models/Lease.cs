@@ -25,6 +25,8 @@ public class Lease
     public DateTime EndDate { get; set; }
     public int DurationMonths { get; set; }
     public bool AllowsRenewal { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<LeaseDispute> Disputes { get; set; } = new();
     public DateTime? RenewalDate { get; set; }
 
     /// <summary>

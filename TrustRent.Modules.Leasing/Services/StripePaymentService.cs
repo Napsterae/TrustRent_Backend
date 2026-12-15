@@ -383,7 +383,14 @@ public class StripePaymentService : IStripePaymentService
         );
     }
 
-    public async Task<PaymentDto?> CreateMonthlyRentPaymentAsync(Guid leaseId, Guid tenantId, DateTime billingPeriod, int attempt = 0, decimal? customAmount = null)
+    public async Task<PaymentDto?> CreateMonthlyRentPaymentAsync(Guid leaseId, Guid tenantId, DateTime billingPeriod, int attempt = 0, decimal? customAmount = null) =>
+        await CollectRentAsync(leaseId, tenantId, billingPeriod, attempt, customAmount, false);
+
+    public Task<PaymentDto?> PayHeldRentAsync(Guid leaseId, Guid userId, DateTime dueDate, decimal confirmedAmount, int previousAttempts = 0) =>
+        CollectRentAsync(leaseId, userId, dueDate, previousAttempts, confirmedAmount, true);
+
+    private async Task<PaymentDto?> CollectRentAsync(Guid leaseId, Guid tenantId, DateTime billingPeriod,
+        int attempt, decimal? customAmount, bool voluntary)
     {
         // Validate customAmount — must be positive if provided (for split payments)
         if (customAmount.HasValue && customAmount.Value <= 0)
@@ -413,9 +420,17 @@ public class StripePaymentService : IStripePaymentService
         // already succeeded, skip — regardless of idempotency key or attempt number.
         // This prevents duplicate charges across retries.
         var periodStart = new DateTime(billingPeriod.Year, billingPeriod.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-        if (!RentSchedule.IsBillable(lease, periodStart)
-            || RentSchedule.DueDate(lease, periodStart) > DateTime.UtcNow.Date)
+        var dueDate = RentSchedule.DueDate(lease, periodStart);
+        if (!RentSchedule.IsBillable(lease, periodStart) || dueDate > LeaseDecisionPolicy.Today)
             return null;
+        if (voluntary)
+        {
+            await _db.Entry(lease).Collection(l => l.Disputes).LoadAsync();
+            var offers = await RentDisputePolicy.OffersAsync(_db, lease, tenantId, LeaseDecisionPolicy.Today);
+            if (!offers.Any(o => o.DueDate == billingPeriod && o.Amount == customAmount && o.PreviousAttempts == attempt))
+                throw new InvalidOperationException("Confirma novamente o período e o valor da renda.");
+        }
+        else if (await RentDisputePolicy.HeldAsync(_db, leaseId, dueDate)) return null;
 
         var successfulPayments = await _db.Payments.AsNoTracking()
             .Where(p => p.LeaseId == leaseId && p.Type == PaymentType.MonthlyRent
@@ -431,7 +446,6 @@ public class StripePaymentService : IStripePaymentService
         }
 
         // Historical retries use the rent that was in force on that period's due date.
-        var dueDate = RentSchedule.DueDate(lease, periodStart);
         var periodRent = await _db.RentIncreaseRequests.AsNoTracking()
             .Where(r => r.LeaseId == leaseId && r.Applied && r.EffectiveDate.Date > dueDate)
             .OrderBy(r => r.EffectiveDate).Select(r => (decimal?)r.CurrentRent).FirstOrDefaultAsync() ?? lease.MonthlyRent;
@@ -442,6 +456,12 @@ public class StripePaymentService : IStripePaymentService
         var idempotencyKey = attempt == 0
             ? $"rent_{leaseId}_{tenantId}_{billingPeriod:yyyy-MM}"
             : $"rent_{leaseId}_{tenantId}_{billingPeriod:yyyy-MM}_r{attempt}";
+
+        if (voluntary)
+        {
+            if (customAmount != periodRent) throw new InvalidOperationException("O valor da renda mudou.");
+            idempotencyKey += "_voluntary";
+        }
 
         // 1. Check local DB for existing payment with this idempotency key
         var existingPayment = await _db.Payments
@@ -515,9 +535,12 @@ public class StripePaymentService : IStripePaymentService
             };
             var searchResult = await StripeSearchPaymentIntentsAsync(searchOptions);
 
-            if (searchResult.Data.Count > 0)
+            var stripePi = searchResult.Data.FirstOrDefault(pi => !voluntary ||
+                pi.Status is not ("canceled" or "requires_payment_method"));
+            if (stripePi != null)
             {
-                var stripePi = searchResult.Data[0];
+                // A voluntary payment must not silently adopt a different Stripe instruction.
+                if (voluntary) throw new InvalidOperationException("Confirma o pagamento existente antes de voltar a pagar.");
                 _logger.LogWarning("Found orphaned Stripe PaymentIntent {PiId} for lease {LeaseId} period {Period} — reconciling",
                     stripePi.Id, leaseId, billingPeriod.ToString("yyyy-MM"));
 
@@ -547,7 +570,7 @@ public class StripePaymentService : IStripePaymentService
                     },
                     PaidAt = stripePi.Status == "succeeded" ? DateTime.UtcNow : null,
                     CreatedAt = DateTime.UtcNow,
-                    RetryAttempt = attempt,
+                    RetryAttempt = voluntary ? 0 : attempt,
                     Metadata = JsonSerializer.Serialize(stripePi.Metadata)
                 };
 
@@ -562,7 +585,7 @@ public class StripePaymentService : IStripePaymentService
         }
         catch (StripeException ex)
         {
-            // Stripe Search API might not be available or might fail — log and continue to creation
+            if (voluntary) throw new InvalidOperationException("Não foi possível confirmar os pagamentos anteriores.", ex);
             _logger.LogWarning(ex, "Stripe PaymentIntent search failed for lease {LeaseId} — proceeding to create new PaymentIntent", leaseId);
         }
 
@@ -594,6 +617,14 @@ public class StripePaymentService : IStripePaymentService
         if (user == null || string.IsNullOrWhiteSpace(user.StripeCustomerId))
             throw new InvalidOperationException("Inquilino não tem conta Stripe configurada.");
 
+        // Recheck after remote lookups, immediately before reserving this period.
+        if (voluntary)
+        {
+            if (!await _db.LeaseDisputes.AsNoTracking().AnyAsync(d => d.LeaseId == leaseId &&
+                d.HoldFrom <= dueDate && d.ResolvedAt == null)) return null;
+        }
+        else if (await RentDisputePolicy.HeldAsync(_db, leaseId, dueDate)) return null;
+
         // Save Payment record with Processing status BEFORE the Stripe call.
         // This ensures the idempotency key is in the DB even if the connection drops.
         // Use a unique placeholder for StripePaymentIntentId (pending_{guid}) because the column
@@ -613,7 +644,7 @@ public class StripePaymentService : IStripePaymentService
             RentAmount = rent,
             Currency = "eur",
             Status = PaymentStatus.Processing,
-            RetryAttempt = attempt,
+            RetryAttempt = voluntary ? 0 : attempt,
             CreatedAt = DateTime.UtcNow
         };
 
@@ -722,6 +753,10 @@ public class StripePaymentService : IStripePaymentService
         if (payment.TenantId != userId && payment.LandlordId != userId)
             throw new UnauthorizedAccessException("Sem permissão para ver este pagamento.");
 
+        if (payment.Type == PaymentType.MonthlyRent && (payment.TenantId != userId ||
+            (payment.IdempotencyKey?.EndsWith("_voluntary") != true &&
+             await RentDisputePolicy.HeldPaymentAsync(_db, payment)))) return null;
+
         // Only return the client secret for payments that need 3DS authentication
         if (payment.Status != PaymentStatus.Pending)
             return null;
@@ -751,7 +786,7 @@ public class StripePaymentService : IStripePaymentService
             ?? throw new InvalidOperationException("Lease não encontrado.");
 
         // Check if user is the tenant, co-tenant, or landlord
-        var fullLease = await _db.Leases.AsNoTracking().FirstOrDefaultAsync(l => l.Id == leaseId);
+        var fullLease = await _db.Leases.AsNoTracking().Include(l => l.Disputes).FirstOrDefaultAsync(l => l.Id == leaseId);
         var isCoTenant = fullLease?.CoTenantId == userId;
 
         if (lease.TenantId != userId && !isCoTenant && lease.LandlordId != userId)
@@ -765,7 +800,12 @@ public class StripePaymentService : IStripePaymentService
         // Tenants (and co-tenants) must not see the platform fee / landlord net;
         // landlords keep them (feeds the landlord payments view).
         var includeFee = lease.LandlordId == userId;
-        return payments.Select(p => MapPaymentToDto(p, includeFee));
+        return payments.Select(p => MapPaymentToDto(p, includeFee) with
+        {
+            CollectionHeld = fullLease != null && p.Type == PaymentType.MonthlyRent &&
+                RentDisputePolicy.Held(fullLease, RentSchedule.DueDate(fullLease, RentSchedule.BillingPeriod(p))),
+            Voluntary = p.IdempotencyKey?.EndsWith("_voluntary") == true
+        });
     }
 
     public async Task<PaymentDto?> RetryMonthlyRentPaymentAsync(Guid leaseId, Guid userId)
@@ -784,6 +824,9 @@ public class StripePaymentService : IStripePaymentService
 
         if (recentPayment == null)
             return null; // No payment to retry
+
+        if (await RentDisputePolicy.HeldPaymentAsync(_db, recentPayment))
+            throw new InvalidOperationException("Cobrança suspensa. Consulta a contestação no arrendamento.");
 
         // Already succeeded — return it
         if (recentPayment.Status == PaymentStatus.Succeeded)
@@ -1020,6 +1063,9 @@ public class StripePaymentService : IStripePaymentService
 
         _logger.LogWarning("Pagamento {PaymentId} falhou para lease {LeaseId}: {Reason}", payment.Id, payment.LeaseId, failureMessage);
 
+        if (payment.IdempotencyKey?.EndsWith("_voluntary") == true ||
+            await RentDisputePolicy.HeldPaymentAsync(_db, payment)) return;
+
         // Schedule retry for monthly rent payments (not initial payments or refunds)
         if (payment.Type == PaymentType.MonthlyRent && payment.RetryAttempt < 3)
         {
@@ -1075,6 +1121,9 @@ public class StripePaymentService : IStripePaymentService
             _logger.LogInformation("Payment {PaymentId} already succeeded — ignoring requires_action webhook", payment.Id);
             return;
         }
+
+        if (payment.IdempotencyKey?.EndsWith("_voluntary") != true &&
+            await RentDisputePolicy.HeldPaymentAsync(_db, payment)) return;
 
         // Guard: if already in Pending, only send a reminder if >1 hour since last notification
         // (prevents notification spam from duplicate Stripe webhooks)
@@ -1221,6 +1270,9 @@ public class StripePaymentService : IStripePaymentService
 
         if (lease.LandlordId != userId)
             throw new UnauthorizedAccessException("Apenas o proprietário pode autorizar reembolso de caução.");
+
+        if (await RentDisputePolicy.PendingAsync(_db, leaseId))
+            throw new InvalidOperationException("Confirma a situação da contestação antes de movimentar a caução.");
 
         var initialPayment = await _db.Payments
             .FirstOrDefaultAsync(p => p.LeaseId == leaseId && p.Type == PaymentType.InitialPayment && p.Status == PaymentStatus.Succeeded)

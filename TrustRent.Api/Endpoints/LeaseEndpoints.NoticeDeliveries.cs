@@ -52,9 +52,15 @@ public static partial class LeaseEndpoints
             }).ToListAsync(ct);
         var renewals = await db.LeaseRenewalNotifications.AsNoTracking()
             .Where(n => n.LeaseId == leaseId && !n.Processed)
-            .Select(n => new { n.Id, n.Outcome, n.DisputedAt }).ToListAsync(ct);
+            .Select(n => new { n.Id, n.Outcome, n.DisputedAt,
+                Retired = db.LeaseDisputes.Any(d => d.DecisionId == n.Id && d.Resolution == "Continue" && d.OpenedById == actor)
+            }).ToListAsync(ct);
+        lease.Disputes = await db.LeaseDisputes.AsNoTracking().Where(d => d.LeaseId == leaseId)
+            .OrderByDescending(d => d.OpenedAt).ToListAsync(ct);
         return Results.Ok(new
         {
+            Disputes = DisputeSummary(lease, actor),
+            VoluntaryPayments = await RentDisputePolicy.OffersAsync(db, lease, actor, LeaseDecisionPolicy.Today),
             NoticeDeliveryRules.Methods,
             RecipientDeclaration = NoticeDeliveryRules.SingleRecipient,
             Terminations = terminations, Renewals = renewals,
@@ -106,8 +112,10 @@ public static partial class LeaseEndpoints
             latest.DeliveredContent.Trim() == content.Trim() && latest.RecipientDeclaration == input.RecipientDeclaration)
             return Results.Conflict(new { error = "Esta entrega já está registada." });
 
+        db.Attach(log);
         var delivery = new NoticeDelivery
         {
+            Communication = log,
             CommunicationId = logId, ActorId = actor, RecipientId = log.RecipientId,
             Revision = input.ExpectedRevision + 1, RecordedAt = now, ServedOn = input.ServedOn,
             Method = input.Method!, Reference = reference, DeliveredContent = content,
@@ -120,11 +128,27 @@ public static partial class LeaseEndpoints
             var renewal = await db.LeaseRenewalNotifications.SingleOrDefaultAsync(n => n.Id == renewalId && n.LeaseId == leaseId, ct);
             if (renewal != null && !renewal.Processed)
                 renewal.DecisionVersion = Guid.NewGuid();
+            if (renewal?.DisputedAt != null)
+            {
+                var dispute = await db.LeaseDisputes.SingleOrDefaultAsync(d => d.DecisionId == renewalId && d.ResolvedAt == null, ct);
+                if (dispute != null) ResetDisputeProposal(dispute);
+            }
         }
         if (log.TerminationRequestId is Guid exitId && log.CommunicationType == "EarlyTerminationNotice")
         {
             var exit = await db.LeaseTerminationRequests.SingleOrDefaultAsync(r => r.Id == exitId && r.LeaseId == leaseId, ct);
             if (exit?.Status == "Pending") exit.DecisionVersion = Guid.NewGuid();
+            if (exit?.DisputedAt != null)
+            {
+                var dispute = await db.LeaseDisputes.SingleOrDefaultAsync(d => d.DecisionId == exitId && d.ResolvedAt == null, ct);
+                if (dispute != null)
+                {
+                    if (LeaseDecisionPolicy.Today <= exit.ProposedTerminationDate.Date)
+                        dispute.HoldFrom = await LeaseDecisionPolicy.SupportedExitAsync(db, lease, exit, delivery)
+                            ? exit.ProposedTerminationDate.Date.AddDays(1) : null;
+                    ResetDisputeProposal(dispute);
+                }
+            }
         }
 
         RentIncreaseRequest? change = null;
@@ -205,6 +229,10 @@ public static partial class LeaseEndpoints
         if (actor != lease.LandlordId && actor != lease.TenantId) return Results.Forbid();
         if (lease.Status != LeaseStatus.Active) return Results.Conflict();
         var now = DateTime.UtcNow;
+        var dispute = new LeaseDispute
+        {
+            LeaseId = leaseId, DecisionId = id, OpenedById = actor, OpenedAt = now, Kind = "Renewal"
+        };
         if (kind == "renewal")
         {
             var renewal = await db.LeaseRenewalNotifications.SingleOrDefaultAsync(n => n.Id == id && n.LeaseId == leaseId, ct);
@@ -213,6 +241,11 @@ public static partial class LeaseEndpoints
             if (!await db.NoticeDeliveries.AnyAsync(d => d.Communication.RenewalNotificationId == id &&
                 d.Communication.LeaseId == leaseId && d.Communication.CommunicationType == "NonRenewalResponse" &&
                 d.RecipientId == actor, ct)) return Results.Forbid();
+            if ((actor == lease.LandlordId ? renewal.TenantResponse : renewal.LandlordResponse) != "Cancel")
+                return Results.Conflict();
+            if (await db.LeaseDisputes.AnyAsync(d => d.DecisionId == id && d.Resolution == "Continue" &&
+                    d.OpenedById == actor, ct)) return Results.Conflict();
+            dispute.HoldFrom = lease.EndDate.Date;
             renewal.DisputedAt = now;
             renewal.DisputedById = actor;
             renewal.DecisionVersion = Guid.NewGuid();
@@ -224,11 +257,15 @@ public static partial class LeaseEndpoints
             if (exit.DisputedAt != null || exit.Status is not ("Pending" or "NeedsReview")) return Results.Conflict();
             if (actor != (exit.TerminationType == "EarlyTermination" ? lease.LandlordId : lease.TenantId))
                 return Results.Forbid();
+            dispute.Kind = exit.TerminationType;
+            if (await LeaseDecisionPolicy.SupportedExitAsync(db, lease, exit))
+                dispute.HoldFrom = exit.ProposedTerminationDate.Date.AddDays(1);
             exit.DisputedAt = now;
             exit.DisputedById = actor;
             exit.DecisionVersion = Guid.NewGuid();
         }
         else return Results.NotFound();
+        db.LeaseDisputes.Add(dispute);
         db.LeaseHistories.Add(new LeaseHistory
         {
             LeaseId = leaseId, ActorId = actor, Action = "NoticeDisputed",
@@ -236,6 +273,9 @@ public static partial class LeaseEndpoints
         });
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateConcurrencyException) { return StaleDelivery(); }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_LeaseDisputes_DecisionId" })
+        { return StaleDelivery(); }
         var other = actor == lease.LandlordId ? lease.TenantId : lease.LandlordId;
         try
         {

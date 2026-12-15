@@ -717,6 +717,7 @@ public partial class LeaseEndpointsIntegrationTests
                     }).Build()));
             builder.Services.AddSingleton(leaseService.Object);
             builder.Services.AddSingleton(arrearsService.Object);
+            builder.Services.AddSingleton(Mock.Of<IStripePaymentService>());
             builder.Services.AddSingleton(Mock.Of<IGuarantorService>());
             builder.Services.AddSingleton(Mock.Of<INotificationService>());
             builder.Services.AddSingleton(Mock.Of<IEmailService>());

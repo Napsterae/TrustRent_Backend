@@ -61,6 +61,69 @@ public class StripePaymentServiceTests
         return (service, context);
     }
 
+    [Fact]
+    public async Task HeldRent_SkipsAutomaticAttemptsAndRequiresExactVoluntaryPayment()
+    {
+        var (_, context) = CreateService();
+        using var db = context;
+        var today = LeaseDecisionPolicy.Today;
+        var due = today.AddDays(1 - today.Day);
+        var lease = new Lease
+        {
+            Id = Guid.NewGuid(), TenantId = Guid.NewGuid(), PropertyId = Guid.NewGuid(), LandlordId = Guid.NewGuid(),
+            StartDate = due.AddYears(-1), EndDate = due.AddYears(1), MonthlyRent = 800m,
+            Status = TrustRent.Shared.Models.LeaseStatus.Active
+        };
+        var item = new LeaseDispute { LeaseId = lease.Id, HoldFrom = due };
+        db.AddRange(lease, item, new TenantPaymentMethod
+        {
+            Id = Guid.NewGuid(), UserId = lease.TenantId, IsDefault = true, StripePaymentMethodId = "pm_test"
+        });
+        await db.SaveChangesAsync();
+        var user = new Mock<TrustRent.Modules.Identity.Contracts.Interfaces.IUserService>();
+        user.Setup(x => x.GetProfileAsync(lease.TenantId)).ReturnsAsync(new TrustRent.Modules.Identity.Models.User
+            { Id = lease.TenantId, StripeCustomerId = "cus_test" });
+        _stripeAccountMock.Setup(x => x.GetAccountForPropertyAsync(lease.PropertyId)).ReturnsAsync(
+            new StripeAccountDto(Guid.NewGuid(), lease.LandlordId, lease.PropertyId, "acct_test", true, true, true, true, DateTime.UtcNow));
+        _leaseAccessMock.Setup(x => x.GetLeaseAccessContextAsync(lease.Id)).ReturnsAsync(
+            new LeaseAccessContext { LeaseId = lease.Id, LandlordId = lease.LandlordId });
+        var service = new TestableStripePaymentService(db, _leaseAccessMock.Object, _leaseActivationMock.Object,
+            _stripeAccountMock.Object, _notificationMock.Object, new ConfigurationBuilder().Build(),
+            Mock.Of<ILogger<StripePaymentService>>(), _backgroundJobMock.Object, userService: user.Object);
+        var calls = 0;
+        service.SetCreateFunc((options, key) =>
+        {
+            calls++;
+            Assert.Equal(80000L, options.Amount);
+            Assert.Equal(3000L, options.ApplicationFeeAmount);
+            Assert.EndsWith("_voluntary", key.IdempotencyKey);
+            return Task.FromResult(new PaymentIntent { Id = "pi_voluntary", Status = "processing" });
+        });
+
+        Assert.Null(await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, due));
+        Assert.Null(await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, due, 2, 800m));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RefundDepositAsync(lease.Id, 100m, lease.LandlordId));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.PayHeldRentAsync(lease.Id, lease.TenantId, due, 799m));
+        Assert.Equal(0, calls);
+        Assert.NotNull(await service.PayHeldRentAsync(lease.Id, lease.TenantId, due, 800m));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.PayHeldRentAsync(lease.Id, lease.TenantId, due, 800m));
+        await service.HandlePaymentFailedAsync("pi_voluntary", "declined");
+        Assert.Empty(_backgroundJobMock.Invocations);
+        Assert.Equal(1, calls);
+        // A replay of the failed confirmation cannot charge again. A new offer requires fresh consent.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.PayHeldRentAsync(lease.Id, lease.TenantId, due, 800m));
+        var refreshed = Assert.Single(await RentDisputePolicy.OffersAsync(db, lease, lease.TenantId, today));
+        Assert.Equal(1, refreshed.PreviousAttempts);
+        var row = await db.Payments.SingleAsync();
+        row.IdempotencyKey = $"rent_{lease.Id}_{lease.TenantId}_{due:yyyy-MM}";
+        row.Status = PaymentStatus.Processing;
+        await db.SaveChangesAsync();
+        await service.HandlePaymentFailedAsync("pi_voluntary", "declined");
+        Assert.Empty(_backgroundJobMock.Invocations);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RetryMonthlyRentPaymentAsync(lease.Id, lease.TenantId));
+        Assert.True(Assert.Single(await service.GetPaymentsByLeaseAsync(lease.Id, lease.LandlordId)).CollectionHeld);
+    }
+
     // --- GetInitialPaymentBreakdownAsync ---
 
     [Fact]

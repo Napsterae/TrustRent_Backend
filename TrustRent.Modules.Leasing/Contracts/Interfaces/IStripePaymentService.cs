@@ -19,6 +19,7 @@ public interface IStripePaymentService
     Task<PaymentBreakdownDto> GetInitialPaymentBreakdownAsync(Guid leaseId, Guid userId);
     Task<PaymentClientSecretDto> CreateInitialPaymentAsync(Guid leaseId, Guid tenantId, string? paymentMethodId);
     Task<PaymentDto?> CreateMonthlyRentPaymentAsync(Guid leaseId, Guid tenantId, DateTime billingPeriod, int attempt = 0, decimal? customAmount = null);
+    Task<PaymentDto?> PayHeldRentAsync(Guid leaseId, Guid userId, DateTime dueDate, decimal confirmedAmount, int previousAttempts = 0);
     Task<PaymentDto?> RetryMonthlyRentPaymentAsync(Guid leaseId, Guid userId);
     Task<PaymentDto?> GetPaymentByIdAsync(Guid paymentId, Guid userId);
     Task<IEnumerable<PaymentDto>> GetPaymentsByLeaseAsync(Guid leaseId, Guid userId);

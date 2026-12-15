@@ -42,7 +42,9 @@ public static class LeaseDecisionPolicy
     public static async Task<NoticeDelivery?> OppositionAsync(LeasingDbContext db, Guid renewalId, Guid sender) =>
         await db.NoticeDeliveries.AsNoTracking().Include(d => d.Communication)
             .Where(d => d.Communication.RenewalNotificationId == renewalId &&
-                d.Communication.CommunicationType == "NonRenewalResponse" && d.Communication.SenderId == sender)
+                d.Communication.CommunicationType == "NonRenewalResponse" && d.Communication.SenderId == sender &&
+                !db.LeaseDisputes.Any(c => c.DecisionId == renewalId && c.Resolution == "Continue" &&
+                    c.OpenedById == d.RecipientId))
             .OrderByDescending(d => d.Revision).FirstOrDefaultAsync();
 
     public static bool Timely(Lease lease, LeaseRenewalNotification renewal, NoticeDelivery delivery, bool landlord)
@@ -74,17 +76,23 @@ public static class LeaseDecisionPolicy
             && Timely(lease, renewal, delivery, true);
     }
 
-    public static async Task<bool> EligibleExitAsync(LeasingDbContext db, Lease lease, LeaseTerminationRequest request)
+    public static async Task<bool> EligibleExitAsync(LeasingDbContext db, Lease lease, LeaseTerminationRequest request) =>
+        !request.DisputedAt.HasValue && await SupportedExitAsync(db, lease, request);
+
+    public static async Task<bool> SupportedExitAsync(LeasingDbContext db, Lease lease, LeaseTerminationRequest request,
+        NoticeDelivery? incoming = null)
     {
-        if (request.TerminationType != "EarlyTermination" || request.DisputedAt.HasValue ||
+        if (request.TerminationType != "EarlyTermination" ||
             request.RequestedById != lease.TenantId || request.LeaseId != lease.Id ||
             request.ProposedTerminationDate.Date != LeaseValidator.MonthEnd(request.ProposedTerminationDate) ||
             (!lease.IsOpenEnded && request.ProposedTerminationDate.Date >= lease.EndDate.Date)) return false;
-        var delivery = await db.NoticeDeliveries.AsNoTracking().Include(d => d.Communication)
+        var delivery = incoming ?? await db.NoticeDeliveries.AsNoTracking().Include(d => d.Communication)
             .Where(d => d.Communication.TerminationRequestId == request.Id &&
                         d.Communication.CommunicationType == "EarlyTerminationNotice")
             .OrderByDescending(d => d.Revision).FirstOrDefaultAsync();
-        if (delivery == null || !Supported(lease, delivery, ExitText(lease, request.ProposedTerminationDate))
+        if (delivery == null || delivery.Communication.TerminationRequestId != request.Id ||
+            delivery.Communication.CommunicationType != "EarlyTerminationNotice" ||
+            !Supported(lease, delivery, ExitText(lease, request.ProposedTerminationDate))
             || NoticeDeliveryRules.LocalDate(delivery.RecordedAt) > DateOnly.FromDateTime(request.ProposedTerminationDate)
             || delivery.Communication.SentAt < request.RequestedAt) return false;
         var served = delivery.ServedOn.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);

@@ -51,14 +51,14 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
         // Collect rent on the same day-of-month as lease start date.
         // Handle months with fewer days: a lease starting on the 31st collects on the
         // last day of shorter months (e.g. Feb 28/29, Apr 30).
-        var dueLeases = await _db.Leases.AsNoTracking()
+        var dueLeases = await _db.Leases.AsNoTracking().Include(l => l.Disputes)
             .Where(l => l.Status == LeaseStatus.Active
                 && l.EndDate > today)
             .ToListAsync();
 
         // Filter in-memory for the day-of-month match with edge-case handling
         var dueToday = dueLeases.Where(l => RentSchedule.IsBillable(l, today)
-            && RentSchedule.DueDate(l, today) == today).ToList();
+            && !RentDisputePolicy.Held(l, today) && RentSchedule.DueDate(l, today) == today).ToList();
 
         _logger.LogInformation("Found {Count} leases due for rent collection (of {Total} active leases)",
             dueToday.Count, dueLeases.Count);

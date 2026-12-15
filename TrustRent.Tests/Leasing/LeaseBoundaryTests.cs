@@ -73,6 +73,7 @@ public class LeaseBoundaryTests
     [Theory]
     [InlineData(true, "valid", "NonRenewed")]
     [InlineData(false, "valid", "NonRenewed")]
+    [InlineData(true, "retired", "Renewed")]
     [InlineData(true, "click", "Renewed")]
     [InlineData(false, "click", "Renewed")]
     [InlineData(false, "silent", "Renewed")]
@@ -99,6 +100,9 @@ public class LeaseBoundaryTests
             DisputedAt = scenario == "disputed" ? End.AddDays(-5) : null
         };
         db.AddRange(lease, notice);
+        if (scenario == "retired")
+            db.Add(new LeaseDispute { DecisionId = notice.Id, OpenedById = lease.TenantId, LeaseId = lease.Id,
+                ResolvedAt = End.AddDays(-1), Resolution = "Continue" });
         if (scenario is not ("silent" or "click"))
             Serve(db, lease, End.AddDays((landlord ? -120 : -90) + (scenario == "late" ? 1 : 0)),
                 landlord, notice, confirmed: scenario != "unconfirmed",
@@ -180,6 +184,8 @@ public class LeaseBoundaryTests
     [InlineData(true, 120, false, true)]
     [InlineData(true, 119, false, false)]
     [InlineData(true, 120, true, false)]
+    [InlineData(true, 119, true, false)]
+    [InlineData(false, 120, true, false)]
     public async Task TenantExit_UsesServiceAndOnlyEndsAfterLastDay(bool open, int days, bool dispute, bool valid)
     {
         await using var db = Context();
@@ -197,12 +203,18 @@ public class LeaseBoundaryTests
             ProposedTerminationDate = end, TerminationType = "EarlyTermination", DisputedAt = dispute ? end.AddDays(-1) : null
         };
         db.AddRange(lease, request);
+        if (dispute) db.Add(new LeaseDispute { DecisionId = request.Id, LeaseId = lease.Id, Kind = "EarlyTermination" });
         Serve(db, lease, end.AddDays(-days), false, exit: request);
         await db.SaveChangesAsync();
         await Job(db).ProcessAsync(end);
         Assert.Equal(LeaseStatus.Active, lease.Status);
         await Job(db).ProcessAsync(end.AddDays(1));
         await Job(db).ProcessAsync(end.AddDays(1));
+        if (dispute)
+        {
+            var held = Assert.Single(await db.LeaseDisputes.ToListAsync());
+            Assert.Equal(days >= 120 ? end.AddDays(1) : (DateTime?)null, held.HoldFrom);
+        }
         Assert.Equal(valid ? "Completed" : "NeedsReview", request.Status);
         Assert.Equal(valid ? LeaseStatus.TerminatedEarly : LeaseStatus.Active, lease.Status);
         Assert.Equal(valid ? 2 : 0, await db.LegalCommunicationLogs.CountAsync(l => l.CommunicationType == "EarlyTerminationCompleted"));

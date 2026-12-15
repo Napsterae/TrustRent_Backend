@@ -14,6 +14,7 @@ public class LeasingDbContext : DbContext
     public DbSet<StripeAccount> StripeAccounts { get; set; }
     public DbSet<TenantPaymentMethod> TenantPaymentMethods { get; set; }
     public DbSet<Lease> Leases { get; set; }
+    public DbSet<LeaseDispute> LeaseDisputes { get; set; }
     public DbSet<LeaseHistory> LeaseHistories { get; set; }
     public DbSet<Review> Reviews { get; set; }
     public DbSet<LeaseRenewalNotification> LeaseRenewalNotifications { get; set; }
@@ -27,6 +28,13 @@ public class LeasingDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("leasing");
+
+        modelBuilder.Entity<LeaseDispute>(b =>
+        {
+            b.HasOne<Lease>().WithMany(l => l.Disputes).HasForeignKey(d => d.LeaseId);
+            b.Property(d => d.Version).IsConcurrencyToken();
+            b.HasIndex(d => d.DecisionId).IsUnique().HasFilter("\"ResolvedAt\" IS NULL");
+        });
 
         // Ticket entity configuration
         modelBuilder.Entity<Ticket>(builder =>

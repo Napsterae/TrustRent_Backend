@@ -126,6 +126,9 @@ public static class AdminLeasingEndpoints
                     x.TenantSignatureVerified,
                     Status = x.Status.ToString(),
                     x.CreatedAt,
+                    Disputes = x.Disputes.OrderByDescending(d => d.OpenedAt)
+                        .Select(d => new { d.Id, d.Kind, d.OpenedAt, d.HoldFrom, d.Proposal, d.ReferredAt,
+                            d.Resolution, d.ResolvedAt }).ToList(),
                     RenewalDecisions = db.LeaseRenewalNotifications.Where(n => n.LeaseId == x.Id)
                         .OrderByDescending(n => n.NotifiedAt)
                         .Select(n => new { n.Id, n.TermEnd, n.Outcome, n.DisputedAt, n.Processed,
@@ -277,7 +280,7 @@ public static class AdminLeasingEndpoints
         leases.MapGet("/overdue", async (LeasingDbContext db, [FromServices] IArrearsService arrearsService) =>
         {
             var today = DateTime.UtcNow.Date;
-            var activeLeases = await db.Leases
+            var activeLeases = await db.Leases.Include(l => l.Disputes)
                 .Where(l => l.Status == LeaseStatus.Active && l.EndDate > today)
                 .ToListAsync();
 

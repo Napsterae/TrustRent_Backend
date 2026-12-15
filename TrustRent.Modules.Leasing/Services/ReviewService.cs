@@ -64,7 +64,8 @@ public class ReviewService : IReviewService
         var pairedReview = await _db.Reviews
             .FirstOrDefaultAsync(r => r.PairId == request.PairId && r.Id != review.Id);
 
-        if (pairedReview?.Status == ReviewStatus.Submitted)
+        if (pairedReview?.Status == ReviewStatus.Submitted &&
+            !(review.LeaseId is Guid leaseId && await RentDisputePolicy.PendingAsync(_db, leaseId)))
         {
             // Both submitted — publish both
             review.Status = ReviewStatus.Published;
@@ -192,6 +193,7 @@ public class ReviewService : IReviewService
 
     public async Task CreateLeaseReviewPairAsync(Guid leaseId)
     {
+        if (await RentDisputePolicy.PendingAsync(_db, leaseId)) return;
         var lease = await _db.Leases.FindAsync(leaseId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
 
@@ -357,6 +359,9 @@ public class ReviewService : IReviewService
             var pair = await _db.Reviews
                 .Where(r => r.PairId == pairId)
                 .ToListAsync();
+
+            if (pair.FirstOrDefault()?.LeaseId is Guid leaseId && await RentDisputePolicy.PendingAsync(_db, leaseId))
+                continue;
 
             foreach (var review in pair)
             {

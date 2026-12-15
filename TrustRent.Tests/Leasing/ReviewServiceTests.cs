@@ -96,6 +96,29 @@ public class ReviewServiceTests
     }
 
     [Fact]
+    public async Task LeaseDispute_SuspendsTrustPublicationUntilResolution()
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var item = new LeaseDispute { LeaseId = Guid.NewGuid(), HoldFrom = DateTime.UtcNow.Date };
+        var review = new Review
+        {
+            Id = Guid.NewGuid(), PairId = Guid.NewGuid(), LeaseId = item.LeaseId,
+            ReviewedUserId = Guid.NewGuid(), Type = ReviewType.LeaseReview, Rating = 1,
+            Status = ReviewStatus.Submitted, ExpiresAt = DateTime.UtcNow.AddDays(-1)
+        };
+        db.AddRange(item, review);
+        await db.SaveChangesAsync();
+        await service.ProcessExpiredReviewsAsync();
+        Assert.Equal(ReviewStatus.Submitted, review.Status);
+        _userServiceMock.Verify(s => s.UpdateTrustScoreAsync(It.IsAny<Guid>(), It.IsAny<int>()), Times.Never);
+        item.ResolvedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        await service.ProcessExpiredReviewsAsync();
+        Assert.Equal(ReviewStatus.Published, review.Status);
+    }
+
+    [Fact]
     public async Task ProcessExpiredReviewsAsync_PublishesSubmittedReviewsAndNotifiesReviewedUser()
     {
         var (service, context) = CreateService();

@@ -56,6 +56,16 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
         if (!eligible || await db.LeaseTerminationRequests.AnyAsync(r => r.LeaseId == lease.Id &&
                 r.Id != request.Id && (r.Status == "Pending" || r.Status == "NeedsReview")))
         {
+            if (request.DisputedAt.HasValue && await LeaseDecisionPolicy.SupportedExitAsync(db, lease, request))
+            {
+                // A recipient can contest the notice before the sender records service.
+                var dispute = await db.LeaseDisputes.SingleOrDefaultAsync(d => d.DecisionId == id && d.ResolvedAt == null);
+                if (dispute != null && dispute.HoldFrom == null)
+                {
+                    dispute.HoldFrom = request.ProposedTerminationDate.Date.AddDays(1);
+                    dispute.Version = Guid.NewGuid();
+                }
+            }
             request.Status = "NeedsReview";
             request.ProcessedByNote = "Verificar o fundamento, os destinatários, a entrega e os prazos.";
             await db.SaveChangesAsync();
@@ -82,6 +92,9 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
         var lease = await db.Leases.SingleOrDefaultAsync(l => l.Id == id && l.Status == LeaseStatus.Active &&
             l.EndDate == end && l.LeaseRegime != LeaseRegime.OpenEnded);
         if (lease == null) return;
+        // Avoid extending a term past an unresolved, otherwise supported earlier exit.
+        if (await db.LeaseDisputes.AnyAsync(d => d.LeaseId == id && d.Kind == "EarlyTermination" &&
+            d.ResolvedAt == null && d.HoldFrom <= end)) return;
         var notice = await db.LeaseRenewalNotifications.Where(n => n.LeaseId == lease.Id &&
                 (n.TermEnd == lease.EndDate || n.TermEnd == null && !n.Processed))
             .OrderByDescending(n => n.TermEnd.HasValue).ThenByDescending(n => n.NotifiedAt).FirstOrDefaultAsync();

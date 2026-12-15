@@ -22,7 +22,9 @@ public record PaymentDto(
     string? StripePaymentIntentId,
     int RetryAttempt,
     DateTime? UpdatedAt,
-    string? BillingPeriod
+    string? BillingPeriod,
+    bool CollectionHeld = false,
+    bool Voluntary = false
 );
 
 // PlatformFee/LandlordReceives are role-filtered: null for tenant callers,

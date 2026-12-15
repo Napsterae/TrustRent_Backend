@@ -111,6 +111,30 @@ public class ArrearsServiceTests
     // ===================================================================
 
     [Fact]
+    public async Task HeldDates_ExcludeOnlyCoveredRentFromDebtPenaltiesAndRepeatedDelay()
+    {
+        using var db = CreateContext();
+        var service = CreateService(db);
+        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var lease = CreateActiveLease(start);
+        var item = new LeaseDispute { HoldFrom = start.AddMonths(3), LeaseId = lease.Id };
+        lease.Disputes.Add(item);
+        db.Add(lease);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var day = start.AddMonths(5).AddDays(10);
+        var ledger = service.ComputeLedger(lease, [], day);
+        Assert.Equal(1600m, ledger.TotalArrearsAmount);
+        Assert.Equal(320m, ledger.IndemnityAmount);
+        Assert.Equal(2, ledger.LateEvents12Months);
+        Assert.True(await RentDisputePolicy.HeldAsync(db, lease.Id, day));
+        item.ResolvedAt = start.AddMonths(4).AddDays(2);
+        Assert.Equal(2400m, service.ComputeLedger(lease, [], day).TotalArrearsAmount);
+        Assert.True(RentDisputePolicy.Held(lease, start.AddMonths(4)));
+        Assert.False(RentDisputePolicy.Held(lease, start.AddMonths(5)));
+    }
+
+    [Fact]
     public void ComputeLedger_Day8Unpaid_IsWithinGrace_NotLateAndZeroIndemnity()
     {
         using var db = CreateContext();
