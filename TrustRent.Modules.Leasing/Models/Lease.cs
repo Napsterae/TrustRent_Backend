@@ -6,6 +6,13 @@ namespace TrustRent.Modules.Leasing.Models;
 public class Lease
 {
     public Guid Id { get; set; }
+    public bool RequiresServiceActivation { get; set; }
+    public string? ServiceIntentId { get; set; }
+    public DateTime? ServiceAcceptedAt { get; set; }
+    public DateTime? ServicePaidAt { get; set; }
+    public string? ServiceTermsVersion { get; set; }
+    public DateTime? ManagementEndedAt { get; set; }
+    public Guid BillingVersion { get; set; }
     public Guid PropertyId { get; set; }
     public Guid TenantId { get; set; }
     public Guid LandlordId { get; set; }

@@ -316,14 +316,17 @@ public class LeaseServiceTests
         context.Dispose();
     }
 
-    [Fact]
-    public async Task ConfirmLeaseStartDateAsync_InformalLease_NotifiesCurrentSignerWhenAcceptanceFlowStarts()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfirmLeaseStartDateAsync_InformalLease_NotifiesCurrentSignerWhenAcceptanceFlowStarts(bool requiresActivation)
     {
         var (service, context) = CreateService();
         var landlordId = Guid.NewGuid();
         var tenantId = Guid.NewGuid();
         var lease = CreateTestLease(tenantId: tenantId, landlordId: landlordId, status: LeaseStatus.Pending);
         lease.ContractType = "Informal";
+        lease.RequiresServiceActivation = requiresActivation;
         lease.RentDeclarationId = Guid.NewGuid();
         lease.Signatures.Add(new LeaseSignature
         {
@@ -368,6 +371,16 @@ public class LeaseServiceTests
             StartDate = DateTime.UtcNow.AddDays(15)
         });
 
+        if (requiresActivation)
+        {
+            Assert.Equal(LeaseStatus.AwaitingServiceActivation.ToString(), result.Status);
+            Assert.Null(result.AgreementText);
+            lease.ServiceIntentId = "pi_activation";
+            lease.ServiceTermsVersion = ServicePricing.Version;
+            lease.ServiceAcceptedAt = DateTime.UtcNow;
+            await context.SaveChangesAsync();
+            result = await service.CompleteServiceActivationAsync(lease.Id, "pi_activation");
+        }
         Assert.Equal(LeaseStatus.AwaitingSignatures.ToString(), result.Status);
         Assert.Contains("não substitui o contrato", result.AgreementText);
         Assert.DoesNotContain(TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Clause, result.AgreementText);
@@ -383,7 +396,7 @@ public class LeaseServiceTests
             landlordId,
             "lease",
             It.IsAny<string>(),
-            lease.Id), Times.Once);
+            lease.Id), Times.Exactly(requiresActivation ? 2 : 1));
         _notificationMock.Verify(n => n.SendNotificationAsync(
             tenantId,
             "lease",
@@ -770,6 +783,16 @@ public class LeaseServiceTests
         Assert.Equal("Official", result.ContractType);
         var confirmed = await service.ConfirmLeaseStartDateAsync(result.Id, appCtx.TenantId,
             new ConfirmLeaseStartDateDto { StartDate = DateTime.UtcNow.AddDays(10) });
+        Assert.Equal("AwaitingServiceActivation", confirmed.Status);
+        _bgJobsMock.Verify(j => j.Create(It.IsAny<Hangfire.Common.Job>(), It.IsAny<Hangfire.States.IState>()), Times.Never);
+        var saved = await context.Leases.FindAsync(result.Id);
+        saved!.ServiceIntentId = "pi_platform";
+        saved.ServiceTermsVersion = ServicePricing.Version;
+        saved.ServiceAcceptedAt = DateTime.UtcNow;
+        await context.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CompleteServiceActivationAsync(result.Id, "wrong"));
+        confirmed = await service.CompleteServiceActivationAsync(result.Id, "pi_platform");
+        await service.CompleteServiceActivationAsync(result.Id, "pi_platform");
         Assert.Equal("GeneratingContract", confirmed.Status);
         Assert.Null(confirmed.AgreementText);
         _bgJobsMock.Verify(j => j.Create(It.Is<Hangfire.Common.Job>(job =>

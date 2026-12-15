@@ -104,6 +104,7 @@ public class LeaseService : ILeaseService
 
         var lease = new Lease
         {
+            RequiresServiceActivation = true,
             PropertyId = appContext.PropertyId,
             TenantId = appContext.TenantId,
             TenantNif = appContext.TenantNif,
@@ -256,6 +257,46 @@ public class LeaseService : ILeaseService
             Message = $"Data de início confirmada: {dto.StartDate:dd/MM/yyyy}, Duração: {durationLabel}."
         });
 
+        if (lease.RequiresServiceActivation)
+        {
+            lease.Status = LeaseStatus.AwaitingServiceActivation;
+            await _context.SaveChangesAsync();
+            await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.LeaseStartDateConfirmed,
+                userId, "Data confirmada", "O senhorio já pode ativar a gestão na WeKaza.");
+            await _notificationService.SendNotificationAsync(lease.LandlordId, "lease",
+                "Data confirmada. Ativa a gestão na candidatura para avançar.", lease.Id);
+            return lease.ToDto();
+        }
+
+        return await StartManagementAsync(lease, appContext, userId);
+    }
+
+    public async Task<LeaseDto> CompleteServiceActivationAsync(Guid leaseId, string verifiedIntentId)
+    {
+        var lease = await _context.Leases.Include(l => l.History).Include(l => l.Signatures)
+            .SingleAsync(l => l.Id == leaseId);
+        if (!lease.RequiresServiceActivation || string.IsNullOrEmpty(verifiedIntentId) ||
+            lease.ServiceIntentId != verifiedIntentId || lease.ServiceAcceptedAt == null ||
+            lease.ServiceTermsVersion != ServicePricing.Version)
+            throw new InvalidOperationException("Não foi possível confirmar a ativação.");
+        if (lease.ServicePaidAt.HasValue) return lease.ToDto();
+        if (lease.Status != LeaseStatus.AwaitingServiceActivation)
+            throw new InvalidOperationException("A ativação já não está pendente.");
+        var application = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId)
+            ?? throw new KeyNotFoundException("Candidatura não encontrada.");
+        LeaseValidator.ValidateDeclaration(lease, application);
+        lease.UpdatedAt = DateTime.UtcNow;
+        lease.ServicePaidAt = lease.UpdatedAt;
+        lease.History.Add(new LeaseHistory
+        {
+            LeaseId = lease.Id, ActorId = lease.LandlordId, Action = "ServiceActivated",
+            Message = "O senhorio ativou a gestão na WeKaza."
+        });
+        return await StartManagementAsync(lease, application, lease.LandlordId);
+    }
+
+    private async Task<LeaseDto> StartManagementAsync(Lease lease, TrustRent.Shared.Contracts.Interfaces.ApplicationContext appContext, Guid userId)
+    {
         // Generate contract if official (background job) or move to signatures
         if (lease.ContractType == "Official")
         {
@@ -270,8 +311,8 @@ public class LeaseService : ILeaseService
         await _context.SaveChangesAsync();
 
         var periodHistoryLabel = lease.IsOpenEnded
-            ? $"Data: {dto.StartDate:dd/MM/yyyy}, Duração indeterminada (sem prazo)"
-            : $"Data: {dto.StartDate:dd/MM/yyyy}, Fim: {lease.EndDate:dd/MM/yyyy}";
+            ? $"Data: {lease.StartDate:dd/MM/yyyy}, Duração indeterminada (sem prazo)"
+            : $"Data: {lease.StartDate:dd/MM/yyyy}, Fim: {lease.EndDate:dd/MM/yyyy}";
 
         if (lease.ContractType == "Official")
         {
@@ -687,6 +728,16 @@ public class LeaseService : ILeaseService
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
 
         LeaseValidator.ValidateCancel(lease, userId);
+        if (lease.Status == LeaseStatus.AwaitingServiceActivation && lease.ServiceIntentId != null)
+        {
+            // Invalidate any checkout already open in another tab before releasing the application.
+            var intents = new Stripe.PaymentIntentService();
+            var intent = await intents.GetAsync(lease.ServiceIntentId);
+            if (intent.Status is "succeeded" or "processing")
+                throw new InvalidOperationException("Confirma o pagamento da ativação antes de cancelar.");
+            if (intent.Status != "canceled")
+                await intents.CancelAsync(intent.Id);
+        }
 
         lease.Status = LeaseStatus.Cancelled;
         lease.UpdatedAt = DateTime.UtcNow;

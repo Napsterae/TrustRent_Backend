@@ -39,6 +39,9 @@ public record PaymentBreakdownDto(
     decimal? LandlordReceives
 );
 
+public record ServicePricingDto(string Version, decimal SetupFee, decimal MonthlyFee, decimal MonthlyDiscount,
+    decimal Used, decimal Reserved, decimal Available, DateTime? PaidAt, DateTime? EndedAt);
+
 public record CreatePaymentDto(
     string? PaymentMethodId,
     bool SavePaymentMethod

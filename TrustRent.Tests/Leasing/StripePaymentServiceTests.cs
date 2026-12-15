@@ -62,7 +62,97 @@ public class StripePaymentServiceTests
     }
 
     [Fact]
-    public async Task HeldRent_SkipsAutomaticAttemptsAndRequiresExactVoluntaryPayment()
+    public async Task Activation_RequiresLandlordAndCurrentConsentAndVerifiedPlatformPayment()
+    {
+        var (_, db) = CreateService();
+        using var context = db;
+        var lease = new Lease
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), TenantId = Guid.NewGuid(),
+            Status = TrustRent.Shared.Models.LeaseStatus.AwaitingServiceActivation, RequiresServiceActivation = true
+        };
+        db.Add(lease);
+        await db.SaveChangesAsync();
+        var activation = new Mock<ILeaseService>();
+        var service = new TestableStripePaymentService(db, _leaseAccessMock.Object, _leaseActivationMock.Object,
+            _stripeAccountMock.Object, _notificationMock.Object, new ConfigurationBuilder().Build(),
+            Mock.Of<ILogger<StripePaymentService>>(), _backgroundJobMock.Object, leaseService: activation.Object);
+        var intent = new PaymentIntent { Id = "pi_activation", Status = "requires_payment_method", Currency = "eur" };
+        var calls = 0;
+        service.SetCreateFunc((options, request) =>
+        {
+            calls++;
+            Assert.Equal(6000L, options.Amount);
+            Assert.Equal("eur", options.Currency);
+            Assert.Null(options.TransferData);
+            Assert.Null(options.ApplicationFeeAmount);
+            Assert.Contains(lease.Id.ToString(), request.IdempotencyKey);
+            intent.Metadata = options.Metadata;
+            return Task.FromResult(intent);
+        });
+        service.SetGetResult(intent);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.BeginActivationAsync(lease.Id, lease.TenantId, ServicePricing.Version));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.BeginActivationAsync(lease.Id, lease.LandlordId, "old"));
+        for (var i = 0; i < 2; i++)
+            await service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.Version);
+        Assert.Equal(1, calls);
+        Assert.NotNull(lease.ServiceAcceptedAt);
+        Assert.False(await service.ConfirmActivationAsync(lease.Id, lease.LandlordId));
+        intent.Status = "succeeded";
+        intent.AmountReceived = 5999;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ConfirmActivationAsync(lease.Id, lease.LandlordId));
+        activation.VerifyNoOtherCalls();
+        intent.AmountReceived = 6000;
+        await service.HandlePaymentSucceededAsync(intent.Id);
+        activation.Verify(x => x.CompleteServiceActivationAsync(lease.Id, intent.Id), Times.Once);
+        Assert.Empty(db.Payments);
+    }
+
+    [Fact]
+    public async Task Credit_ExcludesInitialAndAdvanceRent_ReservesOnlyOnceAndCapsAtSixty()
+    {
+        var (_, db) = CreateService();
+        using var context = db;
+        var month = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var lease = new Lease { Id = Guid.NewGuid(), TenantId = Guid.NewGuid(), ServicePaidAt = month };
+        Payment Entry(int index, PaymentStatus status) => new()
+        {
+            LeaseId = lease.Id, TenantId = lease.TenantId, StripePaymentIntentId = $"pi_credit_{index}",
+            Type = PaymentType.MonthlyRent, ActivationDiscount = 5, CreatedAt = month.AddMonths(index), Status = status
+        };
+        var initial = Entry(-1, PaymentStatus.Succeeded);
+        initial.Type = PaymentType.InitialPayment;
+        initial.AdvanceRentAmount = 1600;
+        initial.DepositAmount = 800;
+        db.AddRange(initial, Entry(-2, PaymentStatus.Failed), Entry(-3, PaymentStatus.Refunded));
+        await db.SaveChangesAsync();
+        Assert.Equal(new ServicePricing.Balance(0, 0, 60), await ServicePricing.BalanceAsync(db, lease));
+        lease.CoTenantId = Guid.NewGuid();
+        lease.TenantSharePercentage = 33.3m;
+        Assert.Equal(1.67m, await ServicePricing.ReserveMonthlyAsync(db, lease, lease.TenantId, month));
+        Assert.Equal(3.33m, await ServicePricing.ReserveMonthlyAsync(db, lease, lease.CoTenantId.Value, month));
+        lease.CoTenantId = null;
+        for (var i = 0; i < 12; i++)
+        {
+            Assert.Equal(5m, await ServicePricing.ReserveMonthlyAsync(db, lease, lease.TenantId, month.AddMonths(i)));
+            var row = Entry(i, PaymentStatus.Processing);
+            db.Add(row);
+            await db.SaveChangesAsync();
+            Assert.Equal(0m, await ServicePricing.ReserveMonthlyAsync(db, lease, lease.TenantId, month.AddMonths(i)));
+            Assert.Equal(5m, (await ServicePricing.BalanceAsync(db, lease)).Reserved);
+            row.Status = PaymentStatus.Succeeded;
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(0m, await ServicePricing.ReserveMonthlyAsync(db, lease, lease.TenantId, month.AddMonths(12)));
+        Assert.Equal(new ServicePricing.Balance(60, 0, 0), await ServicePricing.BalanceAsync(db, lease));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HeldRent_SkipsAutomaticAttemptsAndRequiresExactVoluntaryPayment(bool activated)
     {
         var (_, context) = CreateService();
         using var db = context;
@@ -71,7 +161,7 @@ public class StripePaymentServiceTests
         var lease = new Lease
         {
             Id = Guid.NewGuid(), TenantId = Guid.NewGuid(), PropertyId = Guid.NewGuid(), LandlordId = Guid.NewGuid(),
-            StartDate = due.AddYears(-1), EndDate = due.AddYears(1), MonthlyRent = 800m,
+            ServicePaidAt = activated ? due.AddYears(-1) : null, StartDate = due.AddYears(-1), EndDate = due.AddYears(1), MonthlyRent = 800m,
             Status = TrustRent.Shared.Models.LeaseStatus.Active
         };
         var item = new LeaseDispute { LeaseId = lease.Id, HoldFrom = due };
@@ -95,7 +185,7 @@ public class StripePaymentServiceTests
         {
             calls++;
             Assert.Equal(80000L, options.Amount);
-            Assert.Equal(3000L, options.ApplicationFeeAmount);
+            Assert.Equal(activated ? 2500L : 3000L, options.ApplicationFeeAmount);
             Assert.EndsWith("_voluntary", key.IdempotencyKey);
             return Task.FromResult(new PaymentIntent { Id = "pi_voluntary", Status = "processing" });
         });

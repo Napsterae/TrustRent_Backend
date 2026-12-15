@@ -22,7 +22,7 @@ using TrustRent.Shared.Models;
 
 namespace TrustRent.Modules.Leasing.Services;
 
-public class StripePaymentService : IStripePaymentService
+public partial class StripePaymentService : IStripePaymentService
 {
     private readonly LeasingDbContext _db;
     private readonly ILeaseAccessService _leaseAccessService;
@@ -50,8 +50,10 @@ public class StripePaymentService : IStripePaymentService
         ICommunicationContentService? communicationContentService = null,
         IEmailService? emailService = null,
         IUserService? userService = null,
-        ICatalogAccessService? catalogAccess = null)
+        ICatalogAccessService? catalogAccess = null,
+        ILeaseService? leaseService = null)
     {
+        _leaseService = leaseService;
         _db = db;
         _leaseAccessService = leaseAccessService;
         _leaseActivationService = leaseActivationService;
@@ -286,6 +288,9 @@ public class StripePaymentService : IStripePaymentService
             );
         }
 
+        var fullLease = await _db.Leases.AsNoTracking().SingleOrDefaultAsync(l => l.Id == leaseId);
+        if (fullLease is { RequiresServiceActivation: true, ServicePaidAt: null })
+            throw new InvalidOperationException("Falta a ativação da gestão pelo senhorio.");
         var breakdown = CalculateBreakdown(lease.MonthlyRent, lease.AdvanceRentMonths, lease.Deposit ?? 0);
 
         // Encontrar conta Stripe do proprietário para este imóvel
@@ -345,7 +350,9 @@ public class StripePaymentService : IStripePaymentService
 
         // Route the create through the testable seam (StripeCreatePaymentIntentAsync), exactly
         // like the monthly-rent path, so unit tests can inspect the create options.
-        var paymentIntent = await StripeCreatePaymentIntentAsync(piOptions, null);
+        var initialKey = $"initial_{leaseId}_{await _db.Payments.CountAsync(p =>
+            p.LeaseId == leaseId && p.Type == PaymentType.InitialPayment && p.Status == PaymentStatus.Failed)}";
+        var paymentIntent = await StripeCreatePaymentIntentAsync(piOptions, new RequestOptions { IdempotencyKey = initialKey });
 
         var payment = new Models.Payment
         {
@@ -354,6 +361,7 @@ public class StripePaymentService : IStripePaymentService
             TenantId = tenantId,
             LandlordId = lease.LandlordId,
             StripePaymentIntentId = paymentIntent.Id,
+            IdempotencyKey = initialKey,
             Type = PaymentType.InitialPayment,
             Amount = breakdown.Total,
             PlatformFee = breakdown.PlatformFee!.Value,
@@ -555,6 +563,8 @@ public class StripePaymentService : IStripePaymentService
                     IdempotencyKey = idempotencyKey,
                     Type = PaymentType.MonthlyRent,
                     Amount = (decimal)stripePi.Amount / 100m,
+                    ActivationDiscount = int.TryParse(stripePi.Metadata?.GetValueOrDefault("activation_discount_cents"), out var cents)
+                        ? Math.Clamp(cents / 100m, 0m, ServicePricing.Discount) : 0m,
                     PlatformFee = stripePi.ApplicationFeeAmount.HasValue ? (decimal)stripePi.ApplicationFeeAmount.Value / 100m : 0m,
                     LandlordAmount = (decimal)stripePi.Amount / 100m - (stripePi.ApplicationFeeAmount.HasValue ? (decimal)stripePi.ApplicationFeeAmount.Value / 100m : 0m),
                     RentAmount = customAmount ?? periodRent,
@@ -613,6 +623,16 @@ public class StripePaymentService : IStripePaymentService
             ? (int)Math.Round(periodRent > 0 ? _platformFeePerMonth * (rent / periodRent) : _platformFeePerMonth)
             : _platformFeePerMonth;
 
+        var discount = await ServicePricing.ReserveMonthlyAsync(_db, lease, tenantId, periodStart);
+        if (lease.ServicePaidAt != null)
+        {
+            // Split the configured fee on the same rounding boundary as the two shares of rent.
+            var feeShare = RentSchedule.GetExpectedPayers(lease, _platformFeePerMonth / 100m)
+                .Single(p => p.TenantId == tenantId).Amount;
+            discount = Math.Min(discount, feeShare);
+            feeInCents = (int)((feeShare - discount) * 100);
+        }
+
         var user = await _userService!.GetProfileAsync(tenantId);
         if (user == null || string.IsNullOrWhiteSpace(user.StripeCustomerId))
             throw new InvalidOperationException("Inquilino não tem conta Stripe configurada.");
@@ -639,6 +659,7 @@ public class StripePaymentService : IStripePaymentService
             IdempotencyKey = idempotencyKey,
             Type = PaymentType.MonthlyRent,
             Amount = rent,
+            ActivationDiscount = discount,
             PlatformFee = feeInCents / 100m,
             LandlordAmount = rent - (feeInCents / 100m),
             RentAmount = rent,
@@ -648,6 +669,7 @@ public class StripePaymentService : IStripePaymentService
             CreatedAt = DateTime.UtcNow
         };
 
+        if (lease.ServicePaidAt != null) lease.BillingVersion = Guid.NewGuid();
         _db.Payments.Add(payment);
         try
         {
@@ -655,6 +677,7 @@ public class StripePaymentService : IStripePaymentService
         }
         catch (DbUpdateException)
         {
+            _db.ChangeTracker.Clear();
             // A concurrent call may have already created this payment — check and return it
             var raceWinner = await _db.Payments.FirstOrDefaultAsync(p => p.IdempotencyKey == idempotencyKey);
             if (raceWinner != null)
@@ -685,6 +708,7 @@ public class StripePaymentService : IStripePaymentService
                     ["trustrent_lease_id"] = leaseId.ToString(),
                     ["trustrent_tenant_id"] = tenantId.ToString(),
                     ["type"] = "monthly_rent",
+                    ["activation_discount_cents"] = ((int)(discount * 100)).ToString(CultureInfo.InvariantCulture),
                     ["billing_period"] = billingPeriod.ToString("yyyy-MM")
                 }
             }, new RequestOptions { IdempotencyKey = idempotencyKey });
@@ -1006,6 +1030,13 @@ public class StripePaymentService : IStripePaymentService
 
         if (payment == null)
         {
+            var serviceLease = await _db.Leases.SingleOrDefaultAsync(l => l.ServiceIntentId == paymentIntentId);
+            if (serviceLease != null)
+            {
+                if (serviceLease.ServicePaidAt == null)
+                    await ConfirmActivationAsync(serviceLease.Id, serviceLease.LandlordId);
+                return;
+            }
             _logger.LogWarning("Webhook payment_intent.succeeded para PI desconhecido: {PaymentIntentId}", paymentIntentId);
             return;
         }

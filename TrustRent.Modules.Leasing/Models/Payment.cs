@@ -19,6 +19,7 @@ public class Payment
 
     // Valores (em euros)
     public decimal Amount { get; set; }          // Total cobrado ao inquilino
+    public decimal ActivationDiscount { get; set; }
     public decimal PlatformFee { get; set; }     // Taxa da plataforma
     public decimal LandlordAmount { get; set; }  // Valor recebido pelo proprietário
     public decimal RentAmount { get; set; }       // Parcela de renda corrente

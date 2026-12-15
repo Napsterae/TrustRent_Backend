@@ -117,6 +117,10 @@ public static class AdminLeasingEndpoints
                     x.MonthlyRent,
                     x.Deposit,
                     x.ContractType,
+                    x.RequiresServiceActivation, x.ServiceTermsVersion, x.ServiceAcceptedAt, x.ServicePaidAt, x.ManagementEndedAt,
+                    ActivationCreditUsed = db.Payments.Where(p => p.LeaseId == x.Id && p.Type == PaymentType.MonthlyRent &&
+                        (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded))
+                        .Sum(p => (decimal?)p.ActivationDiscount) ?? 0m,
                     x.IsRegisteredWithTaxAuthority,
                     x.TaxRegistrationDate,
                     x.TaxRegistrationReference,

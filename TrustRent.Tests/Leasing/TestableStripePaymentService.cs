@@ -36,9 +36,10 @@ public class TestableStripePaymentService : StripePaymentService
         ICommunicationContentService? commContent = null,
         IEmailService? emailService = null,
         TrustRent.Modules.Identity.Contracts.Interfaces.IUserService? userService = null,
-        ICatalogAccessService? catalogAccess = null)
+        ICatalogAccessService? catalogAccess = null,
+        ILeaseService? leaseService = null)
         : base(db, leaseAccess, leaseActivation, stripeAccount, notification, config, logger,
-               backgroundJobs, commContent, emailService, userService, catalogAccess)
+               backgroundJobs, commContent, emailService, userService, catalogAccess, leaseService)
     {
     }
 

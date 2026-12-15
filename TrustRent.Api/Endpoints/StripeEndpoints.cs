@@ -12,6 +12,8 @@ namespace TrustRent.Api.Endpoints;
 
 public static class StripeEndpoints
 {
+    public record ServiceConsent(string Version, bool Accepted);
+
     public static void MapStripeEndpoints(this WebApplication app)
     {
         var connect = app.MapGroup("/api/stripe/connect");
@@ -182,6 +184,42 @@ public static class StripeEndpoints
         #endregion
 
         #region Payments
+
+        payments.MapGet("/lease/{leaseId:guid}/service", async (Guid leaseId, ClaimsPrincipal user,
+            IStripePaymentService service, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+            try { return Results.Ok(await service.GetServicePricingAsync(leaseId, actor)); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        }).RequireAuthorization();
+
+        payments.MapPost("/lease/{leaseId:guid}/service", async (Guid leaseId, ServiceConsent consent, ClaimsPrincipal user,
+            IStripePaymentService service, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+            if (!consent.Accepted) return Results.BadRequest();
+            try { return Results.Ok(await service.BeginActivationAsync(leaseId, actor, consent.Version)); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (ArgumentException) { return Results.Conflict(); }
+            catch (InvalidOperationException) { return Results.Conflict(); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
+            catch (StripeException) { return Results.StatusCode(502); }
+        }).RequireAuthorization();
+
+        payments.MapPost("/lease/{leaseId:guid}/service/confirm", async (Guid leaseId, ClaimsPrincipal user,
+            IStripePaymentService service) =>
+        {
+            if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+            try { return Results.Ok(new { paid = await service.ConfirmActivationAsync(leaseId, actor) }); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (InvalidOperationException) { return Results.Conflict(); }
+            catch (StripeException) { return Results.StatusCode(502); }
+        }).RequireAuthorization();
 
         // GET /api/stripe/payments/lease/{leaseId}/breakdown
         payments.MapGet("/lease/{leaseId:guid}/breakdown",

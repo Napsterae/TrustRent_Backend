@@ -43,6 +43,10 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid>("ApplicationId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid>("BillingVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
                     b.Property<bool>("BreachCureUsed")
                         .HasColumnType("boolean");
 
@@ -144,6 +148,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<DateTime?>("ManagementEndedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<decimal>("MonthlyRent")
                         .IsConcurrencyToken()
                         .HasColumnType("numeric");
@@ -162,6 +169,21 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<int>("RequiredSignaturesCount")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("RequiresServiceActivation")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("ServiceAcceptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ServiceIntentId")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ServicePaidAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ServiceTermsVersion")
+                        .HasColumnType("text");
 
                     b.Property<string>("SignatureProvider")
                         .HasMaxLength(50)
@@ -228,6 +250,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.HasIndex("GuarantorUserId");
 
                     b.HasIndex("PropertyId");
+
+                    b.HasIndex("ServiceIntentId")
+                        .IsUnique();
 
                     b.ToTable("Leases", "leasing");
                 });
@@ -780,6 +805,10 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<decimal>("ActivationDiscount")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
 
                     b.Property<decimal>("AdvanceRentAmount")
                         .HasPrecision(18, 2)
