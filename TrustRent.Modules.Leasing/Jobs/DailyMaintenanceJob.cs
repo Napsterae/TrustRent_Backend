@@ -404,6 +404,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         foreach (var request in dueRequests)
         {
             var lease = await _db.Leases.Include(l => l.Disputes).FirstOrDefaultAsync(l => l.Id == request.LeaseId);
+            if (lease?.Status == LeaseStatus.ManagementEnded) continue;
             if (lease == null || lease.Status != LeaseStatus.Active)
             {
                 request.Status = "Cancelled";

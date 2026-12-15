@@ -44,6 +44,7 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
             r.Id == id && r.Status == "Pending" && r.ProposedTerminationDate < today);
         if (request == null) return;
         var lease = await db.Leases.FindAsync(request.LeaseId);
+        if (lease?.Status == LeaseStatus.ManagementEnded) return;
         if (lease == null || lease.Status != LeaseStatus.Active)
         {
             request.Status = "Cancelled";

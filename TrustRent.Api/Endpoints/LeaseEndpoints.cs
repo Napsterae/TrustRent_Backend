@@ -26,6 +26,8 @@ namespace TrustRent.Api.Endpoints;
 
 public static partial class LeaseEndpoints
 {
+    public record EndManagementRequest(bool Confirmed);
+
     public static void MapLeaseEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/leases");
@@ -358,6 +360,18 @@ public static partial class LeaseEndpoints
                     return Results.File(bytes, "application/pdf", $"contrato_assinado_proprietario_{leaseId}.pdf");
                 }
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            }).RequireAuthorization();
+
+        group.MapPost("/{leaseId:guid}/end-management",
+            async (Guid leaseId, EndManagementRequest request, ILeaseService service, ClaimsPrincipal user) =>
+            {
+                if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+                if (!request.Confirmed) return Results.BadRequest("Confirma o encerramento da gestão.");
+                try { return Results.Ok(await service.EndManagementAsync(leaseId, userId)); }
+                catch (KeyNotFoundException) { return Results.NotFound(); }
+                catch (UnauthorizedAccessException) { return Results.Forbid(); }
+                catch (InvalidOperationException e) { return Results.Conflict(e.Message); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict("O estado mudou. Verifica os movimentos."); }
             }).RequireAuthorization();
 
         // POST /api/leases/{leaseId}/cancel

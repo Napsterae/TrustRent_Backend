@@ -717,6 +717,33 @@ public class LeaseService : ILeaseService
         return await _contractGenerationService.GetContractBytesAsync(lease.ContractFilePath);
     }
 
+    public async Task<LeaseDto> EndManagementAsync(Guid leaseId, Guid userId)
+    {
+        var lease = await _context.Leases.Include(l => l.History).SingleOrDefaultAsync(l => l.Id == leaseId)
+            ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
+        if (lease.LandlordId != userId) throw new UnauthorizedAccessException();
+        if (lease.Status == LeaseStatus.ManagementEnded) return lease.ToDto();
+        if (lease.Status != LeaseStatus.Active)
+            throw new InvalidOperationException("Só é possível encerrar uma gestão ativa.");
+
+        // Do not change the legal term, occupancy, application, disputes or past transactions.
+        const string message = "O senhorio encerrou a gestão na WeKaza. O arrendamento mantém-se. " +
+            "Não haverá novas cobranças automáticas. Verifiquem os movimentos em curso, os prazos e a caução " +
+            "e acordem por escrito como continuar a pagar a renda. O histórico mantém-se disponível na candidatura.";
+        lease.Status = LeaseStatus.ManagementEnded;
+        lease.ManagementEndedAt = DateTime.UtcNow;
+        lease.UpdatedAt = lease.ManagementEndedAt.Value;
+        lease.BillingVersion = Guid.NewGuid();
+        lease.History.Add(new LeaseHistory
+        {
+            LeaseId = lease.Id, ActorId = userId, Action = "ManagementEnded", Message = message
+        });
+        await _context.SaveChangesAsync();
+        await _notificationService.SendNotificationAsync(lease.TenantId, "lease", message, lease.Id);
+        await NotifyExtraPartiesAsync(lease, userId, "lease", message);
+        return lease.ToDto();
+    }
+
     public async Task<LeaseDto> CancelLeaseAsync(Guid leaseId, Guid userId, CancelLeaseDto dto)
     {
         using var activity = Telemetry.Source.StartActivity("LeaseStateTransition");

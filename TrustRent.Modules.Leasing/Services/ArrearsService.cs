@@ -57,7 +57,7 @@ public class ArrearsService : IArrearsService
         if (lease == null) return null;
 
         var payments = await GetMonthlyPaymentsAsync(leaseId);
-        var ledger = ComputeLedger(lease, payments, DateTime.UtcNow.Date, await GetIncreasesAsync(leaseId));
+        var ledger = ComputeLedger(lease, payments, (lease.ManagementEndedAt ?? DateTime.UtcNow).Date, await GetIncreasesAsync(leaseId));
         await ExcludeSystemNoticesAsync(ledger);
 
         var pending = await _db.LeaseTerminationRequests
@@ -69,7 +69,7 @@ public class ArrearsService : IArrearsService
         if (pending != null)
         {
             var effectiveDeadline = lease.BreachCureUsed ? null : pending.CureDeadline;
-            ledger.CanCure = ledger.LateUnpaidMonths == 0 && pending.Status == "Pending" && !pending.DisputedAt.HasValue && effectiveDeadline >= DateTime.UtcNow;
+            ledger.CanCure = lease.Status == LeaseStatus.Active && ledger.LateUnpaidMonths == 0 && pending.Status == "Pending" && !pending.DisputedAt.HasValue && effectiveDeadline >= DateTime.UtcNow;
             ledger.CureDeadline = effectiveDeadline;
             ledger.PendingBreachResolution = new BreachResolutionInfoDto
             {
@@ -606,6 +606,8 @@ public class ArrearsService : IArrearsService
         if (!isAdmin && !isTenant && !isLandlord)
             throw new UnauthorizedAccessException("Apenas o inquilino, senhorio ou administrador pode registar a sanação (Art. 1084.º CC).");
 
+        if (lease.Status != LeaseStatus.Active)
+            throw new InvalidOperationException("A gestão não está ativa.");
         // Art. 1084.º CC: a sanação só pode ser usada UMA vez por contrato.
         if (lease.BreachCureUsed)
             throw new InvalidOperationException(

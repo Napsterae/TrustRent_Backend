@@ -213,7 +213,7 @@ public static class LeaseValidator
     {
         EnsureParticipant(lease, userId);
 
-        if (lease.Status is LeaseStatus.Active or LeaseStatus.Expired or LeaseStatus.TerminatedEarly)
+        if (lease.Status is LeaseStatus.Active or LeaseStatus.ManagementEnded or LeaseStatus.Expired or LeaseStatus.TerminatedEarly)
             throw new InvalidOperationException("Não é possível cancelar um arrendamento já ativo. Utilize o processo de rescisão.");
 
         if (lease.Status == LeaseStatus.Cancelled)

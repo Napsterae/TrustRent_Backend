@@ -1832,8 +1832,10 @@ public class MonthlyRentCollectionTests
         // so the record must show PlatformFee = -30 and LandlordAmount = -820 (only the
         // landlord's net is reversed), NOT the pre-fix PlatformFee = 0 / LandlordAmount = -850.
         var refundRecord = await context.Payments
-            .Where(p => p.Type == PaymentType.MonthlyRentRefund)
+            .Where(p => p.LeaseId == lease.Id && p.Type == PaymentType.MonthlyRentRefund)
             .SingleAsync();
+        Assert.NotEqual(originalPayment.StripePaymentIntentId, refundRecord.StripePaymentIntentId);
+        await service.HandlePaymentSucceededAsync(originalPayment.StripePaymentIntentId);
         Assert.Equal(-850m, refundRecord.Amount);
         Assert.Equal(-30m, refundRecord.PlatformFee);
         Assert.Equal(-820m, refundRecord.LandlordAmount);
@@ -1922,7 +1924,7 @@ public class MonthlyRentCollectionTests
         // Partial-refund ledger: the fee stays with the platform, so the refund
         // record carries PlatformFee = 0 and the full refunded amount as landlord net.
         var refundRecord = await context.Payments
-            .Where(p => p.Type == PaymentType.MonthlyRentRefund)
+            .Where(p => p.LeaseId == lease.Id && p.Type == PaymentType.MonthlyRentRefund)
             .SingleAsync();
         Assert.Equal(-400m, refundRecord.Amount);
         Assert.Equal(0m, refundRecord.PlatformFee);
@@ -1998,7 +2000,7 @@ public class MonthlyRentCollectionTests
         Assert.True(refundOptions.ReverseTransfer);
 
         var refundRecord = await context.Payments
-            .Where(p => p.Type == PaymentType.DepositRefund)
+            .Where(p => p.LeaseId == lease.Id && p.Type == PaymentType.DepositRefund)
             .SingleAsync();
         Assert.Equal(-1200m, refundRecord.Amount);
         Assert.Equal(0m, refundRecord.PlatformFee);

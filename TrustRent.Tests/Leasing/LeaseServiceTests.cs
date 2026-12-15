@@ -533,6 +533,33 @@ public class LeaseServiceTests
         context.Dispose();
     }
 
+    [Fact]
+    public async Task EndManagement_LandlordOnly_RetainsLeaseAndHistory_NotifiesBothTenantsOnce()
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var lease = CreateTestLease(status: LeaseStatus.Active);
+        lease.CoTenantId = Guid.NewGuid();
+        lease.ServicePaidAt = DateTime.UtcNow;
+        var end = lease.EndDate;
+        db.Add(lease);
+        await db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.EndManagementAsync(lease.Id, lease.TenantId));
+        await service.EndManagementAsync(lease.Id, lease.LandlordId);
+        await service.EndManagementAsync(lease.Id, lease.LandlordId);
+        Assert.Equal(LeaseStatus.ManagementEnded, lease.Status);
+        Assert.Equal(end, lease.EndDate);
+        Assert.NotNull(lease.ManagementEndedAt);
+        Assert.NotNull(lease.ServicePaidAt);
+        Assert.Equal("ManagementEnded", Assert.Single(lease.History).Action);
+        Assert.NotNull(await service.GetLeaseByIdAsync(lease.Id, lease.TenantId));
+        Assert.Throws<InvalidOperationException>(() => LeaseValidator.ValidateCancel(lease, lease.LandlordId));
+        foreach (var actor in new[] { lease.TenantId, lease.CoTenantId.Value })
+            _notificationMock.Verify(n => n.SendNotificationAsync(actor, "lease", It.IsAny<string>(), lease.Id), Times.Once);
+        _catalogAccessMock.VerifyNoOtherCalls();
+    }
+
     // --- CancelLeaseAsync ---
 
     [Fact]

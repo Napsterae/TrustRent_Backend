@@ -62,6 +62,21 @@ public class StripePaymentServiceTests
     }
 
     [Fact]
+    public async Task ClosedManagement_SkipsScheduledAndTenantRetries()
+    {
+        var (service, db) = CreateService();
+        using var context = db;
+        var lease = new Lease { Id = Guid.NewGuid(), TenantId = Guid.NewGuid(),
+            Status = TrustRent.Shared.Models.LeaseStatus.ManagementEnded };
+        db.Add(lease);
+        await db.SaveChangesAsync();
+        Assert.Null(await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, DateTime.UtcNow, 1));
+        Assert.Null(await service.RetryMonthlyRentPaymentAsync(lease.Id, lease.TenantId));
+        Assert.Empty(db.Payments);
+        _stripeAccountMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task Activation_RequiresLandlordAndCurrentConsentAndVerifiedPlatformPayment()
     {
         var (_, db) = CreateService();
