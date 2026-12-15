@@ -441,7 +441,7 @@ public class ArrearsServiceTests
     }
 
     [Fact]
-    public async Task CureBreachResolution_LandlordOrAdminConfirmation_SettlesArrearsAndConsumesCureRight()
+    public async Task CureBreachResolution_LandlordOrAdminCannotManufacturePaymentOrConsumeCureRight()
     {
         using var db = CreateContext();
         var service = CreateService(db);
@@ -455,22 +455,15 @@ public class ArrearsServiceTests
 
         var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
 
-        // Landlord confirms off-platform payment of arrears + 20% indemnity
-        await service.CureBreachResolutionAsync(
-            lease.Id, lease.LandlordId, "ip", "ua",
-            isAdmin: false, confirmationNote: "Transferência bancária confirmada com 20%");
-
-        Assert.Equal("Cured", req.Status);
-        Assert.True(lease.BreachCureUsed);
-
-        var ledger = await service.GetArrearsLedgerAsync(lease.Id);
-        Assert.Equal(0, ledger!.CumulativeUnpaidMonths);
-        Assert.False(ledger.IsLate);
-        Assert.True(ledger.CureUsed);
-
-        // Second confirmation by admin is also rejected (cure-once enforced)
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.CureBreachResolutionAsync(lease.Id, lease.LandlordId, "ip", "ua",
+                confirmationNote: "Transferência confirmada"));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.CureBreachResolutionAsync(lease.Id, Guid.NewGuid(), "ip", "ua", isAdmin: true));
+        Assert.Empty(db.Payments);
+        Assert.Equal("Pending", req.Status);
+        Assert.False(lease.BreachCureUsed);
+        Assert.False((await service.GetArrearsLedgerAsync(lease.Id))!.CanCure);
     }
 
     [Fact]
@@ -920,7 +913,7 @@ public class ArrearsServiceTests
     }
 
     [Fact]
-    public async Task CureBreachResolution_SplitCoTenant5050_LandlordConfirmation_SettlesBothPartiesWithoutReFlag()
+    public async Task CureBreachResolution_SplitCoTenant5050_LandlordCannotSettleMissingShare()
     {
         using var db = CreateContext();
         var service = CreateService(db);
@@ -983,36 +976,17 @@ public class ArrearsServiceTests
 
         var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
 
-        await service.CureBreachResolutionAsync(
-            lease.Id, lease.LandlordId, "ip", "ua",
-            isAdmin: false, confirmationNote: "Transferência bancária confirmada");
-
-        Assert.Equal("Cured", req.Status);
-        Assert.True(lease.BreachCureUsed);
-        Assert.Null(lease.LateSince);
-
-        var afterLedger = await service.GetArrearsLedgerAsync(lease.Id);
-        Assert.Equal(0, afterLedger!.LateUnpaidMonths);
-        Assert.Equal(0, afterLedger.CumulativeUnpaidMonths);
-        Assert.False(afterLedger.IsLate);
-
-        var succeededPayments = await db.Payments
-            .Where(p => p.LeaseId == lease.Id && p.Status == PaymentStatus.Succeeded)
-            .ToListAsync();
-        Assert.Equal(8, succeededPayments.Count);
-        Assert.Equal(4, succeededPayments.Count(p => p.TenantId == lease.TenantId && p.Amount == 500m));
-        Assert.Equal(4, succeededPayments.Count(p => p.TenantId == coTenantId && p.Amount == 500m));
-
-        // Subsequent daily maintenance must NOT re-flag mora or re-send RentLate notifications
-        _notificationMock.Invocations.Clear();
-        await service.UpdateLateStatesAsync(DateTime.UtcNow);
-        Assert.Null(lease.LateSince);
-        _notificationMock.Verify(n => n.SendNotificationAsync(
-            It.IsAny<Guid>(), "RentLate", It.IsAny<string>(), lease.Id), Times.Never);
+        var before = await db.Payments.OrderBy(p => p.Id).Select(p => new { p.Id, p.Status }).ToListAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CureBreachResolutionAsync(
+            lease.Id, lease.LandlordId, "ip", "ua", isAdmin: false, confirmationNote: "Pago"));
+        Assert.Equal("Pending", req.Status);
+        Assert.False(lease.BreachCureUsed);
+        Assert.True((await service.GetArrearsLedgerAsync(lease.Id))!.LateUnpaidMonths > 0);
+        Assert.Equal(before, await db.Payments.OrderBy(p => p.Id).Select(p => new { p.Id, p.Status }).ToListAsync());
     }
 
     [Fact]
-    public async Task CureBreachResolution_SplitCoTenant100_0_AdminConfirmation_SettlesPrimaryOnlyWithoutReFlag()
+    public async Task CureBreachResolution_SplitCoTenant100_0_AdminCannotSettleMissingShare()
     {
         using var db = CreateContext();
         var service = CreateService(db);
@@ -1030,28 +1004,13 @@ public class ArrearsServiceTests
 
         var req = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
 
-        await service.CureBreachResolutionAsync(
-            lease.Id, Guid.NewGuid(), "ip", "ua",
-            isAdmin: true, confirmationNote: "Admin confirmou pagamento total");
-
-        Assert.Equal("Cured", req.Status);
-        var afterLedger = await service.GetArrearsLedgerAsync(lease.Id);
-        Assert.Equal(0, afterLedger!.LateUnpaidMonths);
-        Assert.False(afterLedger.IsLate);
-
-        var payments = await db.Payments.Where(p => p.LeaseId == lease.Id && p.Status == PaymentStatus.Succeeded).ToListAsync();
-        Assert.Equal(4, payments.Count);
-        Assert.All(payments, p =>
-        {
-            Assert.Equal(lease.TenantId, p.TenantId);
-            Assert.Equal(900m, p.Amount);
-        });
-
-        _notificationMock.Invocations.Clear();
-        await service.UpdateLateStatesAsync(DateTime.UtcNow);
-        Assert.Null(lease.LateSince);
-        _notificationMock.Verify(n => n.SendNotificationAsync(
-            It.IsAny<Guid>(), "RentLate", It.IsAny<string>(), lease.Id), Times.Never);
+        var before = await db.Payments.OrderBy(p => p.Id).Select(p => new { p.Id, p.Status }).ToListAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CureBreachResolutionAsync(
+            lease.Id, Guid.NewGuid(), "ip", "ua", isAdmin: true, confirmationNote: "Pago"));
+        Assert.Equal("Pending", req.Status);
+        Assert.False(lease.BreachCureUsed);
+        Assert.True((await service.GetArrearsLedgerAsync(lease.Id))!.LateUnpaidMonths > 0);
+        Assert.Equal(before, await db.Payments.OrderBy(p => p.Id).Select(p => new { p.Id, p.Status }).ToListAsync());
     }
 
     [Fact]

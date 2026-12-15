@@ -33,8 +33,6 @@ public static class AdminLeasingEndpoints
 
     public record TerminateLeaseRequest(string Reason);
     public record ReasonRequest(string? Reason);
-    public record RefundRequest(decimal Amount, string Reason);
-    public record ManualChargeRequest(string LeaseId, decimal Amount, string Reason);
 
     public static void MapAdminLeasingEndpoints(this IEndpointRouteBuilder app)
     {
@@ -375,80 +373,6 @@ public static class AdminLeasingEndpoints
             return Results.Ok(new { items, page, pageSize, totalCount = total });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsRead));
 
-        payments.MapPost("/{id:guid}/mark-paid", async (Guid id, LeasingDbContext db, AdminDbContext adminDb, IAuditLogService audit, HttpContext ctx) =>
-        {
-            var p = await db.Payments.FirstOrDefaultAsync(x => x.Id == id);
-            if (p is null) return Results.NotFound();
-            if (p.Status == TrustRent.Modules.Leasing.Models.PaymentStatus.Succeeded)
-                return Results.NoContent();
-            if (p.Status is TrustRent.Modules.Leasing.Models.PaymentStatus.Refunded or TrustRent.Modules.Leasing.Models.PaymentStatus.PartiallyRefunded)
-                return Results.BadRequest("Não é possível marcar como pago um pagamento reembolsado.");
-            var before = JsonSerializer.Serialize(new { p.Status });
-            p.Status = TrustRent.Modules.Leasing.Models.PaymentStatus.Succeeded;
-            p.PaidAt = DateTime.UtcNow;
-            p.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync();
-            await audit.WriteAsync(GetAdminId(ctx), "payment.manual_mark_paid", "Payment", id.ToString(), before, JsonSerializer.Serialize(new { p.Status }), null, ctx);
-
-            adminDb.PaymentOperations.Add(new PaymentOperation
-            {
-                Id = Guid.NewGuid(),
-                PaymentId = p.Id,
-                LeaseId = p.LeaseId,
-                AdminUserId = GetAdminId(ctx),
-                OperationType = AdminPaymentOperationType.ManualMarkPaid,
-                Amount = p.Amount,
-                Currency = "EUR",
-                IdempotencyKey = $"mark-paid-{p.Id}-{Guid.NewGuid():n}",
-                Status = AdminPaymentOperationStatus.Succeeded,
-                CreatedAt = DateTime.UtcNow
-            });
-            await adminDb.SaveChangesAsync();
-
-            return Results.NoContent();
-        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsManualMarkPaid));
-
-        payments.MapPost("/{id:guid}/refund", async (Guid id, [FromBody] RefundRequest dto, LeasingDbContext db, AdminDbContext adminDb, IAuditLogService audit, HttpContext ctx) =>
-        {
-            var p = await db.Payments.FirstOrDefaultAsync(x => x.Id == id);
-            if (p is null) return Results.NotFound();
-            if (p.Status is not TrustRent.Modules.Leasing.Models.PaymentStatus.Succeeded)
-                return Results.BadRequest("Só é possível reembolsar pagamentos com sucesso.");
-            if (dto.Amount <= 0 || dto.Amount > p.Amount)
-                return Results.BadRequest("Valor de reembolso inválido.");
-            var before = JsonSerializer.Serialize(new { p.Status, p.Metadata });
-            p.Status = dto.Amount == p.Amount
-                ? TrustRent.Modules.Leasing.Models.PaymentStatus.Refunded
-                : TrustRent.Modules.Leasing.Models.PaymentStatus.PartiallyRefunded;
-            // Append refund info to existing metadata instead of overwriting it
-            var existingMetadata = string.IsNullOrEmpty(p.Metadata) ? new Dictionary<string, object>() : JsonSerializer.Deserialize<Dictionary<string, object>>(p.Metadata) ?? new Dictionary<string, object>();
-            existingMetadata["refundAmount"] = dto.Amount;
-            existingMetadata["refundReason"] = dto.Reason;
-            existingMetadata["refundedAt"] = DateTime.UtcNow;
-            p.Metadata = JsonSerializer.Serialize(existingMetadata);
-            p.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync();
-            await audit.WriteAsync(GetAdminId(ctx), "payment.refund", "Payment", id.ToString(), before, JsonSerializer.Serialize(new { p.Status, refundAmount = dto.Amount }), null, ctx);
-
-            adminDb.PaymentOperations.Add(new PaymentOperation
-            {
-                Id = Guid.NewGuid(),
-                PaymentId = p.Id,
-                LeaseId = p.LeaseId,
-                AdminUserId = GetAdminId(ctx),
-                OperationType = AdminPaymentOperationType.Refund,
-                Amount = dto.Amount,
-                Currency = "EUR",
-                IdempotencyKey = $"refund-{p.Id}-{Guid.NewGuid():n}",
-                Status = AdminPaymentOperationStatus.Succeeded,
-                CreatedAt = DateTime.UtcNow,
-                Reason = dto.Reason
-            });
-            await adminDb.SaveChangesAsync();
-
-            return Results.Ok(new { status = p.Status.ToString(), refundAmount = dto.Amount });
-        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsRefund));
-
         // G15: Payment collection statistics for admin dashboard
         payments.MapGet("/stats", async (LeasingDbContext db) =>
         {
@@ -483,56 +407,6 @@ public static class AdminLeasingEndpoints
                 collectionRate = Math.Round(collectionRate, 1)
             });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsRead));
-
-        payments.MapPost("/charge", async ([FromBody] ManualChargeRequest dto, LeasingDbContext db, AdminDbContext adminDb, IAuditLogService audit, HttpContext ctx) =>
-        {
-            if (!Guid.TryParse(dto.LeaseId, out var leaseId))
-                return Results.BadRequest("ID de locação inválido.");
-            if (dto.Amount <= 0)
-                return Results.BadRequest("Valor inválido.");
-
-            var lease = await db.Leases.AsNoTracking().FirstOrDefaultAsync(x => x.Id == leaseId);
-            if (lease is null) return Results.NotFound("Locação não encontrada.");
-            var before = JsonSerializer.Serialize(new { action = "manual_charge", amount = dto.Amount });
-            var newPayment = new TrustRent.Modules.Leasing.Models.Payment
-            {
-                Id = Guid.NewGuid(),
-                LeaseId = lease.Id,
-                TenantId = lease.TenantId,
-                LandlordId = lease.LandlordId,
-                Type = TrustRent.Modules.Leasing.Models.PaymentType.InitialPayment,
-                Amount = dto.Amount,
-                PlatformFee = 0,
-                LandlordAmount = dto.Amount,
-                RentAmount = dto.Amount,
-                Currency = "eur",
-                Status = TrustRent.Modules.Leasing.Models.PaymentStatus.Pending,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                Metadata = JsonSerializer.Serialize(new { source = "admin_manual_charge", reason = dto.Reason }),
-            };
-            db.Payments.Add(newPayment);
-            await db.SaveChangesAsync();
-            await audit.WriteAsync(GetAdminId(ctx), "payment.manual_charge", "Payment", newPayment.Id.ToString(), before, JsonSerializer.Serialize(new { paymentId = newPayment.Id }), null, ctx);
-
-            adminDb.PaymentOperations.Add(new PaymentOperation
-            {
-                Id = Guid.NewGuid(),
-                PaymentId = newPayment.Id,
-                LeaseId = newPayment.LeaseId,
-                AdminUserId = GetAdminId(ctx),
-                OperationType = AdminPaymentOperationType.ManualCharge,
-                Amount = dto.Amount,
-                Currency = "EUR",
-                IdempotencyKey = $"charge-{newPayment.Id}-{Guid.NewGuid():n}",
-                Status = AdminPaymentOperationStatus.Succeeded,
-                CreatedAt = DateTime.UtcNow,
-                Reason = dto.Reason
-            });
-            await adminDb.SaveChangesAsync();
-
-            return Results.Created($"/api/admin/payments/{newPayment.Id}", newPayment);
-        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsManualCharge));
 
         // GET /api/admin/payments/{id} — Full payment detail with lease info and retry history
         payments.MapGet("/{id:guid}", async (Guid id, LeasingDbContext db) =>
@@ -603,6 +477,11 @@ public static class AdminLeasingEndpoints
                 StripeConfiguration.ApiKey = config["Stripe:SecretKey"];
                 var pi = await new PaymentIntentService().GetAsync(payment.StripePaymentIntentId);
 
+                if (pi.Id != payment.StripePaymentIntentId || pi.Currency != payment.Currency ||
+                    pi.Amount != payment.Amount * 100 || (pi.Status == "succeeded" && pi.AmountReceived != pi.Amount))
+                    return Results.Conflict("O movimento não corresponde ao pagamento.");
+                if (payment.Status is PaymentStatus.Refunded or PaymentStatus.PartiallyRefunded)
+                    return Results.Conflict("O movimento já tem um reembolso registado.");
                 var stripeStatus = pi.Status;
                 var previousStatus = payment.Status;
 
@@ -714,6 +593,8 @@ public static class AdminLeasingEndpoints
                 var result = await paymentService.CreateMonthlyRentPaymentAsync(
                     payment.LeaseId, payment.TenantId, RentSchedule.BillingPeriod(payment), nextAttempt, customAmount);
 
+                if (result == null)
+                    return Results.Conflict("A cobrança não foi iniciada. Verifique a renda e as suspensões.");
                 // Update the original failed payment's RetryAttempt so the failed-payments list
                 // reflects the correct attempt count and exhaustion status.
                 payment.RetryAttempt = nextAttempt;

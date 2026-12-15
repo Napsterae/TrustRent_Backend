@@ -69,7 +69,7 @@ public class ArrearsService : IArrearsService
         if (pending != null)
         {
             var effectiveDeadline = lease.BreachCureUsed ? null : pending.CureDeadline;
-            ledger.CanCure = pending.Status == "Pending" && !pending.DisputedAt.HasValue && effectiveDeadline >= DateTime.UtcNow;
+            ledger.CanCure = ledger.LateUnpaidMonths == 0 && pending.Status == "Pending" && !pending.DisputedAt.HasValue && effectiveDeadline >= DateTime.UtcNow;
             ledger.CureDeadline = effectiveDeadline;
             ledger.PendingBreachResolution = new BreachResolutionInfoDto
             {
@@ -633,82 +633,11 @@ public class ArrearsService : IArrearsService
         var increases = await GetIncreasesAsync(leaseId);
         var ledger = ComputeLedger(lease, payments, now.Date, increases);
 
-        if (!isAdmin && !isLandlord)
-        {
-            // Auto-sanação pelo inquilino exige que todas as rendas em mora estejam liquidadas
-            // (rendas ainda dentro do período de tolerância de 8 dias não impedem a sanação — Art. 1084.º CC).
-            if (ledger.LateUnpaidMonths > 0)
-                throw new InvalidOperationException(
-                    $"Para sanar a resolução, todas as rendas em mora têm de estar pagas. " +
-                    $"Meses em mora: {ledger.LateUnpaidMonths} ({ledger.TotalArrearsAmount:F2}€).");
-        }
-        else if (ledger.LateUnpaidMonths > 0)
-        {
-            // Confirmação explícita pelo senhorio ou administrador (ex. transferência bancária /
-            // liquidação fora do Stripe das rendas em mora): registar os períodos em mora como
-            // liquidados para manter o mapa de mora consistente.
-            // Em contratos com partilha (CoTenantId + TenantSharePercentage), regulariza por
-            // parte responsável (pro-rata), incluindo partilhas 100/0, 0/100 e 50/50, para que
-            // ComputeLedger não volte a sinalizar mora.
-            var confirmer = isAdmin ? "admin" : "landlord";
-            foreach (var unpaid in ledger.UnpaidMonths.Where(u => u.IsLate))
-            {
-                var periodStart = new DateTime(unpaid.Year, unpaid.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-
-                var rent = increases.FirstOrDefault(r => r.EffectiveDate.Date > unpaid.DueDate)?.CurrentRent ?? lease.MonthlyRent;
-                foreach (var (payerId, payerAmount) in RentSchedule.GetExpectedPayers(lease, rent))
-                {
-                    var alreadyPaid = payments.Any(p =>
-                        p.TenantId == payerId
-                        && p.Status == PaymentStatus.Succeeded
-                        && RentSchedule.BillingPeriod(p) == periodStart);
-                    if (alreadyPaid) continue;
-
-                    var existing = payments
-                        .Where(p => p.TenantId == payerId
-                            && p.Status != PaymentStatus.Succeeded
-                            && RentSchedule.BillingPeriod(p) == periodStart)
-                        .OrderByDescending(p => p.CreatedAt)
-                        .FirstOrDefault();
-
-                    if (existing != null)
-                    {
-                        existing.Status = PaymentStatus.Succeeded;
-                        existing.PaidAt = now;
-                        existing.UpdatedAt = now;
-                    }
-                    else
-                    {
-                        _db.Payments.Add(new Payment
-                        {
-                            Id = Guid.NewGuid(),
-                            LeaseId = leaseId,
-                            TenantId = payerId,
-                            LandlordId = lease.LandlordId,
-                            StripePaymentIntentId = $"manual_cure_{leaseId}_{payerId}_{unpaid.Period}_{Guid.NewGuid():N}",
-                            IdempotencyKey = $"rent_{leaseId}_{payerId}_{unpaid.Period}_cure",
-                            Type = PaymentType.MonthlyRent,
-                            Amount = payerAmount,
-                            PlatformFee = 0m,
-                            LandlordAmount = payerAmount,
-                            RentAmount = payerAmount,
-                            Currency = "eur",
-                            Status = PaymentStatus.Succeeded,
-                            Metadata = JsonSerializer.Serialize(new
-                            {
-                                cureConfirmation = true,
-                                confirmedBy = confirmer,
-                                confirmedById = requestedBy,
-                                note = confirmationNote
-                            }),
-                            PaidAt = now,
-                            CreatedAt = unpaid.DueDate,
-                            UpdatedAt = now
-                        });
-                    }
-                }
-            }
-        }
+        // A note cannot settle debt or consume the tenant's one-time cure.
+        if (ledger.LateUnpaidMonths > 0)
+            throw new InvalidOperationException(
+                $"Ainda há {ledger.LateUnpaidMonths} meses em mora sem pagamento confirmado pela WeKaza. " +
+                "Em caso de divergência, peça a revisão dos pagamentos antes de voltar a pagar.");
 
         var note = string.IsNullOrWhiteSpace(confirmationNote)
             ? (isAdmin || isLandlord
