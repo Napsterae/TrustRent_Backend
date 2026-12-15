@@ -489,7 +489,7 @@ public static class CommunicationCatalog
             LeaseNoticeHtml(
                 "Denúncia antecipada",
                 "O inquilino comunicou a sua intenção de terminar antecipadamente o contrato.",
-                "Esta comunicação tem valor legal nos termos do Art. 9.º do NRAU.",
+                "Este email informa sobre o pedido. A entrega formal e os prazos são avaliados separadamente.",
                 ("Data proposta", "ProposedTerminationDate"),
                 ("Pré-aviso legal", "NoticeDays"),
                 ("Indemnização", "IndemnificationAmount"),

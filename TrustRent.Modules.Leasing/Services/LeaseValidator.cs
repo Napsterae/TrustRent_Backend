@@ -213,7 +213,7 @@ public static class LeaseValidator
     {
         EnsureParticipant(lease, userId);
 
-        if (lease.Status == LeaseStatus.Active)
+        if (lease.Status is LeaseStatus.Active or LeaseStatus.Expired or LeaseStatus.TerminatedEarly)
             throw new InvalidOperationException("Não é possível cancelar um arrendamento já ativo. Utilize o processo de rescisão.");
 
         if (lease.Status == LeaseStatus.Cancelled)
@@ -224,7 +224,7 @@ public static class LeaseValidator
         ? lease.DurationMonths : Math.Max(36, lease.DurationMonths);
 
     public static bool IsFirstRenewalProtected(Lease lease) =>
-        !lease.RenewalDate.HasValue && lease.LeaseRegime != LeaseRegime.NonPermanentHousing
+        !lease.RenewalDate.HasValue
         && lease.EndDate.Date < (lease.ContractSignedAt ?? lease.StartDate).Date.AddYears(3);
 
     public static DateTime ResponseDeadline(LeaseRenewalNotification notice, bool landlord)
@@ -236,7 +236,7 @@ public static class LeaseValidator
 
     public static void Renew(Lease lease)
     {
-        ValidateDepositCap(lease.MonthlyRent, lease.Deposit);
+        // A deposit issue cannot extinguish silent renewal. Validate it on the landlord response.
         // Keep the original commencement date for billing, tax and arrears history.
         lease.RenewalDate = lease.EndDate;
         lease.EndDate = lease.EndDate.AddMonths(RenewalMonths(lease));
@@ -260,11 +260,11 @@ public static class LeaseValidator
         return CurrentTerm(lease, now).Months >= 12 ? 120 : 60;
     }
 
-    public static DateTime GetTenantDenunciaEarliestEligibilityDate(Lease lease, bool landlordOpposed = false)
+    public static DateTime GetTenantDenunciaEarliestEligibilityDate(Lease lease, bool landlordOpposed = false, DateTime? asOf = null)
     {
         if (landlordOpposed) return lease.StartDate.Date;
         if (lease.IsOpenEnded) return lease.StartDate.Date.AddMonths(OpenEndedMinimumMonths);
-        var (start, months) = CurrentTerm(lease, DateTime.UtcNow);
+        var (start, months) = CurrentTerm(lease, asOf ?? DateTime.UtcNow);
         return months % 3 == 0 ? start.AddMonths(months / 3)
             : start.AddDays(Math.Ceiling((start.AddMonths(months) - start).TotalDays / 3));
     }
@@ -277,7 +277,7 @@ public static class LeaseValidator
     /// - Prazo certo (Art. 1098.º CC): após 1/3 da duração do contrato.
     /// - Duração indeterminada / sem prazo (Art. 1100.º n.º 1 CC): após 6 meses de duração efetiva, com 60 ou 120 dias de pré-aviso.
     /// </summary>
-    public static void ValidateEarlyTermination(Lease lease, Guid userId, bool landlordOpposed = false)
+    public static void ValidateEarlyTermination(Lease lease, Guid userId, bool landlordOpposed = false, DateTime? asOf = null)
     {
         EnsureParticipant(lease, userId);
 
@@ -292,8 +292,9 @@ public static class LeaseValidator
             throw new InvalidOperationException("Apenas o inquilino pode efetuar denúncia antecipada. O senhorio deve utilizar os mecanismos de resolução por justa causa ou necessidade de habitação.");
         }
 
-        var earliestDate = GetTenantDenunciaEarliestEligibilityDate(lease, landlordOpposed);
-        if (DateTime.UtcNow < earliestDate)
+        var today = asOf ?? LeaseDecisionPolicy.Today;
+        var earliestDate = GetTenantDenunciaEarliestEligibilityDate(lease, landlordOpposed, today);
+        if (today < earliestDate)
         {
             if (lease.IsOpenEnded)
                 throw new InvalidOperationException(
@@ -332,7 +333,7 @@ public static class LeaseValidator
         var minNoticeDate = now.Date.AddDays(GetTenantDenunciaNoticeDays(lease, now));
         if (proposedTerminationDate.ToUniversalTime().Date < minNoticeDate)
             throw new ArgumentException(
-                $"Nos termos do Art. 1100.º n.º 1 do Código Civil, a denúncia pelo inquilino exige um pré-aviso mínimo de {GetTenantDenunciaNoticeDays(lease)} dias (data mínima: {minNoticeDate:dd/MM/yyyy}).");
+                $"Nos termos do Art. 1100.º n.º 1 do Código Civil, a denúncia pelo inquilino exige um pré-aviso mínimo de {GetTenantDenunciaNoticeDays(lease, now)} dias (data mínima: {minNoticeDate:dd/MM/yyyy}).");
     }
 
     /// <summary>

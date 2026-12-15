@@ -364,6 +364,7 @@ public static class AdminUsersPublicEndpoints
                     DeliveredContent = d.ActorId == id ? d.DeliveredContent : null,
                     ContentHash = d.ActorId == id ? d.ContentHash : null,
                     Declaration = d.ActorId == id ? d.Declaration : null,
+                    RecipientDeclaration = d.ActorId == id ? d.RecipientDeclaration : null,
                     CorrectionReason = d.ActorId == id ? d.CorrectionReason : null
                 }).ToListAsync();
 

@@ -41,6 +41,7 @@ public static partial class LeaseEndpoints
             }
         });
 
+        group.MapPost("/{leaseId:guid}/notice-decisions/{kind}/{id:guid}/dispute", DisputeDecisionAsync).RequireAuthorization();
         group.MapGet("/{leaseId:guid}/notice-deliveries", GetNoticeDeliveriesAsync).RequireAuthorization();
         group.MapPost("/{leaseId:guid}/notice-deliveries/{logId:guid}", RecordNoticeDeliveryAsync).RequireAuthorization();
 
@@ -375,9 +376,7 @@ public static partial class LeaseEndpoints
         // POST /api/leases/{leaseId}/renewal-response — respond to renewal notification
         group.MapPost("/{leaseId:guid}/renewal-response",
             async (Guid leaseId, [FromBody] RenewalResponseDto dto,
-                   LeasingDbContext db, IdentityDbContext identityDb,
-                   INotificationService notificationService, IEmailService emailService, ICommunicationContentService communicationContentService,
-                   ClaimsPrincipal user, HttpContext httpContext) =>
+                   LeasingDbContext db, ClaimsPrincipal user, HttpContext httpContext) =>
             {
                 if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
 
@@ -410,7 +409,10 @@ public static partial class LeaseEndpoints
                 if (userId != lease.TenantId && userId != lease.LandlordId) return Results.Forbid();
                 if (lease.Status != LeaseStatus.Active || lease.IsOpenEnded || !lease.AllowsRenewal)
                     return Results.BadRequest("Este contrato não admite renovação.");
-                if (DateTime.UtcNow.Date > LeaseValidator.ResponseDeadline(notification, userId == lease.LandlordId))
+                if (notification.Outcome == "NeedsReview" ||
+                    notification.TermEnd.HasValue && notification.TermEnd.Value.Date != lease.EndDate.Date ||
+                    LeaseDecisionPolicy.Today >= lease.EndDate.Date ||
+                    LeaseDecisionPolicy.Today > LeaseValidator.ResponseDeadline(notification, userId == lease.LandlordId))
                     return Results.BadRequest("O prazo de resposta à renovação já terminou.");
                 if (dto.Response == "Cancel" && userId == lease.LandlordId && LeaseValidator.IsFirstRenewalProtected(lease))
                     return Results.BadRequest("A oposição do senhorio à primeira renovação só pode produzir efeitos após três anos (Art. 1097.º, n.º 3).");
@@ -445,7 +447,7 @@ public static partial class LeaseEndpoints
                 // Registar comunicação legal com IP e timestamp
                 var communicationType = dto.Response == "Cancel" ? "NonRenewalResponse" : "RenewalResponse";
                 var content = dto.Response == "Cancel"
-                    ? $"O utilizador comunicou a sua intenção de NÃO RENOVAR o contrato de arrendamento (Lease ID: {leaseId})."
+                    ? LeaseDecisionPolicy.OppositionText(lease)
                     : $"O utilizador comunicou a sua intenção de RENOVAR o contrato de arrendamento (Lease ID: {leaseId}).";
 
                 var legalLog = new LegalCommunicationLog
@@ -463,90 +465,11 @@ public static partial class LeaseEndpoints
                 };
                 db.LegalCommunicationLogs.Add(legalLog);
 
-                // Se ambas as partes responderam, processar decisão imediatamente
-                if (notification.LandlordResponse != null && notification.TenantResponse != null)
-                {
-                    notification.Processed = true;
-
-                    if (notification.LandlordResponse == "Renew" && notification.TenantResponse == "Renew")
-                    {
-                        try { LeaseValidator.Renew(lease); }
-                        catch (ArgumentException ex) { return Results.BadRequest(ex.Message); }
-                        await db.SaveChangesAsync();
-
-                        await notificationService.SendNotificationAsync(
-                            lease.LandlordId, "LeaseRenewed",
-                            $"O contrato foi renovado até {lease.EndDate:dd/MM/yyyy}.", lease.Id);
-                        await notificationService.SendNotificationAsync(
-                            lease.TenantId, "LeaseRenewed",
-                            $"O contrato foi renovado até {lease.EndDate:dd/MM/yyyy}.", lease.Id);
-                    }
-                    else
-                    {
-                        // Pelo menos uma parte não quer renovar — contrato termina na data prevista
-                        lease.AllowsRenewal = false;
-                        lease.UpdatedAt = DateTime.UtcNow;
-
-                        var cancelledBy = notification.LandlordResponse == "Cancel" ? "senhorio" : "inquilino";
-                        var nonRenewalContent = $"Decisão de não renovação do contrato de arrendamento. " +
-                            $"O {cancelledBy} optou por não renovar. O contrato terminará em {lease.EndDate:dd/MM/yyyy}. " +
-                            $"Nos termos do Art. 9.º do NRAU (Lei n.º 6/2006), esta comunicação tem valor legal.";
-
-                        // Comunicação legal ao senhorio
-                        db.LegalCommunicationLogs.Add(new LegalCommunicationLog
-                        {
-                            LeaseId = leaseId,
-                            CommunicationType = "NonRenewalDecision",
-                            SenderId = Guid.Empty,
-                            RecipientId = lease.LandlordId,
-                            Content = nonRenewalContent,
-                            SentAt = DateTime.UtcNow,
-                            SenderIpAddress = "system",
-                            RenewalNotificationId = notification.Id,
-                            ContentHash = ComputeSha256(nonRenewalContent)
-                        });
-
-                        // Comunicação legal ao inquilino
-                        db.LegalCommunicationLogs.Add(new LegalCommunicationLog
-                        {
-                            LeaseId = leaseId,
-                            CommunicationType = "NonRenewalDecision",
-                            SenderId = Guid.Empty,
-                            RecipientId = lease.TenantId,
-                            Content = nonRenewalContent,
-                            SentAt = DateTime.UtcNow,
-                            SenderIpAddress = "system",
-                            RenewalNotificationId = notification.Id,
-                            ContentHash = ComputeSha256(nonRenewalContent)
-                        });
-
-                        await notificationService.SendNotificationAsync(
-                            lease.LandlordId, "LeaseNotRenewed",
-                            $"O contrato não será renovado. O {cancelledBy} optou por não renovar. Termina em {lease.EndDate:dd/MM/yyyy}.", lease.Id);
-                        await notificationService.SendNotificationAsync(
-                            lease.TenantId, "LeaseNotRenewed",
-                            $"O contrato não será renovado. O {cancelledBy} optou por não renovar. Termina em {lease.EndDate:dd/MM/yyyy}.", lease.Id);
-
-                        // Enviar emails de notificação de não renovação
-                        var landlordUser = await identityDb.Users.FindAsync(lease.LandlordId);
-                        var tenantUser = await identityDb.Users.FindAsync(lease.TenantId);
-                        var renderedTemplate = await communicationContentService.RenderEmailTemplateAsync(
-                            CommunicationEmailTemplateKeys.LeaseNonRenewalNotice,
-                            new Dictionary<string, string?>
-                            {
-                                ["LeaseReference"] = leaseId.ToString()[..8],
-                                ["DecisionActor"] = cancelledBy,
-                                ["LeaseEndDate"] = lease.EndDate.ToString("dd/MM/yyyy")
-                            });
-
-                        if (landlordUser?.Email != null)
-                            await emailService.SendEmailAsync(landlordUser.Email, renderedTemplate.Subject, renderedTemplate.BodyHtml);
-                        if (tenantUser?.Email != null)
-                            await emailService.SendEmailAsync(tenantUser.Email, renderedTemplate.Subject, renderedTemplate.BodyHtml);
-                    }
-                }
-
-                await db.SaveChangesAsync();
+                // A response records intent. Re-evaluate the latest delivery at the term boundary.
+                notification.TermEnd ??= lease.EndDate;
+                notification.DecisionVersion = Guid.NewGuid();
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict("A resposta mudou. Consulta a renovação novamente."); }
 
                 return Results.Ok(new LeaseRenewalStatusDto
                 {
@@ -562,6 +485,7 @@ public static partial class LeaseEndpoints
                     TenantResponse = notification.TenantResponse,
                     TenantRespondedAt = notification.TenantRespondedAt,
                     Processed = notification.Processed,
+                    Outcome = notification.Outcome,
                     LandlordNoticeDays = notification.LandlordNoticeDays,
                     TenantNoticeDays = notification.TenantNoticeDays
                 });
@@ -605,6 +529,7 @@ public static partial class LeaseEndpoints
                     TenantResponse = notification.TenantResponse,
                     TenantRespondedAt = notification.TenantRespondedAt,
                     Processed = notification.Processed,
+                    Outcome = notification.Outcome,
                     LandlordNoticeDays = notification.LandlordNoticeDays,
                     TenantNoticeDays = notification.TenantNoticeDays
                 });
@@ -709,9 +634,9 @@ public static partial class LeaseEndpoints
                 if (userId != lease.TenantId && userId != lease.LandlordId)
                     return Results.Forbid();
 
-                var now = DateTime.UtcNow;
-                var opposed = await LandlordOpposedAsync(db, lease);
-                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease, opposed);
+                var now = LeaseDecisionPolicy.Today;
+                var opposed = await LeaseDecisionPolicy.LandlordOpposedAsync(db, lease, now);
+                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease, opposed, now);
                 var canTerminate = userId == lease.TenantId && now >= eligibilityDate && lease.Status == LeaseStatus.Active;
                 var noticeStart = now.Date < eligibilityDate ? eligibilityDate : now.Date;
                 var noticeDays = LeaseValidator.GetTenantDenunciaNoticeDays(lease, noticeStart, opposed);
@@ -729,7 +654,7 @@ public static partial class LeaseEndpoints
                 }
 
                 var hasPending = await db.LeaseTerminationRequests
-                    .AnyAsync(r => r.LeaseId == leaseId && r.Status == "Pending");
+                    .AnyAsync(r => r.LeaseId == leaseId && (r.Status == "Pending" || r.Status == "NeedsReview"));
 
                 return Results.Ok(new EarlyTerminationInfoDto
                 {
@@ -763,9 +688,10 @@ public static partial class LeaseEndpoints
                 var lease = await db.Leases.FindAsync(leaseId);
                 if (lease == null) return Results.NotFound("Arrendamento não encontrado.");
 
-                var now = DateTime.UtcNow;
+                var requestedAt = DateTime.UtcNow;
+                var now = NoticeDeliveryRules.LocalDate(requestedAt).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
                 var proposedDate = dto.ProposedTerminationDate.ToUniversalTime().Date;
-                var opposed = await LandlordOpposedAsync(db, lease);
+                var opposed = await LeaseDecisionPolicy.LandlordOpposedAsync(db, lease, now);
 
                 // Validação completa (prazo certo: Art. 1098.º CC; duração indeterminada: Art. 1100.º n.º 1 CC)
                 try
@@ -773,7 +699,7 @@ public static partial class LeaseEndpoints
                     if (lease.IsOpenEnded)
                         LeaseValidator.ValidateTenantOpenEndedDenuncia(lease, userId, proposedDate, now);
                     else
-                        LeaseValidator.ValidateEarlyTermination(lease, userId, opposed);
+                        LeaseValidator.ValidateEarlyTermination(lease, userId, opposed, now);
                 }
                 catch (ArgumentException ex)
                 {
@@ -790,7 +716,7 @@ public static partial class LeaseEndpoints
 
                 // Verificar se já existe pedido pendente
                 var existingRequest = await db.LeaseTerminationRequests
-                    .AnyAsync(r => r.LeaseId == leaseId && r.Status == "Pending");
+                    .AnyAsync(r => r.LeaseId == leaseId && (r.Status == "Pending" || r.Status == "NeedsReview"));
                 if (existingRequest)
                     return Results.BadRequest("Já existe um pedido de denúncia antecipada pendente para este contrato.");
 
@@ -799,13 +725,13 @@ public static partial class LeaseEndpoints
 
                 if (proposedDate <= now.Date || proposedDate != LeaseValidator.MonthEnd(proposedDate))
                     return Results.BadRequest("Escolha o último dia de um mês futuro ou do mês em curso (Art. 1098.º ou 1100.º do Código Civil).");
-                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease, opposed);
+                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease, opposed, now);
                 var noticeDays = LeaseValidator.GetTenantDenunciaNoticeDays(lease, now, opposed);
                 var noticeEnd = now.Date.AddDays(noticeDays);
                 var earliestDate = LeaseValidator.MonthEnd(noticeEnd);
 
                 // A data proposta não pode ser posterior ao fim do contrato em contratos com prazo certo
-                if (!lease.IsOpenEnded && proposedDate > lease.EndDate)
+                if (!lease.IsOpenEnded && proposedDate >= lease.EndDate.Date)
                     return Results.BadRequest("A data proposta não pode ser posterior à data de término do contrato. Utilize a oposição à renovação em vez da denúncia antecipada.");
 
                 // Use the notice shortfall, excluding any extra days to the end of the month.
@@ -828,6 +754,7 @@ public static partial class LeaseEndpoints
                     LeaseId = leaseId,
                     RequestedById = userId,
                     TerminationType = "EarlyTermination",
+                    RequestedAt = requestedAt,
                     Reason = dto.Reason,
                     RequiredNoticeDays = noticeDays,
                     EarliestTerminationDate = earliestDate,
@@ -843,22 +770,12 @@ public static partial class LeaseEndpoints
                 db.LeaseTerminationRequests.Add(terminationRequest);
 
                 // Criar comunicação legal
-                var content = lease.IsOpenEnded
-                    ? $"Denúncia do contrato de arrendamento de duração indeterminada (Art. 1100.º n.º 1 CC). " +
-                      $"O inquilino comunicou a sua intenção de terminar o contrato em {proposedDate:dd/MM/yyyy}. " +
-                      $"Pré-aviso legal: {noticeDays} dias. Sem indemnização (pré-aviso cumprido). " +
-                      $"Motivo: {dto.Reason}"
-                    : $"Denúncia antecipada do contrato de arrendamento (Art. 1098.º CC). " +
-                      $"O inquilino comunicou a sua intenção de terminar o contrato em {proposedDate:dd/MM/yyyy}. " +
-                      $"Pré-aviso legal: {noticeDays} dias. " +
-                      (indemnificationRequired
-                          ? $"Indemnização devida: {indemnification:F2}€. "
-                          : "Sem indemnização (pré-aviso cumprido). ") +
-                      $"Motivo: {dto.Reason}";
+                var content = LeaseDecisionPolicy.ExitText(lease, proposedDate);
 
                 var legalLog = new LegalCommunicationLog
                 {
                     LeaseId = leaseId,
+                    TerminationRequestId = terminationRequest.Id,
                     CommunicationType = "EarlyTerminationNotice",
                     SenderId = userId,
                     RecipientId = lease.LandlordId,
@@ -926,6 +843,7 @@ public static partial class LeaseEndpoints
                     {
                         r.Id,
                         r.TerminationType,
+                        r.DisputedAt,
                         r.Reason,
                         r.RequestedAt,
                         r.RequiredNoticeDays,
@@ -1000,7 +918,7 @@ public static partial class LeaseEndpoints
                         "de habitação própria ou do seu descendente, pelo que é necessária a declaração expressa deste requisito.");
 
                 var hasPending = await db.LeaseTerminationRequests
-                    .AnyAsync(r => r.LeaseId == leaseId && r.Status == "Pending");
+                    .AnyAsync(r => r.LeaseId == leaseId && (r.Status == "Pending" || r.Status == "NeedsReview"));
                 if (hasPending)
                     return Results.BadRequest("Já existe um pedido de terminação pendente para este contrato.");
 
@@ -1036,8 +954,8 @@ public static partial class LeaseEndpoints
                     $"O senhorio comunica a denúncia para habitação própria permanente do beneficiário {beneficiaryName} " +
                     $"({(relation == "Self" ? "próprio senhorio" : "descendente de 1.º grau")}). " +
                     $"Requisitos legais do Art. 1102.º n.º 1 CC (propriedade há ≥2 anos e ausência de outra habitação própria há ≥1 ano): declaração do senhorio, não verificada pela plataforma. " +
-                    $"Pré-aviso legal: 6 meses — o contrato termina em {proposedDate:dd/MM/yyyy}. " +
-                    $"Indemnização devida ao inquilino: 12 rendas mensais = {indemnification:F2}€ (Art. 1102.º n.º 1 CC).";
+                    $"Data de saída proposta para análise: {proposedDate:dd/MM/yyyy}. " +
+                    $"Indemnização estimada para o inquilino: 12 rendas mensais = {indemnification:F2}€ (Art. 1102.º n.º 1 CC).";
 
                 db.LegalCommunicationLogs.Add(new LegalCommunicationLog
                 {
@@ -1057,8 +975,8 @@ public static partial class LeaseEndpoints
 
                 await notificationService.SendNotificationAsync(
                     lease.TenantId, "HousingNeed",
-                    $"O senhorio denunciou o contrato para necessidade de habitação (Art. 1102.º CC). " +
-                    $"O contrato termina em {proposedDate:dd/MM/yyyy} e é devida indemnização de 12 rendas ({indemnification:F2}€).",
+                    $"O senhorio registou uma intenção de denúncia por necessidade de habitação (Art. 1102.º CC). " +
+                    $"A data proposta de {proposedDate:dd/MM/yyyy} e a indemnização estimada de {indemnification:F2}€ requerem análise.",
                     lease.Id);
 
                 return Results.Ok(new
@@ -1791,10 +1709,6 @@ public static partial class LeaseEndpoints
 
         return builder.ToString().Normalize(NormalizationForm.FormC).ToUpperInvariant().Trim();
     }
-
-    private static Task<bool> LandlordOpposedAsync(LeasingDbContext db, Lease lease) =>
-        lease.IsOpenEnded ? Task.FromResult(false) : db.LeaseRenewalNotifications.AnyAsync(n =>
-            n.LeaseId == lease.Id && n.LandlordResponse == "Cancel" && n.LandlordRespondedAt >= lease.StartDate);
 
     private static string BuildLeaseNoticeEmail(string title, string intro, string legalNote, params (string Label, string Value)[] details)
     {

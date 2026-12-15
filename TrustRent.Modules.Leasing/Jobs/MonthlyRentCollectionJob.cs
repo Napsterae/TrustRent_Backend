@@ -5,6 +5,7 @@ using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
 using TrustRent.Modules.Leasing.Services;
 using TrustRent.Shared.Models;
+using TrustRent.Shared.Contracts.Interfaces;
 
 namespace TrustRent.Modules.Leasing.Jobs;
 
@@ -19,6 +20,7 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
     private readonly LeasingDbContext _db;
     private readonly IStripePaymentService _paymentService;
     private readonly ILogger<MonthlyRentCollectionJob> _logger;
+    private readonly LeaseBoundaryProcessor _boundaries;
     private readonly RentIncreaseProcessor _increases;
     private readonly IArrearsService? _arrearsService;
 
@@ -28,9 +30,11 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
         IStripePaymentService paymentService,
         ILogger<MonthlyRentCollectionJob> logger,
         RentIncreaseProcessor increases,
+        INotificationService notifications,
         IArrearsService? arrearsService = null)
     {
         _increases = increases;
+        _boundaries = new LeaseBoundaryProcessor(db, notifications, logger);
         _db = db;
         _paymentService = paymentService;
         _logger = logger;
@@ -39,7 +43,8 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
 
     public async Task ExecuteAsync()
     {
-        var today = RentIncreasePolicy.Day(DateTime.UtcNow);
+        var today = LeaseDecisionPolicy.Today;
+        await _boundaries.ProcessAsync(today);
         await _increases.ApplyDueAsync(today);
         _logger.LogInformation("Starting monthly rent collection for {Date}", today);
 

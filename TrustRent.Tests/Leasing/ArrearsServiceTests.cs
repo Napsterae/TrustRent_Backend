@@ -450,7 +450,7 @@ public class ArrearsServiceTests
     }
 
     [Fact]
-    public async Task DailyMaintenanceJob_ExpiredCureDeadlineUnpaid_TerminatesLease()
+    public async Task DailyMaintenanceJob_ExpiredCureDeadlineUnpaid_RequiresReview()
     {
         using var db = CreateContext();
         var service = CreateService(db);
@@ -481,8 +481,10 @@ public class ArrearsServiceTests
 
         await job.ExecuteAsync();
 
-        Assert.Equal(LeaseStatus.TerminatedEarly, lease.Status);
-        Assert.Equal("Completed", req.Status);
+        Assert.Equal(LeaseStatus.Active, lease.Status);
+        Assert.Equal("NeedsReview", req.Status);
+        Assert.False(lease.BreachCureUsed);
+        Assert.Single(db.LeaseHistories, h => h.Action == "BreachReview");
     }
 
     // ===================================================================
@@ -536,6 +538,34 @@ public class ArrearsServiceTests
         Assert.Equal("Cured", req.Status);
         Assert.True(lease.BreachCureUsed);
         Assert.Null(lease.LateSince);
+    }
+
+    [Theory]
+    [InlineData("Pending")]
+    [InlineData("NeedsReview")]
+    public async Task DisputedBreach_PreservesDeadlineWithoutAutomaticCureOrDuplicateRequests(string status)
+    {
+        using var db = CreateContext();
+        var service = CreateService(db);
+        var lease = CreateActiveLease(DateTime.UtcNow.Date.AddMonths(-5), 800m);
+        db.Leases.Add(lease);
+        await db.SaveChangesAsync();
+        var request = await service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice);
+        request.Status = status;
+        request.DisputedAt = DateTime.UtcNow;
+        request.DisputedById = lease.TenantId;
+        await db.SaveChangesAsync();
+
+        var ledger = await service.GetArrearsLedgerAsync(lease.Id);
+        Assert.NotNull(request.CureDeadline);
+        Assert.Equal(request.CureDeadline, ledger!.CureDeadline);
+        Assert.Equal(status, ledger.PendingBreachResolution!.Status);
+        Assert.False(ledger.CanCure);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.CureBreachResolutionAsync(lease.Id, lease.TenantId, "ip", "ua"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.RequestBreachResolutionAsync(lease.Id, lease.LandlordId, "Mora", "ip", "ua", notice: FormalNotice));
+        Assert.False(lease.BreachCureUsed);
     }
 
     [Fact]
@@ -758,6 +788,14 @@ public class ArrearsServiceTests
         Assert.NotNull(ledger);
         Assert.Equal(5, ledger!.LateEvents12Months);
         Assert.True(ledger.FrequencyResolutionEligible);
+
+        // A later ledger cannot justify resolution before the warning or the fifth delay.
+        foreach (var invalidDay in new[] { today.AddMonths(-2), today.AddMonths(-1) })
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.RequestBreachResolutionAsync(
+                lease.Id, lease.LandlordId, "Repetição de atrasos", "ip", "ua", false,
+                BreachResolutionGround.LateFrequency, FormalNotice with { ServedOn = DateOnly.FromDateTime(invalidDay) }));
+        }
 
         var req = await service.RequestBreachResolutionAsync(
             lease.Id, lease.LandlordId, "Repetição de atrasos", "ip", "ua",

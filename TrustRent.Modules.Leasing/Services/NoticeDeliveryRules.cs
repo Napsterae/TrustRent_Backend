@@ -7,10 +7,11 @@ namespace TrustRent.Modules.Leasing.Services;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public record DeliverySubmission(Guid RecipientId, string? Method, DateOnly ServedOn, string? Reference,
-    string? DeliveredContent, string? Declaration, int ExpectedRevision, string? CorrectionReason);
+    string? DeliveredContent, string? Declaration, int ExpectedRevision, string? CorrectionReason, string? RecipientDeclaration = null);
 
 public static class NoticeDeliveryRules
 {
+    public const string SingleRecipient = "Confirmo que a comunicação foi assinada e entregue por carta registada com aviso de receção e que não existem outros destinatários necessários, incluindo cônjuge ou outros titulares.";
     public const string Statement = "Declaro que o texto indicado foi entregue ao destinatário identificado, pelo meio e na data indicados, e que conservo o comprovativo.";
     public static readonly IReadOnlyDictionary<string, string> Methods = new Dictionary<string, string>
     {

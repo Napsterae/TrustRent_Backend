@@ -229,7 +229,7 @@ public class RentIncreaseDepositCapTests
         }).Build();
         var stripe = new Mock<IStripePaymentService>();
         var job = new MonthlyRentCollectionJob(db, stripe.Object, Mock.Of<ILogger<MonthlyRentCollectionJob>>(),
-            Processor(db, config));
+            Processor(db, config), _notificationMock.Object);
         await job.ExecuteAsync();
         stripe.Verify(s => s.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, due, 0, expected), Times.Once);
         Assert.Equal(served, request.Applied);

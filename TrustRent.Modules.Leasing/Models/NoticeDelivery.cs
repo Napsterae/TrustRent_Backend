@@ -15,6 +15,7 @@ public sealed class NoticeDelivery
     public required string DeliveredContent { get; init; }
     public required string ContentHash { get; init; }
     public required string Declaration { get; init; }
+    public string? RecipientDeclaration { get; init; }
     public string? CorrectionReason { get; init; }
     public LegalCommunicationLog Communication { get; init; } = null!;
 }

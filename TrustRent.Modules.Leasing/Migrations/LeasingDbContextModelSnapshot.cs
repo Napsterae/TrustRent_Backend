@@ -88,6 +88,7 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasColumnType("text");
 
                     b.Property<DateTime>("EndDate")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("ExternalSigningRequestId")
@@ -170,6 +171,7 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
@@ -272,6 +274,16 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<DateTime>("DeadlineDate")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid>("DecisionVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("DisputedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DisputedById")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("LandlordNoticeDays")
                         .HasColumnType("integer");
 
@@ -291,7 +303,11 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<DateTime>("NotifiedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Outcome")
+                        .HasColumnType("text");
+
                     b.Property<bool>("Processed")
+                        .IsConcurrencyToken()
                         .HasColumnType("boolean");
 
                     b.Property<int>("TenantNoticeDays")
@@ -307,11 +323,17 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<string>("TenantResponseIpAddress")
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("TermEnd")
+                        .HasColumnType("timestamp with time zone");
+
                     b.HasKey("Id");
 
                     b.HasIndex("LeaseId");
 
                     b.HasIndex("Processed");
+
+                    b.HasIndex("LeaseId", "TermEnd")
+                        .IsUnique();
 
                     b.ToTable("LeaseRenewalNotifications", "leasing");
                 });
@@ -463,8 +485,18 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<DateTime?>("CuredAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid>("DecisionVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
                     b.Property<bool?>("DeclaresNoAlternativeHousing")
                         .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("DisputedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DisputedById")
+                        .HasColumnType("uuid");
 
                     b.Property<DateTime>("EarliestTerminationDate")
                         .HasColumnType("timestamp with time zone");
@@ -516,6 +548,7 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasColumnType("integer");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasColumnType("text");
 
@@ -657,6 +690,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsRequired()
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
+
+                    b.Property<string>("RecipientDeclaration")
+                        .HasColumnType("text");
 
                     b.Property<Guid>("RecipientId")
                         .HasColumnType("uuid");

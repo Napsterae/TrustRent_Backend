@@ -229,6 +229,20 @@ public class LeasingDbContext : DbContext
         });
         modelBuilder.Entity<Lease>().Property(l => l.MonthlyRent).IsConcurrencyToken();
 
+        modelBuilder.Entity<Lease>().Property(l => l.EndDate).IsConcurrencyToken();
+        modelBuilder.Entity<Lease>().Property(l => l.Status).IsConcurrencyToken();
+        modelBuilder.Entity<LeaseRenewalNotification>(b =>
+        {
+            b.Property(n => n.DecisionVersion).IsConcurrencyToken();
+            b.Property(n => n.Processed).IsConcurrencyToken();
+            b.HasIndex(n => new { n.LeaseId, n.TermEnd }).IsUnique();
+        });
+        modelBuilder.Entity<LeaseTerminationRequest>(b =>
+        {
+            b.Property(r => r.DecisionVersion).IsConcurrencyToken();
+            b.Property(r => r.Status).IsConcurrencyToken();
+        });
+
         modelBuilder.Entity<NoticeDelivery>(builder =>
         {
             builder.HasOne(d => d.Communication).WithMany().HasForeignKey(d => d.CommunicationId)

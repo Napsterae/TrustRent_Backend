@@ -61,14 +61,15 @@ public class ArrearsService : IArrearsService
         await ExcludeSystemNoticesAsync(ledger);
 
         var pending = await _db.LeaseTerminationRequests
-            .Where(r => r.LeaseId == leaseId && r.TerminationType == "BreachResolution" && r.Status == "Pending")
+            .Where(r => r.LeaseId == leaseId && r.TerminationType == "BreachResolution" &&
+                (r.Status == "Pending" || r.Status == "NeedsReview"))
             .OrderByDescending(r => r.RequestedAt)
             .FirstOrDefaultAsync();
 
         if (pending != null)
         {
             var effectiveDeadline = lease.BreachCureUsed ? null : pending.CureDeadline;
-            ledger.CanCure = effectiveDeadline >= DateTime.UtcNow;
+            ledger.CanCure = pending.Status == "Pending" && !pending.DisputedAt.HasValue && effectiveDeadline >= DateTime.UtcNow;
             ledger.CureDeadline = effectiveDeadline;
             ledger.PendingBreachResolution = new BreachResolutionInfoDto
             {
@@ -296,7 +297,7 @@ public class ArrearsService : IArrearsService
                 .OrderByDescending(r => r.RequestedAt)
                 .FirstOrDefault();
 
-            if (pendingBreach != null
+            if (pendingBreach != null && pendingBreach.DisputedAt == null
                 && !lease.BreachCureUsed
                 && ledger.LateUnpaidMonths == 0
                 && pendingBreach.CureDeadline >= now)
@@ -404,7 +405,7 @@ public class ArrearsService : IArrearsService
             throw new InvalidOperationException("Apenas contratos ativos podem ser resolvidos por incumprimento.");
 
         var hasPending = await _db.LeaseTerminationRequests
-            .AnyAsync(r => r.LeaseId == leaseId && r.TerminationType == "BreachResolution" && r.Status == "Pending");
+            .AnyAsync(r => r.LeaseId == leaseId && r.TerminationType == "BreachResolution" && (r.Status == "Pending" || r.Status == "NeedsReview"));
         if (hasPending)
             throw new InvalidOperationException("Já existe uma resolução por incumprimento pendente para este contrato.");
 
@@ -438,7 +439,8 @@ public class ArrearsService : IArrearsService
 
         var served = notice.ServedOn.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
         if (!isFrequencyGround && !ledger.UnpaidMonths.Any(m => m.IsLate && m.DueDate.AddMonths(_resolutionArrearsMonths) <= served)
-            || isFrequencyGround && (ledger.RegisteredNoticeSentAt?.Date > served
+            || isFrequencyGround && (ledger.RegisteredNoticeSentAt?.Date >= served
+                || !ledger.LateEvents.Any(e => e.GraceDeadline >= ledger.RegisteredNoticeSentAt && e.GraceDeadline < served)
                 || ledger.LateEvents.Count(e => e.GraceDeadline < served) <= _frequencyMaxEvents))
             throw new InvalidOperationException("O fundamento indicado ainda não se verificava na data da comunicação.");
 
@@ -533,11 +535,11 @@ public class ArrearsService : IArrearsService
         });
 
         var cureNoticeClause = isFrequencyGround
-            ? "Fundamento por repetição de atrasos (Art. 1083.º n.º 4 CC): a resolução produz efeitos na data comunicada, sem prazo de sanação."
+            ? "Fundamento por repetição de atrasos (Art. 1083.º n.º 4 CC): sem prazo de sanação automática. A resolução requer análise."
             : cureDeadline.HasValue
                 ? $"Sanação (Art. 1084.º CC): o inquilino pode evitar a resolução regularizando as rendas em atraso " +
                   $"até {cureDeadline.Value:dd/MM/yyyy}. Este direito de sanação só pode ser usado uma vez no contrato. " +
-                  $"Sem sanação, a resolução produz efeitos a partir de {cureDeadline.Value:dd/MM/yyyy}."
+                  $"Sem sanação, o pedido segue para análise."
                 : "O direito de sanação já foi utilizado anteriormente neste contrato (Art. 1084.º CC) e não pode ser exercido novamente.";
 
         var content = isFrequencyGround
@@ -545,7 +547,7 @@ public class ArrearsService : IArrearsService
               $"O senhorio comunica a resolução com fundamento na repetição de atrasos: {ledger.LateEvents12Months} períodos " +
               $"com pagamento para além do período de tolerância de {_graceDays} dias, nos últimos {_frequencyWindowMonths} meses, " +
               $"com aviso escrito por registo enviado após o 3.º atraso (Art. 1083.º n.º 6 CC). " +
-              $"A resolução produz efeitos a partir de {effectiveTerminationDate:dd/MM/yyyy}."
+              $"A resolução registada requer análise."
             : $"Resolução do contrato por incumprimento (Art. 1083.º n.º 3 do Código Civil). " +
               $"O senhorio comunica a resolução do contrato com fundamento em {ledger.LateUnpaidMonths} meses de rendas em mora " +
               $"({ledger.TotalArrearsAmount:F2}€ em atraso). " +
@@ -554,6 +556,7 @@ public class ArrearsService : IArrearsService
         _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
         {
             LeaseId = leaseId,
+            TerminationRequestId = request.Id,
             CommunicationType = "BreachResolutionNotice",
             SenderId = requestedBy,
             RecipientId = lease.TenantId,
@@ -577,12 +580,9 @@ public class ArrearsService : IArrearsService
 
         await _notificationService.SendNotificationAsync(lease.TenantId, "BreachResolution", tenantNotification, leaseId);
 
-        var landlordNotification = isFrequencyGround
-            ? "Resolução por incumprimento registada (repetição de atrasos — Art. 1083.º n.º 4 CC). O contrato termina na data comunicada."
-            : cureDeadline.HasValue
-                ? $"Resolução por incumprimento registada. Sem sanação do inquilino até {cureDeadline.Value:dd/MM/yyyy}, " +
-                  "o contrato termina nessa data."
-                : "Resolução por incumprimento registada (direito de sanação já utilizado anteriormente neste contrato).";
+        var landlordNotification = cureDeadline.HasValue
+            ? $"Resolução registada. Prazo de sanação até {cureDeadline.Value:dd/MM/yyyy}. Sem sanação, o pedido segue para análise."
+            : "Resolução registada para análise. O estado do arrendamento mantém-se.";
 
         await _notificationService.SendNotificationAsync(lease.LandlordId, "BreachResolution", landlordNotification, leaseId);
 
@@ -620,13 +620,14 @@ public class ArrearsService : IArrearsService
 
         var now = DateTime.UtcNow;
 
+        if (request.DisputedAt.HasValue) throw new InvalidOperationException("A contestação requer análise dos pagamentos e do prazo de sanação.");
         if (!request.CureDeadline.HasValue)
             throw new InvalidOperationException("Esta resolução não admite sanação ao abrigo do Art. 1084.º do Código Civil.");
 
         if (now > request.CureDeadline.Value)
             throw new InvalidOperationException(
                 $"O prazo de sanação de 1 mês (Art. 1084.º CC) expirou em {request.CureDeadline.Value:dd/MM/yyyy}. " +
-                "A resolução mantém-se.");
+                "O pedido requer análise.");
 
         var payments = await GetMonthlyPaymentsAsync(leaseId);
         var increases = await GetIncreasesAsync(leaseId);

@@ -4,6 +4,11 @@ public class LeaseRenewalNotification
 {
     public Guid Id { get; set; }
     public Guid LeaseId { get; set; }
+    public Guid DecisionVersion { get; set; }
+    public Guid? DisputedById { get; set; }
+    public DateTime? DisputedAt { get; set; }
+    public DateTime? TermEnd { get; set; }
+    public string? Outcome { get; set; }
     
     public DateTime NotifiedAt { get; set; } = DateTime.UtcNow;
     public DateTime DeadlineDate { get; set; }

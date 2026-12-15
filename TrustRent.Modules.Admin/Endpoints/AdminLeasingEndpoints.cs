@@ -126,6 +126,14 @@ public static class AdminLeasingEndpoints
                     x.TenantSignatureVerified,
                     Status = x.Status.ToString(),
                     x.CreatedAt,
+                    RenewalDecisions = db.LeaseRenewalNotifications.Where(n => n.LeaseId == x.Id)
+                        .OrderByDescending(n => n.NotifiedAt)
+                        .Select(n => new { n.Id, n.TermEnd, n.Outcome, n.DisputedAt, n.Processed,
+                            n.LandlordResponse, n.TenantResponse }).ToList(),
+                    TerminationDecisions = db.LeaseTerminationRequests.Where(r => r.LeaseId == x.Id)
+                        .OrderByDescending(r => r.RequestedAt)
+                        .Select(r => new { r.Id, r.Status, r.TerminationType, r.ProposedTerminationDate,
+                            r.DisputedAt, r.CureDeadline }).ToList(),
                     RentIncreases = db.RentIncreaseRequests.Where(r => r.LeaseId == x.Id)
                         .OrderByDescending(r => r.RequestedAt)
                         .Select(r => new

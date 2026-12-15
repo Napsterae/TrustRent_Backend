@@ -4,6 +4,7 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
@@ -56,14 +57,12 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     {
         _logger.LogInformation("Daily maintenance job started at {Time}", DateTime.UtcNow);
 
-        await ProcessRenewalDecisions();
-        await ProcessLeaseExpirations();
+        await new LeaseBoundaryProcessor(_db, _notificationService, _logger).ProcessAsync(LeaseDecisionPolicy.Today);
         await ProcessStuckAwaitingPaymentLeases();
         await ProcessLeaseRenewalNotifications();
         await ProcessQuarterlyLeaseReviews();
         await ProcessClosedTicketReviews();
         await _reviewService.ProcessExpiredReviewsAsync();
-        await ProcessTerminationRequests();
         await ProcessHousingNeedReminders();
         await ProcessTaxRegistrationAlertsAsync();
 
@@ -75,35 +74,6 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         await ProcessExpiringPaymentMethods();
 
         _logger.LogInformation("Daily maintenance job completed at {Time}", DateTime.UtcNow);
-    }
-
-    /// <summary>
-    /// Expire leases that have passed their end date.
-    /// </summary>
-    private async Task ProcessLeaseExpirations()
-    {
-        var expiredLeases = await _db.Leases
-            .Where(l => l.Status == LeaseStatus.Active && l.EndDate <= DateTime.UtcNow)
-            .ToListAsync();
-
-        foreach (var lease in expiredLeases)
-        {
-            // EndDate is exclusive. Never create a new monthly charge on expiry.
-            lease.Status = LeaseStatus.Expired;
-            lease.UpdatedAt = DateTime.UtcNow;
-
-            await _notificationService.SendNotificationAsync(
-                lease.LandlordId, "LeaseExpired",
-                "O seu contrato de arrendamento expirou.", lease.Id);
-            await _notificationService.SendNotificationAsync(
-                lease.TenantId, "LeaseExpired",
-                "O seu contrato de arrendamento expirou.", lease.Id);
-
-            _logger.LogInformation("Lease {LeaseId} expired", lease.Id);
-        }
-
-        if (expiredLeases.Count > 0)
-            await _db.SaveChangesAsync();
     }
 
     /// <summary>
@@ -156,19 +126,17 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
             if (existingNotification) continue;
 
             if (lease.IsOpenEnded) continue;
-            var months = lease.RenewalDate.HasValue ? LeaseValidator.RenewalMonths(lease) : lease.DurationMonths;
-            var shortNotice = (int)Math.Ceiling((lease.EndDate.Date - (lease.RenewalDate ?? lease.StartDate).Date).Days / 3m);
-            var landlordDays = months < 6 ? shortNotice : GetLandlordNoticeDays(months);
-            var tenantDays = months < 6 ? shortNotice : GetTenantNoticeDays(months);
+            var (landlordDays, tenantDays) = LeaseDecisionPolicy.NoticeDays(lease);
             var legalDeadlineDays = Math.Max(landlordDays, tenantDays);
             var notificationDate = lease.EndDate.AddDays(-(legalDeadlineDays + 14)); // +14 days margin
 
-            if (DateTime.UtcNow >= notificationDate && DateTime.UtcNow < lease.EndDate)
+            if (LeaseDecisionPolicy.Today >= notificationDate.Date && LeaseDecisionPolicy.Today < lease.EndDate.Date)
             {
                 var notification = new LeaseRenewalNotification
                 {
                     Id = Guid.NewGuid(),
                     LeaseId = lease.Id,
+                    TermEnd = lease.EndDate,
                     DeadlineDate = lease.EndDate.AddDays(-legalDeadlineDays),
                     LandlordNoticeDays = landlordDays,
                     TenantNoticeDays = tenantDays
@@ -176,15 +144,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
 
                 _db.LeaseRenewalNotifications.Add(notification);
 
-                var landlordMessage = $"O seu contrato de arrendamento termina em {(lease.EndDate - DateTime.UtcNow).Days} dias. Deseja renovar ou cancelar?";
-                var tenantMessage = landlordMessage;
-
-                await _notificationService.SendNotificationAsync(
-                    lease.LandlordId, "LeaseRenewal", landlordMessage, lease.Id);
-
-                await _notificationService.SendNotificationAsync(
-                    lease.TenantId, "LeaseRenewal", tenantMessage, lease.Id);
-
+                var landlordMessage = $"O período atual do arrendamento termina em {lease.EndDate:dd/MM/yyyy}. Consulte os prazos e as opções de renovação.";
                 // Registar comunicações legais (sistema automático — IP "system")
                 _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
                 {
@@ -204,19 +164,28 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                     CommunicationType = "RenewalNotification",
                     SenderId = Guid.Empty,
                     RecipientId = lease.TenantId,
-                    Content = tenantMessage,
+                    Content = landlordMessage,
                     SentAt = DateTime.UtcNow,
                     SenderIpAddress = "system",
                     RenewalNotificationId = notification.Id,
-                    ContentHash = ComputeSha256(tenantMessage)
+                    ContentHash = ComputeSha256(landlordMessage)
                 });
 
-                _logger.LogInformation("Sent renewal notification for lease {LeaseId}, deadline: {Deadline}",
-                    lease.Id, notification.DeadlineDate);
+                try { await _db.SaveChangesAsync(); }
+                catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+                    { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_LeaseRenewalNotifications_LeaseId_TermEnd" })
+                {
+                    _db.ChangeTracker.Clear();
+                    continue;
+                }
+
+                foreach (var recipient in new[] { lease.LandlordId, lease.TenantId })
+                {
+                    try { await _notificationService.SendNotificationAsync(recipient, "LeaseRenewal", landlordMessage, lease.Id); }
+                    catch (Exception ex) { _logger.LogWarning(ex, "Renewal reminder failed for {LeaseId}", lease.Id); }
+                }
             }
         }
-
-        await _db.SaveChangesAsync();
     }
 
     /// <summary>
@@ -273,52 +242,6 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         }
     }
 
-    private async Task ProcessRenewalDecisions()
-    {
-        var today = DateTime.UtcNow.Date;
-        var pending = await _db.LeaseRenewalNotifications.Where(n => !n.Processed).ToListAsync();
-        foreach (var notice in pending)
-        {
-            var lease = await _db.Leases.FindAsync(notice.LeaseId);
-            if (lease == null || lease.Status != LeaseStatus.Active || lease.IsOpenEnded || !lease.AllowsRenewal)
-            {
-                notice.Processed = true;
-                continue;
-            }
-
-            // Silence cannot close the other party's response window.
-            if (notice.LandlordResponse == null && today <= LeaseValidator.ResponseDeadline(notice, true)
-                || notice.TenantResponse == null && today <= LeaseValidator.ResponseDeadline(notice, false))
-                continue;
-
-            var opposed = notice.TenantResponse == "Cancel"
-                || notice.LandlordResponse == "Cancel" && !LeaseValidator.IsFirstRenewalProtected(lease);
-            if (opposed)
-            {
-                lease.AllowsRenewal = false;
-                lease.UpdatedAt = DateTime.UtcNow;
-            }
-            else
-            {
-                try { LeaseValidator.Renew(lease); }
-                catch (ArgumentException ex)
-                {
-                    _logger.LogWarning(ex, "Invalid deposit on lease {LeaseId} requires review", lease.Id);
-                    continue;
-                }
-            }
-
-            notice.Processed = true;
-            await _db.SaveChangesAsync();
-            var message = opposed ? $"O contrato termina em {lease.EndDate:dd/MM/yyyy}."
-                : $"O contrato foi renovado até {lease.EndDate:dd/MM/yyyy}.";
-            foreach (var userId in new[] { lease.LandlordId, lease.TenantId })
-                await _notificationService.SendNotificationAsync(userId,
-                    opposed ? "LeaseNotRenewed" : "LeaseAutoRenewed", message, lease.Id);
-        }
-        await _db.SaveChangesAsync();
-    }
-
     /// <summary>
     /// Prazos legais de oposição à renovação para o senhorio (Art. 1097.º n.º 1 CC):
     /// ≥ 6 anos (≥ 72 meses): 240 dias; 1 a 6 anos (12–71 meses): 120 dias;
@@ -361,96 +284,6 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     }
 
     /// <summary>
-    /// Processa pedidos de denúncia antecipada (EarlyTermination) e de necessidade de habitação
-    /// (HousingNeed, Art. 1102.º CC) cuja data proposta de término já passou.
-    /// Altera o estado do contrato para TerminatedEarly.
-    /// Resoluções por incumprimento (BreachResolution) são processadas pelo
-    /// ProcessBreachResolutions — aqui ficam de fora.
-    /// </summary>
-    private async Task ProcessTerminationRequests()
-    {
-        var dueRequests = await _db.LeaseTerminationRequests
-            .Where(r => r.Status == "Pending"
-                && (r.TerminationType == "EarlyTermination" || r.TerminationType == "HousingNeed")
-                && r.ProposedTerminationDate <= DateTime.UtcNow)
-            .ToListAsync();
-
-        foreach (var request in dueRequests)
-        {
-            var lease = await _db.Leases.FindAsync(request.LeaseId);
-            if (lease == null || lease.Status != LeaseStatus.Active)
-            {
-                request.Status = "Cancelled";
-                request.ProcessedAt = DateTime.UtcNow;
-                request.ProcessedByNote = "Contrato já não está ativo.";
-                continue;
-            }
-
-            var isHousingNeed = request.TerminationType == "HousingNeed";
-
-            lease.Status = LeaseStatus.TerminatedEarly;
-            lease.UpdatedAt = DateTime.UtcNow;
-
-            request.Status = "Completed";
-            request.ProcessedAt = DateTime.UtcNow;
-            request.ProcessedByNote = isHousingNeed
-                ? "Denúncia para necessidade de habitação processada automaticamente na data comunicada (Art. 1102.º CC)."
-                : "Denúncia antecipada processada automaticamente na data proposta.";
-
-            var completionType = isHousingNeed ? "HousingNeedCompleted" : "EarlyTerminationCompleted";
-
-            var content = isHousingNeed
-                ? $"Denúncia para necessidade de habitação concluída (Art. 1102.º do Código Civil). " +
-                  $"O contrato de arrendamento (Lease ID: {lease.Id}) terminou em {request.ProposedTerminationDate:dd/MM/yyyy} " +
-                  $"por denúncia do senhorio para habitação própria. " +
-                  (request.IndemnificationAmount.HasValue && request.IndemnificationAmount.Value > 0
-                      ? $"Indemnização devida ao inquilino: {request.IndemnificationAmount.Value:F2}€ (12 rendas mensais — Art. 1102.º n.º 1 CC)."
-                      : "Sem indemnização registada.")
-                : $"Denúncia antecipada concluída. O contrato de arrendamento (Lease ID: {lease.Id}) " +
-                  $"foi terminado antecipadamente em {request.ProposedTerminationDate:dd/MM/yyyy} " +
-                  $"por pedido do inquilino (Art. 1098.º CC).";
-
-            _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
-            {
-                LeaseId = lease.Id,
-                CommunicationType = completionType,
-                SenderId = Guid.Empty,
-                RecipientId = lease.LandlordId,
-                Content = content,
-                SentAt = DateTime.UtcNow,
-                SenderIpAddress = "system",
-                ContentHash = ComputeSha256(content)
-            });
-            _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
-            {
-                LeaseId = lease.Id,
-                CommunicationType = completionType,
-                SenderId = Guid.Empty,
-                RecipientId = lease.TenantId,
-                Content = content,
-                SentAt = DateTime.UtcNow,
-                SenderIpAddress = "system",
-                ContentHash = ComputeSha256(content)
-            });
-
-            var completedMessage = isHousingNeed
-                ? $"O contrato terminou em {request.ProposedTerminationDate:dd/MM/yyyy} (denúncia para necessidade de habitação — Art. 1102.º CC)."
-                : $"O contrato foi terminado antecipadamente em {request.ProposedTerminationDate:dd/MM/yyyy}.";
-
-            await _notificationService.SendNotificationAsync(
-                lease.LandlordId, "LeaseTerminatedEarly", completedMessage, lease.Id);
-            await _notificationService.SendNotificationAsync(
-                lease.TenantId, "LeaseTerminatedEarly", completedMessage, lease.Id);
-
-            _logger.LogInformation("{TerminationType} processed for lease {LeaseId}, effective {Date}",
-                request.TerminationType, lease.Id, request.ProposedTerminationDate);
-        }
-
-        if (dueRequests.Count > 0)
-            await _db.SaveChangesAsync();
-    }
-
-    /// <summary>
     /// Art. 1102.º CC: lembrete da terminação por necessidade de habitação (30 dias antes),
     /// com a indemnização de 12 rendas registada no pedido. Idempotente por pedido: só envia se
     /// ainda não existir registo HousingNeedUpcomingTermination associado ao pedido.
@@ -482,8 +315,8 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
             var indemnity = request.IndemnificationAmount ?? 0m;
 
             var content = $"Lembrete de terminação por necessidade de habitação (Art. 1102.º CC; Pedido: {request.Id}). " +
-                $"O contrato termina em {request.ProposedTerminationDate:dd/MM/yyyy} (faltam {daysLeft} dias). " +
-                $"Indemnização devida ao inquilino: {indemnity:F2}€ (12 rendas mensais — Art. 1102.º n.º 1 CC).";
+                $"Data proposta para análise em {request.ProposedTerminationDate:dd/MM/yyyy} (faltam {daysLeft} dias). " +
+                $"Indemnização estimada para o inquilino — {indemnity:F2}€ (12 rendas mensais — Art. 1102.º n.º 1 CC).";
 
             _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
             {
@@ -512,11 +345,11 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
 
             await _notificationService.SendNotificationAsync(
                 lease.TenantId, "HousingNeedUpcomingTermination",
-                $"Lembrete: o contrato termina em {request.ProposedTerminationDate:dd/MM/yyyy} (necessidade de habitação — Art. 1102.º CC). Indemnização devida: {indemnity:F2}€.",
+                $"A data proposta de {request.ProposedTerminationDate:dd/MM/yyyy} por necessidade de habitação requer análise. Indemnização estimada — {indemnity:F2}€.",
                 lease.Id);
             await _notificationService.SendNotificationAsync(
                 lease.LandlordId, "HousingNeedUpcomingTermination",
-                $"Lembrete: o contrato termina em {request.ProposedTerminationDate:dd/MM/yyyy} (necessidade de habitação — Art. 1102.º CC).",
+                $"A data proposta de {request.ProposedTerminationDate:dd/MM/yyyy} por necessidade de habitação requer análise.",
                 lease.Id);
 
             _logger.LogInformation(
@@ -558,12 +391,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         }
     }
 
-    /// <summary>
-    /// Processa resoluções por incumprimento (Art. 1083.º n.º 3 CC) cujo prazo de
-    /// sanação de 1 mês (Art. 1084.º CC) expirou sem pagamento: a resolução produz efeitos
-    /// e o contrato termina. Se todas as rendas em atraso foram pagas antes da efetivação
-    /// e o direito de sanação ainda não foi usado, sana automaticamente em vez de terminar.
-    /// </summary>
+    // Timely settlement can cure an eligible arrears case. Unresolved cases require review.
     private async Task ProcessBreachResolutions()
     {
         var now = DateTime.UtcNow;
@@ -584,13 +412,15 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                 continue;
             }
 
-            if (_arrearsService != null && !lease.BreachCureUsed && request.CureDeadline.HasValue)
+            if (_arrearsService != null && !lease.BreachCureUsed && request.CureDeadline.HasValue && request.DisputedAt == null)
             {
                 var monthlyPayments = await _db.Payments
                     .Where(p => p.LeaseId == lease.Id && p.Type == PaymentType.MonthlyRent)
                     .ToListAsync();
                 var paidInTime = monthlyPayments.Where(p => (p.PaidAt ?? p.CreatedAt) <= request.CureDeadline.Value).ToList();
-                var ledger = _arrearsService.ComputeLedger(lease, paidInTime, request.CureDeadline.Value.Date);
+                var increases = await _db.RentIncreaseRequests.AsNoTracking()
+                    .Where(r => r.LeaseId == lease.Id && r.Applied).ToListAsync();
+                var ledger = _arrearsService.ComputeLedger(lease, paidInTime, request.CureDeadline.Value.Date, increases);
                 if (ledger.LateUnpaidMonths == 0)
                 {
                     request.Status = "Cured";
@@ -623,72 +453,13 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                 }
             }
 
-            var effectiveDate = request.CureDeadline ?? request.ProposedTerminationDate;
-            var repeatedDelays = false;
-            if (!string.IsNullOrWhiteSpace(request.ArrearsEvidence))
-            {
-                using var evidence = System.Text.Json.JsonDocument.Parse(request.ArrearsEvidence);
-                repeatedDelays = evidence.RootElement.TryGetProperty("Ground", out var ground)
-                    && ground.GetString() == "LateFrequency";
-            }
-
-            lease.Status = LeaseStatus.TerminatedEarly;
-            lease.UpdatedAt = now;
-
-            request.Status = "Completed";
-            request.ProcessedAt = now;
-            request.ProcessedByNote = repeatedDelays
-                ? "Resolução por atrasos repetidos (Art. 1083.º, n.º 4 do Código Civil)."
-                : request.CureDeadline.HasValue
-                ? "Resolução por incumprimento efetivada: prazo de sanação de 1 mês (Art. 1084.º CC) expirou sem pagamento das rendas em atraso."
-                : "Resolução por incumprimento efetivada: direito de sanação (Art. 1084.º CC) já havia sido utilizado anteriormente.";
-
-            var basis = repeatedDelays ? "atrasos repetidos (Art. 1083.º, n.º 4)" : "rendas em mora (Art. 1083.º, n.º 3)";
-            var content = $"Resolução do contrato {lease.Id} por {basis}, com efeitos a {effectiveDate:dd/MM/yyyy}.";
-
-            _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
-            {
-                LeaseId = lease.Id,
-                CommunicationType = "BreachResolutionCompleted",
-                SenderId = Guid.Empty,
-                RecipientId = lease.LandlordId,
-                Content = content,
-                SentAt = now,
-                SenderIpAddress = "system",
-                ContentHash = ComputeSha256(content)
-            });
-            _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
-            {
-                LeaseId = lease.Id,
-                CommunicationType = "BreachResolutionCompleted",
-                SenderId = Guid.Empty,
-                RecipientId = lease.TenantId,
-                Content = content,
-                SentAt = now,
-                SenderIpAddress = "system",
-                ContentHash = ComputeSha256(content)
-            });
-
+            request.Status = "NeedsReview";
+            request.ProcessedByNote = "Verificar o fundamento, os pagamentos, a entrega e os destinatários antes de decidir.";
             _db.LeaseHistories.Add(new LeaseHistory
             {
-                LeaseId = lease.Id,
-                ActorId = Guid.Empty,
-                Action = "BreachResolutionCompleted",
-                Message = $"Resolução por incumprimento efetivada em {effectiveDate:dd/MM/yyyy} " +
-                    "(Arts. 1083.º/1084.º CC)."
+                LeaseId = lease.Id, ActorId = Guid.Empty, Action = "BreachReview",
+                Message = "Resolução por incumprimento remetida para análise. O estado do arrendamento mantém-se."
             });
-
-            await _notificationService.SendNotificationAsync(
-                lease.LandlordId, "LeaseResolvedForBreach",
-                $"A resolução por incumprimento produziu efeitos: o contrato terminou em {effectiveDate:dd/MM/yyyy}.",
-                lease.Id);
-            await _notificationService.SendNotificationAsync(
-                lease.TenantId, "LeaseResolvedForBreach",
-                $"O contrato foi resolvido por {basis} e terminou em {effectiveDate:dd/MM/yyyy}.",
-                lease.Id);
-
-            _logger.LogInformation("Breach resolution completed for lease {LeaseId}, effective {Date}",
-                lease.Id, effectiveDate);
         }
 
         if (dueRequests.Count > 0)
