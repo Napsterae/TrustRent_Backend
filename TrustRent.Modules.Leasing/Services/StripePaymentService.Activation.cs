@@ -23,9 +23,11 @@ public partial class StripePaymentService
     {
         var lease = await LandlordLeaseAsync(leaseId, actor);
         var balance = await ServicePricing.BalanceAsync(_db, lease);
-        return new(ServicePricing.Version, lease.RequiresServiceActivation ? ServicePricing.SetupFee : 0,
+        return new(lease.ServiceTermsVersion ?? ServicePricing.Version, lease.RequiresServiceActivation ? ServicePricing.SetupFee : 0,
             _platformFeePerMonth / 100m, lease.RequiresServiceActivation ? ServicePricing.Discount : 0,
-            balance.Used, balance.Reserved, balance.Available, lease.ServicePaidAt, lease.ManagementEndedAt);
+            balance.Used, balance.Reserved, balance.Available, lease.ServicePaidAt, lease.ManagementEndedAt,
+            lease.RequiresServiceActivation ? ServicePricing.Conditions : "",
+            lease.RequiresServiceActivation ? ServicePricing.Consent : "", lease.ServiceAcceptedAt);
     }
 
     public async Task<PaymentClientSecretDto> BeginActivationAsync(Guid leaseId, Guid actor, string termsVersion)
@@ -35,12 +37,25 @@ public partial class StripePaymentService
             lease.ServicePaidAt != null || termsVersion != ServicePricing.Version ||
             _platformFeePerMonth != ServicePricing.StandardFee * 100)
             throw new InvalidOperationException("Confirma os preços e o estado da candidatura.");
-        if (_catalogAccess != null)
+        var catalog = _catalogAccess ?? throw new InvalidOperationException("Serviço indisponível.");
+        var application = await catalog.GetApplicationContextAsync(lease.ApplicationId)
+            ?? throw new KeyNotFoundException("Candidatura não encontrada.");
+        LeaseValidator.ValidateDeclaration(lease, application);
+        LeaseValidator.ValidateEnergyCertificate(application.EnergyCertificateNumber, application.EnergyClass,
+            application.EnergyCertificateExpiryDate);
+        if (lease.ContractType == "Official")
         {
-            var application = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId)
-                ?? throw new KeyNotFoundException("Candidatura não encontrada.");
-            LeaseValidator.ValidateDeclaration(lease, application);
+            var users = _userService ?? throw new InvalidOperationException("Serviço indisponível.");
+            var landlord = await users.GetProfileAsync(lease.LandlordId);
+            var tenant = await users.GetProfileAsync(lease.TenantId);
+            LeaseValidator.ValidateContractDetails(lease, application, landlord, tenant);
         }
+
+        var account = await _stripeAccountService.GetAccountForPropertyAsync(lease.PropertyId);
+        if (account == null || account.UserId != actor || !account.ChargesEnabled || !account.PayoutsEnabled)
+            account = await _stripeAccountService.GetDefaultAccountAsync(actor);
+        if (account == null || account.UserId != actor || !account.ChargesEnabled || !account.PayoutsEnabled)
+            throw new InvalidOperationException("Configura uma conta de recebimento ativa antes de pagar a ativação.");
 
         var intent = lease.ServiceIntentId == null
             ? await StripeCreatePaymentIntentAsync(new PaymentIntentCreateOptions

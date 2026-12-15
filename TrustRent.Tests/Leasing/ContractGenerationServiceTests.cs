@@ -68,6 +68,10 @@ public class ContractGenerationServiceTests
             var pdfBytes = await File.ReadAllBytesAsync(pdfPath);
             var text = ExtractAllPdfText(pdfBytes);
 
+            Assert.Contains("O encerramento da gestão não termina o arrendamento", text);
+            Assert.Contains("A escolha do arrendatário cabe ao senhorio", text);
+            Assert.DoesNotContain("em perfeito funcionamento", text);
+            Assert.DoesNotContain("taxa de ativação", text);
             Assert.DoesNotContain("9999", text);
             Assert.DoesNotContain("0 meses", text);
             Assert.DoesNotContain("Habitação Não Permanente", text);

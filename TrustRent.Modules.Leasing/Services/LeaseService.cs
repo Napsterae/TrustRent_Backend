@@ -538,6 +538,7 @@ public class LeaseService : ILeaseService
             $"Renda mensal de {lease.MonthlyRent.ToString("C2", pt)}. A primeira renda integra o pagamento inicial. As seguintes estão previstas para o dia {lease.StartDate.Day} de cada mês ou o último dia de um mês mais curto.",
             $"Caução de {(lease.Deposit ?? 0).ToString("C2", pt)}. Rendas antecipadas para os últimos meses — {lease.AdvanceRentMonths}.",
             "Confirmo os dados para a gestão de pagamentos, pedidos de manutenção, comunicações e avaliações na WeKaza. A plataforma não gera uma minuta nesta modalidade. Cabe ao senhorio e ao arrendatário celebrar o contrato por escrito e cumprir as obrigações legais e fiscais. Esta confirmação não substitui o contrato de arrendamento nem constitui uma fiança.",
+            "O senhorio escolhe o inquilino. A WeKaza não garante o pagamento da renda. Durante a gestão, os pagamentos de renda são processados pelos meios disponibilizados na WeKaza. Encerrar a gestão não termina o arrendamento. As partes devem acordar por escrito como continuar a pagar e verificar os movimentos em curso.",
             "As comunicações na plataforma não dispensam as formalidades legais aplicáveis às notificações.");
     }
 

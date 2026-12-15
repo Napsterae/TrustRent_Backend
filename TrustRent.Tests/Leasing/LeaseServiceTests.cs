@@ -383,6 +383,8 @@ public class LeaseServiceTests
         }
         Assert.Equal(LeaseStatus.AwaitingSignatures.ToString(), result.Status);
         Assert.Contains("não substitui o contrato", result.AgreementText);
+        Assert.Contains("Encerrar a gestão não termina o arrendamento", result.AgreementText);
+        Assert.DoesNotContain("taxa de ativação", result.AgreementText);
         Assert.DoesNotContain(TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Clause, result.AgreementText);
         await Assert.ThrowsAsync<ArgumentException>(() => service.AcceptLeaseTermsAsync(lease.Id, landlordId,
             new AcceptLeaseTermsDto { AcceptTerms = true, AcceptedDocumentHash = "stale" }));

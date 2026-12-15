@@ -40,7 +40,8 @@ public record PaymentBreakdownDto(
 );
 
 public record ServicePricingDto(string Version, decimal SetupFee, decimal MonthlyFee, decimal MonthlyDiscount,
-    decimal Used, decimal Reserved, decimal Available, DateTime? PaidAt, DateTime? EndedAt);
+    decimal Used, decimal Reserved, decimal Available, DateTime? PaidAt, DateTime? EndedAt,
+    string Conditions, string Consent, DateTime? AcceptedAt);
 
 public record CreatePaymentDto(
     string? PaymentMethodId,

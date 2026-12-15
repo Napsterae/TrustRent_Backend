@@ -204,8 +204,8 @@ public static class StripeEndpoints
             try { return Results.Ok(await service.BeginActivationAsync(leaseId, actor, consent.Version)); }
             catch (KeyNotFoundException) { return Results.NotFound(); }
             catch (UnauthorizedAccessException) { return Results.Forbid(); }
-            catch (ArgumentException) { return Results.Conflict(); }
-            catch (InvalidOperationException) { return Results.Conflict(); }
+            catch (ArgumentException e) { return Results.Conflict(new { error = e.Message }); }
+            catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
             catch (StripeException) { return Results.StatusCode(502); }
         }).RequireAuthorization();

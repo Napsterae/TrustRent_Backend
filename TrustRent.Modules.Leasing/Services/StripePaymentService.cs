@@ -295,12 +295,12 @@ public partial class StripePaymentService : IStripePaymentService
 
         // Encontrar conta Stripe do proprietário para este imóvel
         var stripeAccount = await _stripeAccountService.GetAccountForPropertyAsync(lease.PropertyId);
-        if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
+        if (stripeAccount == null || stripeAccount.UserId != lease.LandlordId || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
         {
             stripeAccount = await _stripeAccountService.GetDefaultAccountAsync(lease.LandlordId);
         }
 
-        if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
+        if (stripeAccount == null || stripeAccount.UserId != lease.LandlordId || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
             throw new InvalidOperationException("O proprietário não tem uma conta de recebimento configurada. Contacte o proprietário.");
 
         var amountInCents = (long)(breakdown.Total * 100);
@@ -608,12 +608,12 @@ public partial class StripePaymentService : IStripePaymentService
             throw new InvalidOperationException("Nenhum método de pagamento configurado.");
 
         var stripeAccount = await _stripeAccountService.GetAccountForPropertyAsync(lease.PropertyId);
-        if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
+        if (stripeAccount == null || stripeAccount.UserId != lease.LandlordId || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
         {
             stripeAccount = await _stripeAccountService.GetDefaultAccountAsync(lease.LandlordId);
         }
 
-        if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
+        if (stripeAccount == null || stripeAccount.UserId != lease.LandlordId || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
             throw new InvalidOperationException("O proprietário não tem uma conta de recebimento configurada. Contacte o proprietário.");
 
         var rent = customAmount ?? periodRent;

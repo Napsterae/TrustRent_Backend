@@ -55,16 +55,7 @@ public class ContractGenerationJob : IContractGenerationJob
             var landlordProfile = await _userService.GetProfileAsync(lease.LandlordId);
             var tenantProfile = await _userService.GetProfileAsync(lease.TenantId);
 
-            if (string.IsNullOrWhiteSpace(landlordProfile?.Nif) || string.IsNullOrWhiteSpace(landlordProfile?.Address))
-                throw new InvalidOperationException("O contrato não pode ser gerado: o Proprietário não tem o NIF ou a Morada preenchidos no perfil.");
-
-            // NIF do inquilino: preferir o NIF congelado no lease (recolhido na candidatura); fallback ao perfil.
-            var tenantNif = !string.IsNullOrWhiteSpace(lease.TenantNif) ? lease.TenantNif : tenantProfile?.Nif;
-            if (string.IsNullOrWhiteSpace(tenantNif) || string.IsNullOrWhiteSpace(tenantProfile?.Address))
-                throw new InvalidOperationException("O contrato não pode ser gerado: o Inquilino não tem o NIF ou a Morada preenchidos no perfil.");
-
-            if (string.IsNullOrWhiteSpace(appContext.Street) || string.IsNullOrWhiteSpace(appContext.PostalCode) || string.IsNullOrWhiteSpace(appContext.Municipality))
-                throw new InvalidOperationException("O contrato não pode ser gerado: o Imóvel não tem a Morada, Código Postal ou Localidade devidamente preenchidos.");
+            var tenantNif = Services.LeaseValidator.ValidateContractDetails(lease, appContext, landlordProfile, tenantProfile);
 
             var landlordName = landlordProfile?.Name ?? $"Proprietário {lease.LandlordId.ToString()[..8]}";
             var landlordNif = landlordProfile?.Nif ?? "000000000";

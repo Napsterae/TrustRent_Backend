@@ -186,6 +186,20 @@ public static class LeaseValidator
         EnsureNextSigner(lease, userId);
     }
 
+    public static string ValidateContractDetails(Lease lease, TrustRent.Shared.Contracts.Interfaces.ApplicationContext application,
+        TrustRent.Modules.Identity.Models.User? landlord, TrustRent.Modules.Identity.Models.User? tenant)
+    {
+        if (string.IsNullOrWhiteSpace(landlord?.Nif) || string.IsNullOrWhiteSpace(landlord.Address))
+            throw new InvalidOperationException("Preenche o NIF e a morada do senhorio antes de gerar o contrato.");
+        var tenantNif = string.IsNullOrWhiteSpace(lease.TenantNif) ? tenant?.Nif : lease.TenantNif;
+        if (string.IsNullOrWhiteSpace(tenantNif) || string.IsNullOrWhiteSpace(tenant?.Address))
+            throw new InvalidOperationException("Falta o NIF ou a morada do inquilino para gerar o contrato.");
+        if (string.IsNullOrWhiteSpace(application.Street) || string.IsNullOrWhiteSpace(application.PostalCode) ||
+            string.IsNullOrWhiteSpace(application.Municipality))
+            throw new InvalidOperationException("Completa a morada do imóvel antes de gerar o contrato.");
+        return tenantNif;
+    }
+
     public static void ValidateDeclaration(Lease lease, TrustRent.Shared.Contracts.Interfaces.ApplicationContext application)
     {
         if (lease.RentDeclarationId == null || lease.RentDeclarationId != application.RentDeclarationId
