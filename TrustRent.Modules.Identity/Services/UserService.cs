@@ -64,6 +64,19 @@ public class UserService : IUserService
     public async Task<User?> GetProfileAsync(Guid userId)
         => await _uow.Users.GetByIdAsync(userId);
 
+    public async Task BindStripeCustomerAsync(Guid userId, string customerId)
+    {
+        var user = await _uow.Users.GetByIdAsync(userId)
+            ?? throw new InvalidOperationException("Utilizador não encontrado.");
+        if (string.IsNullOrWhiteSpace(customerId) || !customerId.StartsWith("cus_", StringComparison.Ordinal))
+            throw new InvalidOperationException("Referência de cliente inválida.");
+        if (user.StripeCustomerId == customerId) return;
+        if (!string.IsNullOrEmpty(user.StripeCustomerId))
+            throw new InvalidOperationException("Já existe um cliente associado à conta.");
+        user.StripeCustomerId = customerId;
+        await _uow.SaveChangesAsync();
+    }
+
     public async Task<UserProfileDto?> GetProfileDtoAsync(Guid userId)
     {
         var user = await _uow.Users.GetByIdAsync(userId);

@@ -354,6 +354,7 @@ public class SigningProviderServiceTests
         }
 
         public Task<User?> GetProfileAsync(Guid userId) => _inner.GetProfileAsync(userId);
+        public Task BindStripeCustomerAsync(Guid userId, string id) => _inner.BindStripeCustomerAsync(userId, id);
         public Task<PublicUserProfileDto?> GetPublicProfileAsync(Guid userId, Guid viewerUserId) => _inner.GetPublicProfileAsync(userId, viewerUserId);
         public Task UpdateProfileAsync(Guid userId, UpdateProfileDto request) => _inner.UpdateProfileAsync(userId, request);
         public Task<bool> PopulateNifIfEmptyAsync(Guid userId, string nif) => _inner.PopulateNifIfEmptyAsync(userId, nif);

@@ -36,6 +36,18 @@ public class UserServiceTests
             _contactAccessMock.Object);
     }
 
+    [Fact]
+    public async Task BindStripeCustomerAsync_PersistsOnceAndRejectsReassignment()
+    {
+        var user = CreateTestUser();
+        _userRepoMock.Setup(r => r.GetByIdAsync(user.Id)).ReturnsAsync(user);
+        await _sut.BindStripeCustomerAsync(user.Id, "cus_first");
+        await _sut.BindStripeCustomerAsync(user.Id, "cus_first");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.BindStripeCustomerAsync(user.Id, "cus_second"));
+        Assert.Equal("cus_first", user.StripeCustomerId);
+        _uowMock.Verify(x => x.SaveChangesAsync(), Times.Once);
+    }
+
     private User CreateTestUser(Guid? id = null) => new()
     {
         Id = id ?? Guid.NewGuid(),

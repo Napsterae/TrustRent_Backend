@@ -88,14 +88,25 @@ public partial class StripePaymentService : IStripePaymentService
         };
 
         var service = new CustomerService();
-        var customer = await service.CreateAsync(options);
+        var customer = await service.CreateAsync(options,
+            new RequestOptions { IdempotencyKey = $"customer_{userId:N}" });
         return customer.Id;
     }
 
     public async Task<SetupIntentDto> CreateSetupIntentAsync(Guid userId)
     {
+        var user = await _userService!.GetProfileAsync(userId)
+            ?? throw new InvalidOperationException("Utilizador não encontrado.");
+        var customerId = user.StripeCustomerId;
+        if (string.IsNullOrWhiteSpace(customerId))
+        {
+            customerId = await EnsureCustomerAsync(userId, user.Email, user.Name);
+            await _userService.BindStripeCustomerAsync(userId, customerId);
+        }
         var options = new SetupIntentCreateOptions
         {
+            Customer = customerId,
+            Usage = "off_session",
             PaymentMethodTypes = new List<string> { "card", "revolut_pay" },
             Metadata = new Dictionary<string, string> { ["trustrent_user_id"] = userId.ToString() }
         };
@@ -112,11 +123,16 @@ public partial class StripePaymentService : IStripePaymentService
         var pmService = new PaymentMethodService();
         var pm = await pmService.GetAsync(stripePaymentMethodId);
 
-        // Verificar duplicação
+        var user = await _userService!.GetProfileAsync(userId);
+        if (string.IsNullOrWhiteSpace(pm.CustomerId) || pm.CustomerId != user?.StripeCustomerId)
+            throw new InvalidOperationException("Adiciona o método de pagamento através da tua conta.");
         var existing = await _db.TenantPaymentMethods
             .FirstOrDefaultAsync(t => t.StripePaymentMethodId == stripePaymentMethodId);
         if (existing != null)
+        {
+            if (existing.UserId != userId) throw new InvalidOperationException("Método indisponível.");
             return MapPaymentMethodToDto(existing);
+        }
 
         var isFirst = !await _db.TenantPaymentMethods.AnyAsync(t => t.UserId == userId);
 
@@ -264,6 +280,17 @@ public partial class StripePaymentService : IStripePaymentService
         if (lease.LeaseStatus != "AwaitingPayment")
             throw new InvalidOperationException($"O lease não está em estado de pagamento pendente. Estado atual: {lease.LeaseStatus}");
 
+        string? savedCustomer = null;
+        if (!string.IsNullOrWhiteSpace(paymentMethodId))
+        {
+            if (!await _db.TenantPaymentMethods.AnyAsync(m => m.UserId == tenantId &&
+                    m.StripePaymentMethodId == paymentMethodId))
+                throw new InvalidOperationException("Seleciona um método de pagamento da tua conta.");
+            savedCustomer = (await _userService!.GetProfileAsync(tenantId))?.StripeCustomerId;
+            if (string.IsNullOrWhiteSpace(savedCustomer))
+                throw new InvalidOperationException("Volta a adicionar o método de pagamento à tua conta.");
+        }
+
         // Verificar se já existe pagamento pendente ou concluído
         var existingPayment = await _db.Payments
             .Where(p => p.LeaseId == leaseId && p.Type == PaymentType.InitialPayment)
@@ -282,7 +309,7 @@ public partial class StripePaymentService : IStripePaymentService
             {
                 if (existingPi.Amount != existingPayment.Amount * 100 || existingPi.Currency != "eur")
                     throw new InvalidOperationException("Confirma os valores do pagamento inicial.");
-                existingPi = await ConfirmPaymentIntentIfNeededAsync(piService, existingPi, paymentMethodId);
+                existingPi = await ConfirmPaymentIntentIfNeededAsync(piService, existingPi, paymentMethodId, savedCustomer);
                 if (existingPi.Status == "succeeded")
                     await HandlePaymentSucceededAsync(existingPi.Id);
                 return new PaymentClientSecretDto(existingPi.ClientSecret, existingPayment.Id,
@@ -344,12 +371,8 @@ public partial class StripePaymentService : IStripePaymentService
             }
         };
 
-        // Se foi fornecido um paymentMethodId, anexar
-        if (!string.IsNullOrEmpty(paymentMethodId))
-        {
-            piOptions.PaymentMethod = paymentMethodId;
-            piOptions.Confirm = true;
-        }
+        // Persist the provider ID before confirmation, including a declined saved card.
+        piOptions.Customer = savedCustomer;
 
         // Route the create through the testable seam (StripeCreatePaymentIntentAsync), exactly
         // like the monthly-rent path, so unit tests can inspect the create options.
@@ -381,6 +404,7 @@ public partial class StripePaymentService : IStripePaymentService
 
         _db.Payments.Add(payment);
         await _db.SaveChangesAsync();
+        paymentIntent = await ConfirmPaymentIntentIfNeededAsync(piService, paymentIntent, paymentMethodId, savedCustomer);
         if (paymentIntent.Status == "succeeded")
             await HandlePaymentSucceededAsync(paymentIntent.Id);
 
@@ -1665,10 +1689,10 @@ public partial class StripePaymentService : IStripePaymentService
 
     #region Private Helpers
 
-    private static async Task<PaymentIntent> ConfirmPaymentIntentIfNeededAsync(
+    private async Task<PaymentIntent> ConfirmPaymentIntentIfNeededAsync(
         PaymentIntentService piService,
         PaymentIntent paymentIntent,
-        string? paymentMethodId)
+        string? paymentMethodId, string? customerId)
     {
         if (string.IsNullOrWhiteSpace(paymentMethodId))
             return paymentIntent;
@@ -1677,10 +1701,22 @@ public partial class StripePaymentService : IStripePaymentService
         if (!confirmableStatuses.Contains(paymentIntent.Status))
             return paymentIntent;
 
-        return await piService.ConfirmAsync(paymentIntent.Id, new PaymentIntentConfirmOptions
+        if (paymentIntent.CustomerId == null)
+            await piService.UpdateAsync(paymentIntent.Id, new PaymentIntentUpdateOptions { Customer = customerId });
+        else if (paymentIntent.CustomerId != customerId)
+            throw new InvalidOperationException("O cliente da cobrança não corresponde à tua conta.");
+        try
         {
-            PaymentMethod = paymentMethodId
-        });
+            return await piService.ConfirmAsync(paymentIntent.Id, new PaymentIntentConfirmOptions
+            {
+                PaymentMethod = paymentMethodId, ReturnUrl = BuildFrontendUrl("/dashboard")
+            });
+        }
+        catch (StripeException ex) when (ex.StripeError?.Type == "card_error")
+        {
+            await HandlePaymentFailedAsync(paymentIntent.Id, "O pagamento foi recusado.");
+            throw new InvalidOperationException("O pagamento foi recusado. Confirma o método de pagamento.", ex);
+        }
     }
 
     private PaymentBreakdownDto CalculateBreakdown(decimal monthlyRent, int advanceRentMonths, decimal deposit)

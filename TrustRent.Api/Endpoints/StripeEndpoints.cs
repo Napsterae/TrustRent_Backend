@@ -294,6 +294,24 @@ public static class StripeEndpoints
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
             }).RequireAuthorization();
 
+        // Retrieve a known checkout after browser confirmation. Never create or confirm an intent here.
+        payments.MapPost("/{paymentId:guid}/refresh", async (Guid paymentId, IStripePaymentService paymentService, ClaimsPrincipal user) =>
+        {
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            try
+            {
+                var payment = await paymentService.GetPaymentByIdAsync(paymentId, userId);
+                if (payment == null) return Results.NotFound();
+                if (!payment.IsPayer || payment.StripePaymentIntentId?.StartsWith("pi_", StringComparison.Ordinal) != true)
+                    return Results.Forbid();
+                var status = await paymentService.ReconcileIntentAsync(payment.StripePaymentIntentId);
+                return Results.Ok(new { Status = status });
+            }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (InvalidOperationException) { return Results.Conflict("Aguarda a confirmação do pagamento."); }
+            catch (StripeException) { return Results.StatusCode(503); }
+        }).RequireAuthorization();
+
         // POST /api/stripe/payments/lease/{leaseId}/refund-deposit
         payments.MapPost("/lease/{leaseId:guid}/refund-deposit",
             async (Guid leaseId, [FromBody] RefundDepositRequest dto,

@@ -105,6 +105,21 @@ public class StripeTestModeTests
             return intent.LatestCharge;
         }
 
+        async Task<string> SaveCardAsync(Guid userId)
+        {
+            var profile = new User { Id = userId, Name = "WeKaza sandbox", Email = $"{userId:N}@example.test" };
+            users.Setup(u => u.GetProfileAsync(userId)).ReturnsAsync(profile);
+            users.Setup(u => u.BindStripeCustomerAsync(userId, It.IsAny<string>()))
+                .Callback<Guid, string>((_, customer) => profile.StripeCustomerId = customer)
+                .Returns(Task.CompletedTask);
+            var setup = await service.CreateSetupIntentAsync(userId);
+            var confirmed = await new SetupIntentService().ConfirmAsync(setup.ClientSecret.Split("_secret_")[0],
+                new SetupIntentConfirmOptions { PaymentMethod = "pm_card_visa", ReturnUrl = "https://example.test/return" });
+            Assert.Equal("succeeded", confirmed.Status);
+            Assert.Equal(profile.StripeCustomerId, confirmed.CustomerId);
+            return (await service.SavePaymentMethodAsync(userId, confirmed.PaymentMethodId)).StripePaymentMethodId;
+        }
+
         var checkout = await service.CreateInitialPaymentAsync(lease.Id, lease.TenantId, null);
         var initial = await db.Payments.SingleAsync(p => p.LeaseId == lease.Id);
         var repeated = await service.CreateInitialPaymentAsync(lease.Id, lease.TenantId, null);
@@ -121,10 +136,9 @@ public class StripeTestModeTests
         Assert.Equal(PaymentStatus.Failed, paid.Status);
         await service.CreateInitialPaymentAsync(lease.Id, lease.TenantId, null);
         Assert.Equal(2, await db.Payments.CountAsync(p => p.LeaseId == lease.Id));
-        await intents.ConfirmAsync(paid.StripePaymentIntentId, new PaymentIntentConfirmOptions
-        {
-            PaymentMethod = "pm_card_visa", ReturnUrl = "https://example.test/return"
-        });
+        var card = await SaveCardAsync(lease.TenantId);
+        await service.CreateInitialPaymentAsync(lease.Id, lease.TenantId, card);
+        Assert.Equal(PaymentStatus.Succeeded, paid.Status);
         await service.HandlePaymentSucceededAsync(paid.StripePaymentIntentId);
         await service.HandlePaymentSucceededAsync(paid.StripePaymentIntentId);
         await VerifyAsync(paid.Id, 2700, 60, 0);
@@ -135,23 +149,11 @@ public class StripeTestModeTests
         await db.SaveChangesAsync();
         Assert.Null(await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, start.AddMonths(1)));
 
-        var customers = new CustomerService();
+        await SaveCardAsync(lease.CoTenantId.Value);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.SavePaymentMethodAsync(lease.CoTenantId.Value, card));
         foreach (var (id, amount, fee, credit) in new[] {
             (lease.TenantId, 540m, 15m, 3m), (lease.CoTenantId.Value, 360m, 10m, 2m) })
         {
-            var customer = await customers.CreateAsync(new CustomerCreateOptions
-            {
-                Description = "WeKaza 1.07 synthetic payer", PaymentMethod = "pm_card_visa"
-            });
-            var method = Assert.Single((await new PaymentMethodService().ListAsync(
-                new PaymentMethodListOptions { Customer = customer.Id, Type = "card" })).Data);
-            db.TenantPaymentMethods.Add(new TenantPaymentMethod
-            {
-                Id = Guid.NewGuid(), UserId = id, StripePaymentMethodId = method.Id,
-                IsDefault = true, Type = "card", DisplayName = "Test"
-            });
-            users.Setup(x => x.GetProfileAsync(id)).ReturnsAsync(new User { Id = id, StripeCustomerId = customer.Id });
-            await db.SaveChangesAsync();
             var result = await service.CreateMonthlyRentPaymentAsync(lease.Id, id, start.AddMonths(2));
             Assert.NotNull(result);
             await VerifyAsync(result.Id, amount, fee, credit);
