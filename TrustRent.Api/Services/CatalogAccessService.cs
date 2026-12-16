@@ -201,6 +201,40 @@ public class CatalogAccessService : ICatalogAccessService
         }
     }
 
+    public async Task<bool> ReleaseAfterHandoverAsync(Guid applicationId, Guid leaseId, Guid propertyId, Guid landlordId, Guid tenantId)
+    {
+        var application = await _catalogDb.Applications.Include(a => a.Property).Include(a => a.History)
+            .SingleOrDefaultAsync(a => a.Id == applicationId && a.TenantId == tenantId &&
+                a.PropertyId == propertyId && a.Property != null && a.Property.LandlordId == landlordId &&
+                a.Status == ApplicationStatus.LeaseActive && (a.LeaseId == null || a.LeaseId == leaseId));
+        if (application?.Property == null) return false;
+
+        // The catalog commit can succeed before the leasing acknowledgement. A replay must
+        // never clear a later occupancy, even when the new tenant is the same person.
+        var receipt = application.History.FirstOrDefault(h => h.Action == "PropertyReturned");
+        if (receipt != null) return receipt.EventData == leaseId.ToString();
+        var property = application.Property;
+        if (property.TenantId != tenantId || await _catalogDb.Applications.AnyAsync(a =>
+                a.Id != applicationId && a.PropertyId == propertyId &&
+                (a.Status == ApplicationStatus.Accepted || a.Status == ApplicationStatus.LeaseStartDateProposed ||
+                 a.Status == ApplicationStatus.LeaseStartDateConfirmed || a.Status == ApplicationStatus.GeneratingContract ||
+                 a.Status == ApplicationStatus.ContractPendingSignature || a.Status == ApplicationStatus.AwaitingPayment ||
+                 a.Status == ApplicationStatus.LeaseActive && a.CreatedAt >= application.CreatedAt)))
+            return false;
+
+        property.TenantId = null;
+        property.IsPublic = false;
+        property.RentDeclarationId = null;
+        property.UpdatedAt = DateTime.UtcNow;
+        application.History.Add(new ApplicationHistory
+        {
+            ApplicationId = applicationId, ActorId = landlordId, Action = "PropertyReturned",
+            EventData = leaseId.ToString(), Message = "Entrega confirmada. O anúncio permanece privado até nova publicação."
+        });
+        await _catalogDb.SaveChangesAsync();
+        return true;
+    }
+
     public async Task SetPropertyTenantAsync(Guid propertyId, Guid tenantId)
     {
         var property = await _catalogDb.Properties.FindAsync(propertyId);

@@ -44,6 +44,8 @@ public static partial class LeaseEndpoints
         });
 
         group.MapPost("/{leaseId:guid}/notice-decisions/{kind}/{id:guid}/dispute", DisputeDecisionAsync).RequireAuthorization();
+        group.MapGet("/{leaseId:guid}/lifecycle", GetLifecycleAsync).RequireAuthorization();
+        group.MapPost("/{leaseId:guid}/lifecycle", ChangeLifecycleAsync).RequireAuthorization();
         group.MapGet("/{leaseId:guid}/disputes", GetDisputesAsync).RequireAuthorization();
         group.MapPost("/{leaseId:guid}/disputes/{disputeId:guid}/action", DisputeActionAsync).RequireAuthorization();
         group.MapPost("/{leaseId:guid}/disputes/voluntary-payment", VoluntaryPaymentAsync).RequireAuthorization();

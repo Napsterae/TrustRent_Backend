@@ -25,6 +25,28 @@ public class LeaseBoundaryTests
         AllowsRenewal = true, LeaseRegime = LeaseRegime.PermanentHousing
     };
 
+    [Fact]
+    public async Task TemporaryReminders_OncePerWindowAndTerm_NoSilentRenewal()
+    {
+        await using var db = Context();
+        var lease = Active();
+        lease.LeaseRegime = LeaseRegime.NonPermanentHousing;
+        lease.AllowsRenewal = false;
+        lease.CoTenantId = Guid.NewGuid();
+        var notices = new Mock<INotificationService>();
+        var processor = new LeaseBoundaryProcessor(db, notices.Object, Mock.Of<ILogger<LeaseBoundaryProcessor>>());
+        db.AddRange(lease, Active());
+        await db.SaveChangesAsync();
+        foreach (var days in new[] { 31, 30, 29, 15, 14, 0 })
+            await processor.RemindTemporaryAsync(End.AddDays(-days));
+        Assert.Equal(2, await db.LeaseHistories.CountAsync());
+        foreach (var actor in new[] { lease.LandlordId, lease.TenantId, lease.CoTenantId.Value })
+            notices.Verify(n => n.SendNotificationAsync(actor, "lease", It.IsAny<string>(), lease.Id), Times.Exactly(2));
+        await processor.ProcessAsync(End);
+        Assert.Equal(LeaseStatus.Expired, lease.Status);
+        Assert.Null(lease.PropertyReleasedAt);
+    }
+
     private static void Serve(LeasingDbContext db, Lease lease, DateTime date, bool landlord,
         LeaseRenewalNotification? renewal = null, LeaseTerminationRequest? exit = null, bool confirmed = true, DateTime? recordedAt = null)
     {

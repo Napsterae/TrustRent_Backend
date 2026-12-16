@@ -31,6 +31,12 @@ public class Lease
     public DateTime StartDate { get; set; }
     public DateTime EndDate { get; set; }
     public int DurationMonths { get; set; }
+    public Guid? LifecycleVersion { get; set; }
+    public Guid? ExtensionRequestedBy { get; set; }
+    public DateTime? LandlordHandoverAt { get; set; }
+    public DateTime? TenantHandoverAt { get; set; }
+    public DateTime? CoTenantHandoverAt { get; set; }
+    public DateTime? PropertyReleasedAt { get; set; }
     public string? TemporaryPurpose { get; set; }
     public bool AllowsRenewal { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]

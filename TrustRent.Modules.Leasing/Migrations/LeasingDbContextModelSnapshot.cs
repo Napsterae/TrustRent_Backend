@@ -91,6 +91,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<DateTime?>("BreachCureUsedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("CoTenantHandoverAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("CoTenantId")
                         .HasColumnType("uuid");
 
@@ -133,6 +136,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("ExtensionRequestedBy")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("ExternalSigningRequestId")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
@@ -153,6 +159,9 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<bool>("IsRegisteredWithTaxAuthority")
                         .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("LandlordHandoverAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("LandlordId")
                         .HasColumnType("uuid");
@@ -186,6 +195,10 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<Guid?>("LifecycleVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime?>("ManagementEndedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -195,6 +208,9 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<Guid>("PropertyId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("PropertyReleasedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("RegisteredLatePaymentNoticeSentAt")
                         .HasColumnType("timestamp with time zone");
@@ -244,6 +260,9 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<string>("TemporaryPurpose")
                         .HasColumnType("text");
+
+                    b.Property<DateTime?>("TenantHandoverAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid");

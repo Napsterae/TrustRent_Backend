@@ -58,6 +58,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         _logger.LogInformation("Daily maintenance job started at {Time}", DateTime.UtcNow);
 
         await new LeaseBoundaryProcessor(_db, _notificationService, _logger).ProcessAsync(LeaseDecisionPolicy.Today);
+        await new LeaseBoundaryProcessor(_db, _notificationService, _logger).RemindTemporaryAsync(LeaseDecisionPolicy.Today);
         await ProcessStuckAwaitingPaymentLeases();
         await ProcessLeaseRenewalNotifications();
         await ProcessQuarterlyLeaseReviews();

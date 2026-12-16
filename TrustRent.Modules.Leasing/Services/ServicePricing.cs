@@ -118,7 +118,7 @@ public static class ServicePricing
 
     public static async Task<decimal> ReserveMonthlyAsync(LeasingDbContext db, Lease lease, Guid payer, DateTime period)
     {
-        if (lease.ServicePaidAt == null) return 0;
+        if (lease.ServicePaidAt == null || (Tiered(lease) && !RentSchedule.IsBillable(lease, period))) return 0;
         var balance = await BalanceAsync(db, lease);
         if (balance.Available <= 0) return 0;
         var prior = await db.Payments.AsNoTracking().Where(p => p.LeaseId == lease.Id &&

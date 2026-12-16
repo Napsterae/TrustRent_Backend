@@ -587,6 +587,7 @@ public partial class LeaseEndpointsIntegrationTests
         }
 
         public HttpClient Client { get; }
+        public IServiceScope CreateScope() => _app.Services.CreateScope();
 
         public Mock<ILeaseService> LeaseService { get; }
 
@@ -719,6 +720,11 @@ public partial class LeaseEndpointsIntegrationTests
             builder.Services.AddSingleton(arrearsService.Object);
             builder.Services.AddSingleton(Mock.Of<IStripePaymentService>());
             builder.Services.AddSingleton(Mock.Of<IGuarantorService>());
+            var catalogName = $"catalog-handover-{Guid.NewGuid()}";
+            builder.Services.AddDbContext<TrustRent.Modules.Catalog.Contracts.Database.CatalogDbContext>(options =>
+                options.UseInMemoryDatabase(catalogName));
+            builder.Services.AddScoped<ICatalogAccessService, TrustRent.Api.Services.CatalogAccessService>();
+            builder.Services.AddSingleton(Mock.Of<IReviewService>());
             builder.Services.AddSingleton(Mock.Of<INotificationService>());
             builder.Services.AddSingleton(Mock.Of<IEmailService>());
             builder.Services.AddSingleton(Mock.Of<ICommunicationContentService>());

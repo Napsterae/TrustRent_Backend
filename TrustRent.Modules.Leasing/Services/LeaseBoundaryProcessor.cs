@@ -73,6 +73,7 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
             return;
         }
 
+        lease.ExtensionRequestedBy = null;
         lease.Status = LeaseStatus.TerminatedEarly;
         lease.UpdatedAt = DateTime.UtcNow;
         request.Status = "Completed";
@@ -148,18 +149,46 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
         if (renew) LeaseValidator.Renew(lease);
         else
         {
+            lease.ExtensionRequestedBy = null;
             lease.Status = LeaseStatus.Expired;
             lease.UpdatedAt = DateTime.UtcNow;
         }
         await db.SaveChangesAsync();
         await NotifyAsync(lease, renew ? "LeaseAutoRenewed" : "LeaseExpired", renew
             ? $"O arrendamento foi renovado até {lease.EndDate:dd/MM/yyyy}."
-            : $"A WeKaza registou o fim do arrendamento em {lease.EndDate:dd/MM/yyyy}.");
+            : $"A WeKaza registou o fim do arrendamento em {lease.EndDate:dd/MM/yyyy}. Combina a vistoria e confirma a entrega das chaves. A caução é tratada separadamente.");
+    }
+
+    public async Task RemindTemporaryAsync(DateTime today)
+    {
+        var upcoming = await db.Leases.Where(l => l.Status == LeaseStatus.Active && !l.AllowsRenewal &&
+            l.LeaseRegime == LeaseRegime.NonPermanentHousing && l.EndDate.Date > today && l.EndDate.Date <= today.AddDays(30))
+            .ToListAsync();
+        foreach (var lease in upcoming)
+        {
+            var days = (lease.EndDate.Date - today).Days;
+            var action = days <= 15 ? "TemporaryReminder15" : "TemporaryReminder30";
+            var term = lease.EndDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            if (await db.LeaseHistories.AnyAsync(h => h.LeaseId == lease.Id && h.Action == action && h.EventData == term))
+                continue;
+            var text = $"O prazo termina a {lease.EndDate:dd/MM/yyyy}, sem renovação automática. Combina a vistoria e a entrega das chaves. Se houver prorrogação por escrito, revê a gestão com a outra parte. Este lembrete não substitui comunicações legais.";
+            var marker = new LeaseHistory { LeaseId = lease.Id, Action = action, EventData = term, Message = text };
+            db.LeaseHistories.Add(marker);
+            lease.LifecycleVersion = Guid.NewGuid();
+            try { await db.SaveChangesAsync(); }
+            catch (DbUpdateConcurrencyException)
+            {
+                db.Entry(marker).State = EntityState.Detached;
+                await db.Entry(lease).ReloadAsync();
+                continue;
+            }
+            await NotifyAsync(lease, "lease", text);
+        }
     }
 
     private async Task NotifyAsync(Lease lease, string type, string text)
     {
-        foreach (var recipient in new[] { lease.LandlordId, lease.TenantId })
+        foreach (var recipient in new Guid?[] { lease.LandlordId, lease.TenantId, lease.CoTenantId }.OfType<Guid>().Distinct())
         {
             try { await notifications.SendNotificationAsync(recipient, type, text, lease.Id); }
             catch (Exception ex) { logger.LogWarning(ex, "Lease decision notification failed for {LeaseId}", lease.Id); }

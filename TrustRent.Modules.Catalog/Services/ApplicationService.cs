@@ -171,6 +171,7 @@ public class ApplicationService : IApplicationService
     private Task<bool> UserAlreadyAppliedToPropertyAsync(Guid propertyId, Guid userId)
         => _context.Applications.AnyAsync(application =>
             application.PropertyId == propertyId
+            && !application.History.Any(h => h.Action == "PropertyReturned")
             && (application.TenantId == userId || application.CoTenantUserId == userId));
 
     public async Task<IEnumerable<ApplicationDto>> GetApplicationsForPropertyAsync(Guid propertyId, Guid landlordId)

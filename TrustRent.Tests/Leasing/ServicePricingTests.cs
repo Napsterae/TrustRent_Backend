@@ -48,7 +48,11 @@ public class ServicePricingTests
         for (var i = 0; i < months; i++)
         {
             var date = lease.StartDate.AddMonths(i);
-            if (!RentSchedule.IsBillable(lease, date)) continue;
+            if (!RentSchedule.IsBillable(lease, date))
+            {
+                Assert.Equal(0, await ServicePricing.ReserveMonthlyAsync(db, lease, lease.TenantId, date));
+                continue;
+            }
             var credit = await ServicePricing.ReserveMonthlyAsync(db, lease, lease.TenantId, date);
             Assert.Equal(plan.Discounts.SingleOrDefault(x => x.Month == i + 1)?.Discount ?? 0, credit);
             db.Add(new Payment { LeaseId = lease.Id, TenantId = lease.TenantId, ActivationDiscount = credit,

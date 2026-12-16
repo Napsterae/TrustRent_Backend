@@ -569,6 +569,7 @@ public class PropertyService : IPropertyService
     {
         var applications = await _context.Applications
             .AsNoTracking()
+            .Where(application => !application.History.Any(h => h.Action == "PropertyReturned"))
             .Where(application => application.TenantId == userId || application.CoTenantUserId == userId)
             .Select(application => new
             {
