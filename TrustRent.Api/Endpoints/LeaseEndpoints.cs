@@ -1609,33 +1609,30 @@ public static partial class LeaseEndpoints
             catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
         });
 
-        // Documenso document events use the v1 shared-secret header.
-        app.MapPost("/api/leases/signature-webhook/documenso",
-            async (HttpContext ctx, ISigningProviderService svc) =>
-            {
-                var body = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
-                var sig = ctx.Request.Headers["X-Documenso-Secret"].ToString();
-                try { await svc.HandleWebhookAsync("Documenso", body, sig); }
-                catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
-                catch (System.Text.Json.JsonException) { return Results.BadRequest(); }
-                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or DbUpdateConcurrencyException)
-                { return Results.StatusCode(503); }
-                return Results.Ok();
-            });
+        app.MapSigningWebhooks();
+    }
 
-        // Webhook: DocuSeal (no auth — HMAC verified in handler)
+    public static void MapSigningWebhooks(this WebApplication app)
+    {
+        app.MapPost("/api/leases/signature-webhook/documenso",
+            (HttpContext ctx, ISigningProviderService svc) => HandleSigningEventAsync(ctx, svc, "Documenso", "X-Documenso-Secret"));
         app.MapPost("/api/leases/signature-webhook/docuseal",
-            async (HttpContext ctx, ISigningProviderService svc) =>
-            {
-                var body = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
-                var sig = ctx.Request.Headers["X-Docuseal-Signature"].ToString();
-                try { await svc.HandleWebhookAsync("DocuSeal", body, sig); }
-                catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
-                catch (System.Text.Json.JsonException) { return Results.BadRequest(); }
-                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or DbUpdateConcurrencyException)
-                { return Results.StatusCode(503); }
-                return Results.Ok();
-            });
+            (HttpContext ctx, ISigningProviderService svc) => HandleSigningEventAsync(ctx, svc, "DocuSeal", "X-Docuseal-Signature"));
+    }
+
+    private static async Task<IResult> HandleSigningEventAsync(HttpContext ctx, ISigningProviderService svc,
+        string provider, string header)
+    {
+        if (!ctx.Request.Headers.TryGetValue(header, out var value) || value.Count != 1)
+            return Results.Unauthorized();
+        using var reader = new StreamReader(ctx.Request.Body);
+        var body = await reader.ReadToEndAsync(ctx.RequestAborted);
+        try { await svc.HandleWebhookAsync(provider, body, value.ToString()); }
+        catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+        catch (System.Text.Json.JsonException) { return Results.BadRequest(); }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or DbUpdateConcurrencyException)
+        { return Results.StatusCode(503); }
+        return Results.Ok();
     }
 
     private static async Task<IResult> RefreshSigningAsync(Guid leaseId, Guid userId, ISigningProviderService signing, ILeaseService leases)

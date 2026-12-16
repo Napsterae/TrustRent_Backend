@@ -1,3 +1,7 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Logging;
+using TrustRent.Api.Endpoints;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Hangfire;
@@ -196,6 +200,17 @@ public class RentalActivationFlowTests
             var signing = new SigningProviderService(provider, db, bridge, documents,
                 new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance), users.Object,
                 config, NullLogger<SigningProviderService>.Instance);
+            var callbackPort = int.Parse(Environment.GetEnvironmentVariable("WEKAZA_SIGNING_TEST_CALLBACK_PORT") ?? "15481");
+            if (callbackPort is < 1024 or > 65535) throw new InvalidOperationException("Invalid local signing receiver port.");
+            var receiver = WebApplication.CreateSlimBuilder();
+            receiver.Logging.ClearProviders();
+            receiver.WebHost.UseUrls($"http://127.0.0.1:{callbackPort}");
+            receiver.Services.AddSingleton<ISigningProviderService>(signing);
+            await using var callback = receiver.Build();
+            callback.MapSigningWebhooks();
+            await callback.StartAsync();
+            using var invalid = await qa.PostAsJsonAsync($"http://127.0.0.1:{callbackPort}/api/leases/signature-webhook/documenso", new { });
+            Assert.Equal(System.Net.HttpStatusCode.Unauthorized, invalid.StatusCode);
             string? request = null;
             foreach (var id in people)
             {
@@ -204,20 +219,21 @@ public class RentalActivationFlowTests
                 Assert.Equal(request, lease.ExternalSigningRequestId);
                 using var page = await qa.GetAsync(session.EmbeddedUrl);
                 page.EnsureSuccessStatusCode();
-                using var step = await qa.PostAsJsonAsync("/qa/sign-next", new { envelopeId = request, interrupt = true });
+                using var step = await qa.PostAsJsonAsync("/qa/sign-next", new { envelopeId = request, interrupt = id == tenant });
                 step.EnsureSuccessStatusCode();
-                var body = JsonSerializer.Serialize(new
+                if (id == tenant)
                 {
-                    @event = id == guarantor ? "DOCUMENT_COMPLETED" : "DOCUMENT_SIGNED",
-                    payload = new { envelopeId = request }
-                });
-                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.HandleWebhookAsync("Documenso", body, "wrong"));
-                if (id == tenant) await signing.RefreshAsync(lease.Id, id);
-                else await signing.HandleWebhookAsync("Documenso", body, "fixture");
-                await signing.HandleWebhookAsync("Documenso", body, "fixture");
+                    Assert.False(lease.TenantSigned);
+                    await signing.RefreshAsync(lease.Id, id);
+                }
+                Assert.True(lease.Signatures.Single(s => s.UserId == id).Signed);
+                using var replay = await qa.PostAsJsonAsync("/qa/replay", new { envelopeId = request });
+                replay.EnsureSuccessStatusCode();
                 Assert.True(lease.Signatures.Single(s => s.UserId == id).Signed);
                 if (id != guarantor) Assert.NotEqual(LeaseStatus.AwaitingPayment, lease.Status);
             }
+            await callback.StopAsync();
+            Assert.Single(lease.History, h => h.Action == "AwaitingPayment");
             Assert.NotNull(lease.ProviderSealCheckedAt);
             Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
             var final = await provider.DownloadSignedDocumentAsync(request!);
