@@ -53,10 +53,32 @@ public class RentalActivationFlowTests
 
     private static async Task RunAsync(string path, bool official, bool guest)
     {
-        using var catalog = new CatalogDbContext(new DbContextOptionsBuilder<CatalogDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
-        using var db = new LeasingDbContext(new DbContextOptionsBuilder<LeasingDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var catalogOptions = new DbContextOptionsBuilder<CatalogDbContext>();
+        var leaseOptions = new DbContextOptionsBuilder<LeasingDbContext>();
+        var connection = Environment.GetEnvironmentVariable("WEKAZA_ACTIVATION_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection))
+        {
+            catalogOptions.UseInMemoryDatabase(Guid.NewGuid().ToString());
+            leaseOptions.UseInMemoryDatabase(Guid.NewGuid().ToString());
+        }
+        else
+        {
+            // Only opt into migrations and synthetic writes on an isolated local test database.
+            var target = new Npgsql.NpgsqlConnectionStringBuilder(connection);
+            if (target.Host is not ("localhost" or "127.0.0.1" or "::1") ||
+                target.Database?.StartsWith("wk106_", StringComparison.Ordinal) != true)
+                throw new InvalidOperationException("Use a separate local wk106_ database for activation tests.");
+            catalogOptions.UseNpgsql(connection);
+            leaseOptions.UseNpgsql(connection);
+        }
+
+        using var catalog = new CatalogDbContext(catalogOptions.Options);
+        using var db = new LeasingDbContext(leaseOptions.Options);
+        if (catalog.Database.IsNpgsql())
+        {
+            await catalog.Database.MigrateAsync();
+            await db.Database.MigrateAsync();
+        }
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Storage:ContractPath"] = path, ["Stripe:SecretKey"] = "sk_test_fake"
