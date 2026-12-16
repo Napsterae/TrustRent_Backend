@@ -17,6 +17,12 @@
     <ProjectReference Include="..\TrustRent.Shared\TrustRent.Shared.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Contracts/Assets/WeKazaLogo.png" LogicalName="LeaseContract.WeKazaLogo.png" />
+    <EmbeddedResource Include="Contracts/Assets/SourceSerif4-Semibold.otf" LogicalName="LeaseContract.SourceSerif4-Semibold.otf" />
+    <None Update="Contracts/Assets/SourceSerif4-LICENSE.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
