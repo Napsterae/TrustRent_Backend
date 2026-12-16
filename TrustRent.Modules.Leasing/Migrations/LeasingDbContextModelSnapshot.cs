@@ -23,11 +23,49 @@ namespace TrustRent.Modules.Leasing.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.AdvanceRentPolicy", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("PermanentAtStart")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("TemporaryAtStart")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("AdvanceRentPolicies", "leasing");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            PermanentAtStart = true,
+                            Revision = 0,
+                            TemporaryAtStart = true
+                        });
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.Lease", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<bool?>("AdvanceAtStart")
+                        .HasColumnType("boolean");
 
                     b.Property<int>("AdvanceRentMonths")
                         .ValueGeneratedOnAdd()

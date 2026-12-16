@@ -4,14 +4,28 @@ namespace TrustRent.Modules.Leasing.Models;
 
 public static partial class RentSchedule
 {
-    // The initial payment covers the start month. Clause 4-A credits the final
-    // months of the fixed term. An open-ended lease has no known last month.
+    public static int MonthIndex(Lease lease, DateTime date) =>
+        (date.Year - lease.StartDate.Year) * 12 + date.Month - lease.StartDate.Month;
+
+    public static int FirstRegularIndex(Lease lease) => 1 + (lease.AdvanceAtStart == true ? lease.AdvanceRentMonths : 0);
+
+    public static string? Allocation(Lease lease)
+    {
+        if (lease.AdvanceRentMonths <= 0) return null;
+        if (lease.AdvanceAtStart == true)
+            return lease.AdvanceRentMonths == 1 ? "Segundo mês do arrendamento" : "Segundo e terceiro meses do arrendamento";
+        return lease.AdvanceRentMonths == 1 ? "Último mês do prazo inicial" : "Últimos dois meses do prazo inicial";
+    }
+
     public static bool IsBillable(Lease lease, DateTime period)
     {
-        var month = new DateTime(period.Year, period.Month, 1);
-        var first = new DateTime(lease.StartDate.Year, lease.StartDate.Month, 1);
-        var end = new DateTime(lease.EndDate.Year, lease.EndDate.Month, 1);
-        return month > first && month < end.AddMonths(-Math.Max(0, lease.AdvanceRentMonths));
+        var index = MonthIndex(lease, period);
+        var end = MonthIndex(lease, lease.EndDate);
+        if (index < FirstRegularIndex(lease) || index >= end) return false;
+        if (lease.AdvanceAtStart == true || lease.AdvanceRentMonths == 0) return true;
+        // A renewal must not turn a prepaid period into arrears or apply the same credit again.
+        var initialEnd = lease.AdvanceAtStart != null && lease.DurationMonths > 0 ? lease.DurationMonths : end;
+        return index < initialEnd - lease.AdvanceRentMonths || index >= initialEnd;
     }
 
     public static DateTime DueDate(Lease lease, DateTime period) =>

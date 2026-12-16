@@ -31,11 +31,39 @@ public static class AdminLeasingEndpoints
     private static Guid GetAdminId(HttpContext ctx) =>
         Guid.Parse(ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? ctx.User.FindFirst("sub")!.Value);
 
+    public record AdvanceSettings(int Revision, bool? PermanentAtStart, bool? TemporaryAtStart, string? Reason);
     public record TerminateLeaseRequest(string Reason);
     public record ReasonRequest(string? Reason);
 
     public static void MapAdminLeasingEndpoints(this IEndpointRouteBuilder app)
     {
+        var billing = app.MapGroup("/api/admin/rent-billing");
+        billing.MapGet("/", async (LeasingDbContext db) =>
+        {
+            var rule = await db.AdvanceRentPolicies.AsNoTracking().SingleAsync(p => p.Id == 1);
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.UpdatedAt });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
+
+        billing.MapPut("/", async (AdvanceSettings input, LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        {
+            if (input.PermanentAtStart == null || input.TemporaryAtStart == null ||
+                string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Length > 500)
+                return Results.BadRequest(new { error = "Indica os dois regimes e o motivo da alteração." });
+            var rule = await db.AdvanceRentPolicies.SingleAsync(p => p.Id == 1);
+            if (rule.Revision != input.Revision) return Results.Conflict();
+            var before = JsonSerializer.Serialize(rule);
+            rule.PermanentAtStart = input.PermanentAtStart.Value;
+            rule.TemporaryAtStart = input.TemporaryAtStart.Value;
+            rule.UpdatedAt = DateTime.UtcNow;
+            rule.UpdatedBy = GetAdminId(ctx);
+            rule.Revision++;
+            try { await db.SaveChangesAsync(); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
+            await audit.WriteAsync(GetAdminId(ctx), "settings.advance_rent", "AdvanceRentPolicy", "1",
+                before, JsonSerializer.Serialize(rule), input.Reason.Trim(), ctx);
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.UpdatedAt });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
+
         // ===== Applications =====
         var apps = app.MapGroup("/api/admin/applications");
 
@@ -115,6 +143,7 @@ public static class AdminLeasingEndpoints
                     x.MonthlyRent,
                     x.Deposit,
                     x.ContractType,
+                    x.AdvanceAtStart, x.AdvanceRentMonths, x.DurationMonths, x.LeaseRegime,
                     x.RequiresServiceActivation, x.ServiceTermsVersion, x.ServiceAcceptedAt, x.ServicePaidAt, x.ManagementEndedAt,
                     ActivationCreditUsed = db.Payments.Where(p => p.LeaseId == x.Id && p.Type == PaymentType.MonthlyRent &&
                         (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded))

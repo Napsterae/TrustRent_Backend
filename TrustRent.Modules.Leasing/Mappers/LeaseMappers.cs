@@ -32,6 +32,7 @@ public static class LeaseMappers
             MonthlyRent = lease.MonthlyRent,
             Deposit = lease.Deposit,
             AdvanceRentMonths = lease.AdvanceRentMonths,
+            AdvanceAllocation = RentSchedule.Allocation(lease),
             LeaseRegime = lease.LeaseRegime,
             ContractType = lease.ContractType,
             CondominiumFeesPaidBy = lease.CondominiumFeesPaidBy,

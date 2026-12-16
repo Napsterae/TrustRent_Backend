@@ -51,6 +51,8 @@ public class Lease
     // Condições financeiras (copiadas da Property no momento da criação)
     public decimal MonthlyRent { get; set; }
     public decimal? Deposit { get; set; }
+    // Null preserves pre-policy contracts, which applied advances at the end.
+    public bool? AdvanceAtStart { get; set; }
     public int AdvanceRentMonths { get; set; }
     public decimal? TenantSharePercentage { get; set; } // e.g., 50 = 50%, null = 100% (no split)
 

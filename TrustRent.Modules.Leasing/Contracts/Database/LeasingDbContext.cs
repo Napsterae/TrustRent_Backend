@@ -13,6 +13,7 @@ public class LeasingDbContext : DbContext
     public DbSet<Payment> Payments { get; set; }
     public DbSet<StripeAccount> StripeAccounts { get; set; }
     public DbSet<TenantPaymentMethod> TenantPaymentMethods { get; set; }
+    public DbSet<AdvanceRentPolicy> AdvanceRentPolicies => Set<AdvanceRentPolicy>();
     public DbSet<Lease> Leases { get; set; }
     public DbSet<LeaseDispute> LeaseDisputes { get; set; }
     public DbSet<LeaseHistory> LeaseHistories { get; set; }
@@ -28,6 +29,8 @@ public class LeasingDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("leasing");
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.Id).ValueGeneratedNever();
+        modelBuilder.Entity<AdvanceRentPolicy>().HasData(new AdvanceRentPolicy());
 
         modelBuilder.Entity<LeaseDispute>(b =>
         {
