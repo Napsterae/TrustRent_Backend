@@ -143,7 +143,7 @@ public class RentalActivationFlowTests
         content.Setup(s => s.RenderEmailTemplateAsync(It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string?>>(),
             It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new RenderedEmailTemplateContent(
                 "test", "test", "1", "test", "test", null, false, new Dictionary<string, string>()));
-        var leases = new LeaseService(db, bridge, notifications, documents, Mock.Of<IDigitalSignatureService>(),
+        var leases = new LeaseService(db, bridge, notifications, documents,
             Mock.Of<ISignedPdfVerificationService>(), users.Object, content.Object, email, jobs);
         var start = DateTime.UtcNow.Date.AddDays(15);
         var proposal = await leases.InitiateLeaseProcedureAsync(app.Id, tenant, new InitiateLeaseProcedureDto { ProposedStartDate = start });

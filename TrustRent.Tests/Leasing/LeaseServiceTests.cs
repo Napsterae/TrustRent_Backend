@@ -18,7 +18,6 @@ public class LeaseServiceTests
     private readonly Mock<ICatalogAccessService> _catalogAccessMock;
     private readonly Mock<INotificationService> _notificationMock;
     private readonly Mock<IContractGenerationService> _contractGenMock;
-    private readonly Mock<IDigitalSignatureService> _digitalSigMock;
     private readonly Mock<ISignedPdfVerificationService> _pdfVerifyMock;
     private readonly Mock<IUserService> _userServiceMock;
     private readonly Mock<ICommunicationContentService> _communicationContentMock;
@@ -30,7 +29,6 @@ public class LeaseServiceTests
         _catalogAccessMock = new Mock<ICatalogAccessService>();
         _notificationMock = new Mock<INotificationService>();
         _contractGenMock = new Mock<IContractGenerationService>();
-        _digitalSigMock = new Mock<IDigitalSignatureService>();
         _pdfVerifyMock = new Mock<ISignedPdfVerificationService>();
         _userServiceMock = new Mock<IUserService>();
         _communicationContentMock = new Mock<ICommunicationContentService>();
@@ -50,7 +48,6 @@ public class LeaseServiceTests
             _catalogAccessMock.Object,
             _notificationMock.Object,
             _contractGenMock.Object,
-            _digitalSigMock.Object,
             _pdfVerifyMock.Object,
             _userServiceMock.Object,
             _communicationContentMock.Object,
@@ -424,79 +421,61 @@ public class LeaseServiceTests
     }
 
     [Fact]
-    public async Task ConfirmSignatureAsync_NotifiesOnlyNextPendingSigner()
+    public async Task UploadRequiresPreviousVersionAndOnlyNotifiesNextSigner()
+    {
+        var (service, db) = CreateService();
+        var lease = CreateTestLease(status: LeaseStatus.PendingLandlordSignature);
+        lease.ContractType = "Official";
+        lease.Signatures.AddRange([
+            new() { UserId = lease.LandlordId, Role = LeaseSignatoryRole.Landlord, SequenceOrder = 1 },
+            new() { UserId = lease.TenantId, Role = LeaseSignatoryRole.Tenant, SequenceOrder = 2 }
+        ]);
+        var original = SigningEvidenceTests.Contract();
+        var path = Path.GetTempFileName();
+        await File.WriteAllBytesAsync(path, original);
+        try
+        {
+            lease.ContractFilePath = path;
+            lease.ContractFileHash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(original));
+            db.Add(lease);
+            await db.SaveChangesAsync();
+            _contractGenMock.Setup(c => c.GetContractBytesAsync(It.IsAny<string>())).Returns((string file) => File.ReadAllBytesAsync(file));
+            _userServiceMock.Setup(u => u.GetProfileDtoAsync(lease.LandlordId)).ReturnsAsync(new UserProfileDto(
+                lease.LandlordId, "Test Seal", "owner@example.test", null, null, null, null, null, null, false,
+                null, "email", null, null, null, true, false, true, null, true, null, true, null, 0));
+            var (signed, fingerprint) = SigningEvidenceTests.Seal(original);
+            _pdfVerifyMock.Setup(v => v.VerifySignaturesAsync(It.IsAny<byte[]>(), 1)).ReturnsAsync(
+                new PdfSignatureVerificationResult(true, 1, [new("Test Seal", "CN=Test Seal", DateTime.UtcNow, true, true, fingerprint)],
+                    [Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(signed))]));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.UploadSignedContractAsync(
+                lease.Id, lease.LandlordId, SigningEvidenceTests.Contract("Other property"), "wrong.pdf"));
+            await service.UploadSignedContractAsync(lease.Id, lease.LandlordId, signed, "signed.pdf");
+            Assert.Equal(LeaseStatus.PendingTenantSignature, lease.Status);
+            _notificationMock.Verify(n => n.SendNotificationAsync(lease.TenantId, "lease", It.IsAny<string>(), lease.Id), Times.Once);
+            Assert.Equal(signed, await service.GenerateContractAsync(lease.Id, lease.TenantId));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GenerateContractAsync(lease.Id, Guid.NewGuid()));
+            await File.WriteAllBytesAsync(lease.ContractFilePath!, original);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.GenerateContractAsync(lease.Id, lease.TenantId));
+        }
+        finally
+        {
+            File.Delete(path);
+            if (lease.LandlordSignedFilePath != null) File.Delete(lease.LandlordSignedFilePath);
+            db.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task RetiredCmdCannotRecordASignature()
     {
         var (service, context) = CreateService();
-        var landlordId = Guid.NewGuid();
-        var tenantId = Guid.NewGuid();
-        var coTenantId = Guid.NewGuid();
-        var guarantorId = Guid.NewGuid();
-
-        var lease = CreateTestLease(tenantId: tenantId, landlordId: landlordId, status: LeaseStatus.AwaitingSignatures);
+        var lease = CreateTestLease(status: LeaseStatus.AwaitingSignatures);
         lease.ContractType = "Official";
-        lease.CoTenantId = coTenantId;
-        lease.GuarantorUserId = guarantorId;
-        lease.LandlordSigned = true;
-        lease.LandlordSignedAt = DateTime.UtcNow.AddMinutes(-30);
-        lease.Signatures.Add(new LeaseSignature
-        {
-            Id = Guid.NewGuid(),
-            LeaseId = lease.Id,
-            UserId = landlordId,
-            Role = LeaseSignatoryRole.Landlord,
-            SequenceOrder = 1,
-            Signed = true,
-            SignedAt = DateTime.UtcNow.AddMinutes(-30),
-            SignatureVerified = true,
-        });
-        lease.Signatures.Add(new LeaseSignature
-        {
-            Id = Guid.NewGuid(),
-            LeaseId = lease.Id,
-            UserId = tenantId,
-            Role = LeaseSignatoryRole.Tenant,
-            SequenceOrder = 2,
-        });
-        lease.Signatures.Add(new LeaseSignature
-        {
-            Id = Guid.NewGuid(),
-            LeaseId = lease.Id,
-            UserId = coTenantId,
-            Role = LeaseSignatoryRole.CoTenant,
-            SequenceOrder = 3,
-        });
-        lease.Signatures.Add(new LeaseSignature
-        {
-            Id = Guid.NewGuid(),
-            LeaseId = lease.Id,
-            UserId = guarantorId,
-            Role = LeaseSignatoryRole.Guarantor,
-            SequenceOrder = 4,
-        });
         context.Leases.Add(lease);
         await context.SaveChangesAsync();
-
-        _digitalSigMock.Setup(d => d.VerifyCmdSignatureAsync("tx-1", "123456"))
-            .ReturnsAsync(new CmdSignatureConfirmResult(true, "sig-ref"));
-
-        var result = await service.ConfirmSignatureAsync(lease.Id, tenantId, new ConfirmLeaseSignatureDto
-        {
-            TransactionId = "tx-1",
-            OtpCode = "123456"
-        });
-
-        Assert.Equal(LeaseStatus.AwaitingSignatures.ToString(), result.Status);
-        _notificationMock.Verify(n => n.SendNotificationAsync(
-            coTenantId,
-            "lease",
-            It.Is<string>(message => message.Contains("É a tua vez de assinar")),
-            lease.Id), Times.Once);
-        _notificationMock.Verify(n => n.SendNotificationAsync(
-            guarantorId,
-            "lease",
-            It.IsAny<string>(),
-            lease.Id), Times.Never);
-
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.ConfirmSignatureAsync(lease.Id, lease.TenantId, new ConfirmLeaseSignatureDto()));
+        Assert.False(lease.TenantSigned);
         context.Dispose();
     }
 

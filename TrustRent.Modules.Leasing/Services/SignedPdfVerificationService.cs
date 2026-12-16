@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using iText.Kernel.Pdf;
 using iText.Signatures;
 using Microsoft.Extensions.Logging;
@@ -6,118 +7,70 @@ using TrustRent.Modules.Leasing.Contracts.Interfaces;
 
 namespace TrustRent.Modules.Leasing.Services;
 
-/// <summary>
-/// Verifica assinaturas digitais PAdES em PDFs assinados com a Chave Móvel Digital
-/// (app Autenticação.Gov). Usa iText7 para inspecionar o dicionário de assinaturas.
-/// </summary>
-public class SignedPdfVerificationService : ISignedPdfVerificationService
+public class SignedPdfVerificationService(ILogger<SignedPdfVerificationService> logger) : ISignedPdfVerificationService
 {
-    private readonly ILogger<SignedPdfVerificationService> _logger;
+    public Task<PdfSignatureVerificationResult> VerifySignaturesAsync(byte[] pdfBytes, int expectedMinSignatureCount)
+        => Task.Run(() => Verify(pdfBytes, expectedMinSignatureCount, null));
 
-    public SignedPdfVerificationService(ILogger<SignedPdfVerificationService> logger)
-    {
-        _logger = logger;
-    }
+    public Task<PdfSignatureVerificationResult> VerifySealAsync(byte[] pdfBytes, string? trustedSealSha256)
+        => Task.Run(() => Verify(pdfBytes, 1, trustedSealSha256));
 
-    public async Task<PdfSignatureVerificationResult> VerifySignaturesAsync(
-        byte[] pdfBytes, int expectedMinSignatureCount)
+    private PdfSignatureVerificationResult Verify(byte[] bytes, int minimum, string? seal)
     {
-        return await Task.Run(() =>
+        var infos = new List<PdfSignatureInfo>();
+        var revisions = new List<string>();
+        PdfSignatureVerificationResult Reject(string message) => new(false, infos.Count, infos, revisions, message);
+        try
         {
-            try
+            using var doc = new PdfDocument(new PdfReader(new MemoryStream(bytes)));
+            var util = new SignatureUtil(doc);
+            var names = util.GetSignatureNames();
+            if (names.Count < Math.Max(1, minimum))
+                return Reject("Faltam assinaturas digitais no documento.");
+            if (!util.SignatureCoversWholeDocument(names[^1]))
+                return Reject("O ficheiro contém alterações após a última assinatura.");
+
+            foreach (var name in names)
             {
-                using var ms = new MemoryStream(pdfBytes);
-                using var reader = new PdfReader(ms);
-                using var doc = new PdfDocument(reader);
-
-                var signUtil = new SignatureUtil(doc);
-                var sigNames = signUtil.GetSignatureNames();
-
-                _logger.LogInformation("[PDF Verify] Encontradas {Count} assinatura(s) no documento.", sigNames.Count);
-
-                if (sigNames.Count < expectedMinSignatureCount)
+                // ExtractRevision includes this signature. It is not the previous unsigned PDF.
+                using var revision = util.ExtractRevision(name);
+                revisions.Add(Convert.ToBase64String(SHA256.HashData(revision)));
+                var data = util.ReadSignatureData(name);
+                var intact = data.VerifySignatureIntegrityAndAuthenticity();
+                using var certificate = new X509Certificate2(data.GetSigningCertificate().GetEncoded());
+                var fingerprint = certificate.GetCertHashString(HashAlgorithmName.SHA256);
+                var now = DateTime.UtcNow;
+                var valid = now >= certificate.NotBefore.ToUniversalTime() && now <= certificate.NotAfter.ToUniversalTime();
+                var usage = certificate.Extensions.OfType<X509KeyUsageExtension>().FirstOrDefault();
+                valid &= usage == null || (usage.KeyUsages & (X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.NonRepudiation)) != 0;
+                using var chain = new X509Chain();
+                chain.ChainPolicy.DisableCertificateDownloads = true;
+                chain.ChainPolicy.RevocationMode = X509RevocationMode.Offline;
+                try
                 {
-                    return new PdfSignatureVerificationResult(
-                        false, sigNames.Count, [], [],
-                        $"Esperadas pelo menos {expectedMinSignatureCount} assinatura(s), mas o documento contém apenas {sigNames.Count}. " +
-                        "Certifica-te de que assinaste o documento com a app Autenticação.Gov antes de fazer o upload.");
+                    foreach (var item in data.GetSignCertificateChain().Skip(1))
+                        chain.ChainPolicy.ExtraStore.Add(new X509Certificate2(item.GetEncoded()));
+                    var trustedChain = valid && chain.Build(certificate);
+                    // A configured provider seal pins only the final certificate, never a person's identity.
+                    var trusted = name == names[^1] && !string.IsNullOrWhiteSpace(seal)
+                        ? valid && StringComparer.OrdinalIgnoreCase.Equals(fingerprint, seal.Trim())
+                        : trustedChain;
+                    infos.Add(new PdfSignatureInfo(certificate.GetNameInfo(X509NameType.SimpleName, false),
+                        certificate.Subject, data.GetSignDate(), intact, trustedChain, fingerprint));
+                    if (!intact || !trusted)
+                        return Reject("A integridade da assinatura ou a confiança no certificado não foi confirmada.");
                 }
-
-                var infos = new List<PdfSignatureInfo>();
-                var preSignatureHashes = new List<string>();
-
-                foreach (var name in sigNames)
+                finally
                 {
-                    string revisionHash;
-                    try
-                    {
-                        using var revStream = signUtil.ExtractRevision(name);
-                        using var revMs = new MemoryStream();
-                        revStream.CopyTo(revMs);
-                        var revBytes = revMs.ToArray();
-                        revisionHash = Convert.ToBase64String(SHA256.HashData(revBytes));
-                        _logger.LogInformation("[PDF Verify] Revision hash para '{Name}': {Hash}", name, revisionHash[..16] + "...");
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "[PDF Verify] Não foi possível extrair revisão para '{Name}'.", name);
-                        revisionHash = string.Empty;
-                    }
-
-                    preSignatureHashes.Add(revisionHash);
-
-                    PdfPKCS7? pkcs7 = null;
-                    try
-                    {
-                        pkcs7 = signUtil.ReadSignatureData(name);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "[PDF Verify] Não foi possível ler a assinatura '{Name}'.", name);
-                        infos.Add(new PdfSignatureInfo(name, "Desconhecido", DateTime.MinValue, false, false));
-                        continue;
-                    }
-
-                    var cert = pkcs7.GetSigningCertificate();
-                    var subject = cert?.GetSubjectDN()?.ToString() ?? "Desconhecido";
-                    var signingTime = pkcs7.GetSignDate();
-                    bool isIntact;
-
-                    try
-                    {
-                        isIntact = pkcs7.VerifySignatureIntegrityAndAuthenticity();
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "[PDF Verify] Falha ao verificar integridade da assinatura '{Name}'.", name);
-                        isIntact = false;
-                    }
-
-                    _logger.LogInformation("[PDF Verify] Assinatura '{Name}': Sujeito={Subject}, Data={Date}, Íntegra={Intact}",
-                        name, subject, signingTime, isIntact);
-
-                    infos.Add(new PdfSignatureInfo(subject, subject, signingTime, isIntact, true));
+                    foreach (var item in chain.ChainPolicy.ExtraStore) item.Dispose();
                 }
-
-                var allValid = infos.Count >= expectedMinSignatureCount && infos.All(s => s.IsIntact);
-
-                if (!allValid)
-                {
-                    var invalidSigs = infos.Where(s => !s.IsIntact).Select(s => s.CertificateSubject);
-                    return new PdfSignatureVerificationResult(
-                        false, infos.Count, infos, preSignatureHashes,
-                        $"Uma ou mais assinaturas estão inválidas ou corrompidas: {string.Join(", ", invalidSigs)}");
-                }
-
-                return new PdfSignatureVerificationResult(true, infos.Count, infos, preSignatureHashes);
             }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "[PDF Verify] Erro ao verificar assinaturas do PDF.");
-                return new PdfSignatureVerificationResult(
-                    false, 0, [], [],
-                    "Não foi possível processar o documento PDF. Certifica-te de que o ficheiro é um PDF válido e assinado digitalmente.");
-            }
-        });
+            return new(true, infos.Count, infos, revisions);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("PDF validation failed ({ErrorType}).", ex.GetType().Name);
+            return Reject("Não foi possível verificar o PDF assinado.");
+        }
     }
 }
