@@ -852,6 +852,10 @@ public class LeaseServiceTests
 
         Assert.Equal("Official", result.ContractType);
         Assert.True((await context.Leases.FindAsync(result.Id))!.AdvanceAtStart);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ConfirmLeaseStartDateAsync(result.Id, landlordId,
+            new ConfirmLeaseStartDateDto { StartDate = result.StartDate }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ConfirmLeaseStartDateAsync(result.Id, appCtx.TenantId,
+            new ConfirmLeaseStartDateDto { StartDate = result.StartDate.AddDays(1) }));
         var confirmed = await service.ConfirmLeaseStartDateAsync(result.Id, appCtx.TenantId,
             new ConfirmLeaseStartDateDto { StartDate = DateTime.UtcNow.AddDays(10) });
         Assert.Equal("AwaitingServiceActivation", confirmed.Status);

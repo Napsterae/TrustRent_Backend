@@ -239,6 +239,13 @@ public class LeaseService : ILeaseService
             ?? throw new KeyNotFoundException("Candidatura associada não encontrada.");
 
         LeaseValidator.ValidateConfirmStartDate(lease, userId, dto.StartDate);
+        var latestProposal = lease.History.Where(h => h.Action is "LeaseInitiated" or "StartDateCounterProposed")
+            .OrderByDescending(h => h.CreatedAt).FirstOrDefault();
+        if (latestProposal?.ActorId == userId)
+            throw new InvalidOperationException("A outra parte tem de confirmar a tua proposta.");
+        if (latestProposal != null && lease.StartDate.Date != dto.StartDate.Date)
+            throw new InvalidOperationException("A data mudou. Revê a última proposta ou sugere outra data.");
+        lease.BillingVersion = Guid.NewGuid();
         LeaseValidator.ValidateDeclaration(lease, appContext);
         await ValidateNewContractRentCapAsync(appContext);
         LeaseValidator.ValidateEnergyCertificate(appContext.EnergyCertificateNumber, appContext.EnergyClass, appContext.EnergyCertificateExpiryDate);
@@ -390,6 +397,8 @@ public class LeaseService : ILeaseService
             ?? throw new KeyNotFoundException("Candidatura associada não encontrada.");
 
         LeaseValidator.ValidateCounterProposeStartDate(lease, userId, dto.StartDate);
+        LeaseValidator.ValidateDeclaration(lease, appContext);
+        lease.BillingVersion = Guid.NewGuid();
 
         lease.StartDate = dto.StartDate.ToUniversalTime();
         if (lease.IsOpenEnded)

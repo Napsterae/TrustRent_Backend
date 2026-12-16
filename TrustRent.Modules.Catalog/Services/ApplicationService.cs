@@ -437,6 +437,13 @@ public class ApplicationService : IApplicationService
                     && application.GuarantorRequirementStatus != GuarantorRequirementStatus.Waived)
                     throw new InvalidOperationException("A candidatura requer um fiador aprovado ou dispensado antes de ser aprovada.");
 
+                if (!property.IsPublic || property.TenantId.HasValue || property.IsUnderMaintenance ||
+                    string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber) ||
+                    !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date))
+                    throw new InvalidOperationException("O imóvel deixou de estar disponível ou o certificado energético caducou.");
+                if (await _context.Set<ApplicationCoTenantInvite>().AnyAsync(i => i.ApplicationId == application.Id &&
+                    i.Status == CoTenantInviteStatus.Pending && i.ExpiresAt > DateTime.UtcNow))
+                    throw new InvalidOperationException("Aguarda a resposta ao convite de coarrendamento antes de aprovar.");
                 if (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || property.IsBlocked || !property.RentDeclarationId.HasValue || property.ModerationStatus is "flagged" or "rejected")
                     throw new InvalidOperationException("É necessária uma declaração válida antes de aprovar a candidatura.");
                 application.Status = ApplicationStatus.Accepted;
@@ -446,7 +453,11 @@ public class ApplicationService : IApplicationService
 
                 // Cancelar outras candidaturas ativas para o mesmo imóvel
                 var otherApplications = await _context.Applications
-                    .Where(a => a.PropertyId == application.PropertyId && a.Id != application.Id && a.Status != ApplicationStatus.Rejected && a.Status != ApplicationStatus.Accepted)
+                    .Where(a => a.PropertyId == application.PropertyId && a.Id != application.Id && a.LeaseId == null &&
+                        (a.Status == ApplicationStatus.Pending || a.Status == ApplicationStatus.VisitAccepted ||
+                         a.Status == ApplicationStatus.VisitCounterProposed || a.Status == ApplicationStatus.InterestConfirmed ||
+                         a.Status == ApplicationStatus.IncomeValidationRequested || a.Status == ApplicationStatus.GuarantorRequested ||
+                         a.Status == ApplicationStatus.GuarantorReview || a.Status == ApplicationStatus.GuarantorRejected))
                     .ToListAsync();
                 
                 foreach(var otherApp in otherApplications)
@@ -454,7 +465,7 @@ public class ApplicationService : IApplicationService
                     otherApp.Status = ApplicationStatus.Rejected;
                     otherApp.RejectedAt = DateTime.UtcNow;
                     otherApp.UpdatedAt = DateTime.UtcNow;
-                    const string autoRejectedMessage = "Esta candidatura foi automaticamente cancelada porque o imóvel foi arrendado a outro candidato.";
+                    const string autoRejectedMessage = "Esta candidatura foi encerrada porque o senhorio aprovou outro candidato.";
                     _context.ApplicationHistories.Add(new ApplicationHistory
                     {
                         ApplicationId = otherApp.Id,
@@ -463,8 +474,6 @@ public class ApplicationService : IApplicationService
                         Message = autoRejectedMessage
                     });
 
-                    // Notificar inquilinos rejeitados
-                    await _notificationService.SendNotificationAsync(otherApp.TenantId, "application", "A tua candidatura foi encerrada — o imóvel foi arrendado.", otherApp.Id);
                     autoRejectedEmails.Add((otherApp, autoRejectedMessage));
                 }
                 break;
@@ -496,6 +505,8 @@ public class ApplicationService : IApplicationService
 
         foreach (var rejected in autoRejectedEmails)
         {
+            await _notificationService.SendNotificationAsync(rejected.Application.TenantId, "application",
+                rejected.Message, rejected.Application.Id);
             await TrySendApplicationUpdatedEmailAsync(rejected.Application, property!, rejected.Application.TenantId, rejected.Message);
         }
 
