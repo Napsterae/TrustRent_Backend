@@ -41,6 +41,8 @@ public class RegisterTaxDto
 
 public class LeaseSignatureStatusDto
 {
+    public string? SigningIssue { get; set; }
+    public bool EmbeddedStarted { get; set; }
     public Guid LeaseId { get; set; }
     public bool ProcessInitiated { get; set; }
     public bool LandlordSigned { get; set; }

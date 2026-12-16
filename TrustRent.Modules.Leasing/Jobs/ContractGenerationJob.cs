@@ -99,7 +99,7 @@ public class ContractGenerationJob : IContractGenerationJob
                 tenantName, tenantNif, tenantAddress, propertyInfo);
 
             lease.SignatureProvider = _provider?.Name;
-            lease.ContractFilePath = filePath;
+            lease.OriginalContractPath = lease.ContractFilePath = filePath;
             lease.ContractGeneratedAt = DateTime.UtcNow;
 
             var contractBytes = await File.ReadAllBytesAsync(filePath);

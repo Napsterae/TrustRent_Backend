@@ -55,6 +55,7 @@ public class LeaseDto
     public DateTime TaxRegistrationDeadline { get; set; }
     public decimal ImpostoDoSeloAmount { get; set; }
     public string? FiscalWarning { get; set; }
+    public bool EmbeddedStarted { get; set; }
     public string? SignatureProvider { get; set; }  // "Documenso" | "DocuSeal" | null (legacy upload)
     public string Status { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }

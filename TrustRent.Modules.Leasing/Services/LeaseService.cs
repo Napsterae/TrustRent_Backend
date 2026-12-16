@@ -568,6 +568,8 @@ public class LeaseService : ILeaseService
 
         return new LeaseSignatureStatusDto
         {
+            SigningIssue = lease.Signatures.FirstOrDefault(x => !x.Signed && x.VerificationError != null)?.VerificationError,
+            EmbeddedStarted = lease.ExternalSigningRequestId != null,
             LeaseId = lease.Id,
             LandlordSigned = landlordSignatory?.Signed ?? lease.LandlordSigned,
             LandlordSignedAt = landlordSignatory?.SignedAt ?? lease.LandlordSignedAt,
@@ -810,6 +812,7 @@ public class LeaseService : ILeaseService
         signature.SignedAt = now;
         signature.SignedFilePath = path;
         signature.SignedFileHash = signedFileHash;
+        signature.CertificateSha256 = signer.Fingerprint;
         signature.SignatureCertSubject = certSubject;
         signature.SignatureVerified = true;
         signature.UpdatedAt = now;
@@ -832,6 +835,7 @@ public class LeaseService : ILeaseService
             lease.TenantSignatureCertSubject = certSubject;
         }
 
+        lease.OriginalContractPath ??= lease.ContractFilePath;
         lease.ContractFilePath = path;
         lease.UpdatedAt = now;
         lease.History.Add(new LeaseHistory

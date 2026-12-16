@@ -148,6 +148,9 @@ public static class AdminLeasingEndpoints
                     x.CoTenantId,
                     x.GuarantorUserId, x.GuarantorRecordId, x.GuaranteeLimit, x.GuaranteeThrough,
                     x.RequiredSignaturesCount,
+                    x.SignatureProvider,
+                    x.ProviderSealCheckedAt,
+                    EmbeddedStarted = x.ExternalSigningRequestId != null,
                     x.StartDate,
                     x.EndDate,
                     x.MonthlyRent,
@@ -222,6 +225,8 @@ public static class AdminLeasingEndpoints
                             s.SequenceOrder,
                             s.Signed,
                             s.SignatureVerified,
+                            s.SignedAt,
+                            s.VerificationError,
                         })
                         .ToList(),
                 })

@@ -55,6 +55,7 @@ public static class LeaseMappers
             LandlordSignatureVerified = lease.LandlordSignatureVerified,
             TenantSignatureCertSubject = lease.TenantSignatureCertSubject,
             TenantSignatureVerified = lease.TenantSignatureVerified,
+            EmbeddedStarted = lease.ExternalSigningRequestId != null,
             SignatureProvider = lease.SignatureProvider,
             IsRegisteredWithTaxAuthority = lease.IsRegisteredWithTaxAuthority,
             TaxRegistrationDate = lease.TaxRegistrationDate,

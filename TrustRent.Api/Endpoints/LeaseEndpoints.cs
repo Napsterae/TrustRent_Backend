@@ -91,7 +91,7 @@ public static partial class LeaseEndpoints
             catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
             catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
             catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-            catch (FileNotFoundException e) { return Results.NotFound(e.Message); }
+            catch (FileNotFoundException) { return Results.NotFound("O documento não está disponível."); }
         });
 
         guest.MapPost("/request-signature", async (string token, [FromBody] RequestLeaseSignatureDto dto, IGuarantorService guarantorService, ILeaseService leaseService) =>
@@ -322,7 +322,7 @@ public static partial class LeaseEndpoints
                 catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-                catch (FileNotFoundException e) { return Results.NotFound(e.Message); }
+                catch (FileNotFoundException) { return Results.NotFound("O documento não está disponível."); }
             }).RequireAuthorization();
 
         // POST /api/leases/{leaseId}/upload-signed-contract  (multipart/form-data)
@@ -1526,12 +1526,14 @@ public static partial class LeaseEndpoints
         // Step 1: Request PIN code (authenticated)
         group.MapPost("/{leaseId:guid}/request-signing-pin",
             async (Guid leaseId, HttpContext ctx,
-                   DocumentSigningPinService pinSvc) =>
+                   DocumentSigningPinService pinSvc, LeasingDbContext db) =>
             {
                 if (!TryGetUserId(ctx.User, out var userId))
                     return Results.Unauthorized();
                 try
                 {
+                    var lease = await db.Leases.AsNoTracking().Include(l => l.Signatures).SingleOrDefaultAsync(l => l.Id == leaseId);
+                    if (lease == null || !SigningProviderService.CanRequestPin(lease, userId)) return Results.Forbid();
                     var result = await pinSvc.RequestPinAsync(userId, leaseId);
                     return Results.Ok(result);
                 }
@@ -1587,14 +1589,37 @@ public static partial class LeaseEndpoints
             catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
         });
 
-        // Webhook: Documenso (no auth — HMAC verified in handler)
+        group.MapPost("/{leaseId:guid}/refresh-signing", async (Guid leaseId, ClaimsPrincipal user,
+            ISigningProviderService signing, ILeaseService leases) =>
+        {
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            return await RefreshSigningAsync(leaseId, userId, signing, leases);
+        }).RequireAuthorization();
+
+        guest.MapPost("/refresh-signing", async (string token, IGuarantorService guarantors,
+            ISigningProviderService signing, ILeaseService leases) =>
+        {
+            try
+            {
+                var guestSigner = await guarantors.GetByGuestTokenAsync(token);
+                var lease = await leases.GetLeaseByApplicationIdAsync(guestSigner.ApplicationId, guestSigner.Id);
+                if (lease == null) return Results.NotFound();
+                return await RefreshSigningAsync(lease.Id, guestSigner.Id, signing, leases);
+            }
+            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+        });
+
+        // Documenso document events use the v1 shared-secret header.
         app.MapPost("/api/leases/signature-webhook/documenso",
             async (HttpContext ctx, ISigningProviderService svc) =>
             {
                 var body = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
-                var sig = ctx.Request.Headers["Documenso-Signature"].ToString();
+                var sig = ctx.Request.Headers["X-Documenso-Secret"].ToString();
                 try { await svc.HandleWebhookAsync("Documenso", body, sig); }
                 catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+                catch (System.Text.Json.JsonException) { return Results.BadRequest(); }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or DbUpdateConcurrencyException)
+                { return Results.StatusCode(503); }
                 return Results.Ok();
             });
 
@@ -1603,21 +1628,38 @@ public static partial class LeaseEndpoints
             async (HttpContext ctx, ISigningProviderService svc) =>
             {
                 var body = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
-                var sig = ctx.Request.Headers["DocuSeal-Signature"].ToString();
+                var sig = ctx.Request.Headers["X-Docuseal-Signature"].ToString();
                 try { await svc.HandleWebhookAsync("DocuSeal", body, sig); }
                 catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+                catch (System.Text.Json.JsonException) { return Results.BadRequest(); }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or DbUpdateConcurrencyException)
+                { return Results.StatusCode(503); }
                 return Results.Ok();
             });
+    }
+
+    private static async Task<IResult> RefreshSigningAsync(Guid leaseId, Guid userId, ISigningProviderService signing, ILeaseService leases)
+    {
+        try
+        {
+            await signing.RefreshAsync(leaseId, userId);
+            return Results.Ok(await leases.GetSignatureStatusAsync(leaseId, userId));
+        }
+        catch (UnauthorizedAccessException) { return Results.StatusCode(403); }
+        catch (KeyNotFoundException) { return Results.NotFound(); }
+        catch (InvalidOperationException) { return Results.Conflict(new { error = "Não foi possível confirmar a assinatura. O documento está em conferência." }); }
+        catch (HttpRequestException) { return Results.StatusCode(503); }
+        catch (TaskCanceledException) { return Results.StatusCode(503); }
     }
 
     private static async Task<(Guid, Guid, string)> GuestSignerAsync(string token, IGuarantorService guarantors, LeasingDbContext db)
     {
         var guest = await guarantors.GetByGuestTokenAsync(token);
-        var lease = await db.Leases.AsNoTracking().SingleOrDefaultAsync(l => l.ApplicationId == guest.ApplicationId &&
+        var lease = await db.Leases.AsNoTracking().Include(l => l.Signatures).SingleOrDefaultAsync(l => l.ApplicationId == guest.ApplicationId &&
             l.ContractType == "Official" && l.GuarantorRecordId == guest.Id && l.GuarantorUserId == null &&
             l.Status == LeaseStatus.PendingGuarantorSignature && l.Signatures.Any(s => s.UserId == guest.Id &&
                 s.Role == LeaseSignatoryRole.Guarantor && !s.Signed));
-        if (lease == null || string.IsNullOrWhiteSpace(guest.GuestEmail)) throw new UnauthorizedAccessException();
+        if (lease == null || !SigningProviderService.CanRequestPin(lease, guest.Id) || string.IsNullOrWhiteSpace(guest.GuestEmail)) throw new UnauthorizedAccessException();
         return (lease.Id, guest.Id, guest.GuestEmail);
     }
 

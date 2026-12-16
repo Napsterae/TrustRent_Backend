@@ -116,6 +116,9 @@ public class Lease
     public bool TenantSignatureVerified { get; set; } = false;
 
     // Integridade do documento
+    public string? OriginalContractPath { get; set; }
+    public string? ProviderSealSha256 { get; set; }
+    public DateTime? ProviderSealCheckedAt { get; set; }
     public string? ContractFileHash { get; set; }
     public string? LandlordSignedFileHash { get; set; }
 

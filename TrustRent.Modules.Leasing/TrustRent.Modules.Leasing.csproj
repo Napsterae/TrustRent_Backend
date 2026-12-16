@@ -19,6 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="TrustRent.Tests" />
     <EmbeddedResource Include="Contracts/Assets/WeKazaLogo.png" LogicalName="LeaseContract.WeKazaLogo.png" />
     <EmbeddedResource Include="Contracts/Assets/SourceSerif4-Semibold.otf" LogicalName="LeaseContract.SourceSerif4-Semibold.otf" />
     <None Update="Contracts/Assets/SourceSerif4-LICENSE.md" CopyToOutputDirectory="PreserveNewest" />

@@ -68,6 +68,9 @@ public class ContractGenerationServiceTests
 
             var pdfBytes = await File.ReadAllBytesAsync(pdfPath);
             var text = ExtractAllPdfText(pdfBytes);
+            var fields = SignaturePlacement.Find(pdfBytes, 2);
+            Assert.True(fields[0].X < fields[1].X);
+            await ProviderProtocolTests.ExerciseDocumensoAsync(pdfBytes);
 
             Assert.Contains("O encerramento da gestão não termina o arrendamento", text);
             Assert.Contains("A escolha do arrendatário cabe ao senhorio", text);

@@ -203,10 +203,14 @@ public class LeasingDbContext : DbContext
             builder.Property(l => l.HousingPurpose).HasConversion<string>().HasMaxLength(100);
             builder.Property(l => l.AdvanceRentMonths).HasDefaultValue(0);
             builder.Property(l => l.ContractFilePath).HasMaxLength(500);
+            builder.Property(l => l.OriginalContractPath).HasMaxLength(500);
+            builder.Property(l => l.ProviderSealSha256).HasMaxLength(64);
             builder.Property(l => l.LandlordSignatureRef).HasMaxLength(200);
             builder.Property(l => l.TenantSignatureRef).HasMaxLength(200);
             builder.Property(l => l.SignatureProvider).HasMaxLength(50);
             builder.Property(l => l.ExternalSigningRequestId).HasMaxLength(200);
+            builder.HasIndex(l => new { l.SignatureProvider, l.ExternalSigningRequestId })
+                .IsUnique().HasFilter("\"ExternalSigningRequestId\" IS NOT NULL");
             builder.Property(l => l.TenantSharePercentage).HasPrecision(5, 2);
 
             builder.HasIndex(l => l.ApplicationId);
@@ -325,6 +329,7 @@ public class LeasingDbContext : DbContext
             builder.Property(s => s.SignatureRef).HasMaxLength(200);
             builder.Property(s => s.SignedFilePath).HasMaxLength(500);
             builder.Property(s => s.SignedFileHash).HasMaxLength(128);
+            builder.Property(s => s.CertificateSha256).HasMaxLength(64);
             builder.Property(s => s.SignatureCertSubject).HasMaxLength(500);
             builder.Property(s => s.SigningIp).HasMaxLength(128);
             builder.Property(s => s.SigningUserAgent).HasMaxLength(500);

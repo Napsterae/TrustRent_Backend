@@ -229,11 +229,22 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("numeric");
 
+                    b.Property<string>("OriginalContractPath")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<Guid>("PropertyId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTime?>("PropertyReleasedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("ProviderSealCheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ProviderSealSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<DateTime?>("RegisteredLatePaymentNoticeSentAt")
                         .HasColumnType("timestamp with time zone");
@@ -336,6 +347,10 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.HasIndex("ServiceIntentId")
                         .IsUnique();
+
+                    b.HasIndex("SignatureProvider", "ExternalSigningRequestId")
+                        .IsUnique()
+                        .HasFilter("\"ExternalSigningRequestId\" IS NOT NULL");
 
                     b.ToTable("Leases", "leasing");
                 });
@@ -514,6 +529,10 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<string>("CertificateSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<string>("ChallengeId")
                         .HasMaxLength(100)

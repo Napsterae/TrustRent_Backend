@@ -186,34 +186,58 @@ public class RentalActivationFlowTests
             await job.GenerateContractAsync(lease.Id);
             await job.GenerateContractAsync(lease.Id);
             var original = await File.ReadAllBytesAsync(lease.ContractFilePath!);
+            var locations = SignaturePlacement.Find(original, 4);
+            Assert.True(locations[0].Y < locations[2].Y && locations[2].X < locations[3].X);
             Assert.Equal("Test", lease.SignatureProvider);
             Assert.Equal(ApplicationStatus.ContractPendingSignature, app.Status);
+            config["ElectronicSignature:Test:WebhookSecret"] = "fixture";
+            var recipients = new Dictionary<string, string>();
             provider.Setup(p => p.InitiateSigningAsync(It.IsAny<byte[]>(), It.IsAny<string>(), It.IsAny<List<SignerInfo>>()))
                 .ReturnsAsync((byte[] bytes, string _, List<SignerInfo> signers) =>
                 {
                     Assert.Equal(original, bytes);
                     Assert.Equal(people, signers.Select(s => s.UserId));
                     if (guest) Assert.Equal("guest@example.test", signers.Last().Email);
+                    foreach (var s in signers) recipients.Add(s.Email, s.UserId.ToString());
                     return new InitiateSigningResult(lease.Id.ToString(), DateTime.UtcNow.AddDays(1),
                         signers.ToDictionary(s => s.Email, s => s.UserId.ToString()));
                 });
+            var signed = new Dictionary<Guid, DateTime>();
             provider.Setup(p => p.GetEmbeddedUrlAsync(It.IsAny<string>(), It.IsAny<string>()))
-                .ReturnsAsync(new EmbeddedUrlResult("about:blank", DateTime.UtcNow.AddMinutes(10)));
-            // Model a shared provider export, without claiming certificate validation.
-            var export = original.Concat(System.Text.Encoding.ASCII.GetBytes("\n% Test provider export\n")).ToArray();
+                .ReturnsAsync((string _, string email) => new EmbeddedUrlResult("https://sign.example.test/",
+                    DateTime.UtcNow.AddMinutes(10), recipients[email]));
+            provider.Setup(p => p.InspectAsync(lease.Id.ToString())).ReturnsAsync(() => new SigningSnapshot(
+                lease.Id.ToString(), signed.Count == people.Length ? ProviderSigningStatus.Completed : ProviderSigningStatus.Pending,
+                recipients.Select((e, index) => new RecipientEvidence(e.Value, e.Key, index + 1,
+                    signed.TryGetValue(Guid.Parse(e.Value), out var at) ? at : null)).ToList(), lease.ContractFileHash));
+            var (export, fingerprint) = SigningEvidenceTests.Seal(original);
+            config["ElectronicSignature:Test:SealSha256"] = fingerprint;
             provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(export);
-            var signing = new SigningProviderService(provider.Object, db, bridge, documents, leases, users.Object,
+            var signing = new SigningProviderService(provider.Object, db, bridge, documents,
+                new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance), users.Object,
                 config, NullLogger<SigningProviderService>.Instance);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.InitiateEmbeddedSigningAsync(lease.Id, tenant));
             foreach (var id in people)
             {
                 await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
+                if (id == owner)
+                {
+                    await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
+                    provider.Verify(p => p.InitiateSigningAsync(It.IsAny<byte[]>(), It.IsAny<string>(), It.IsAny<List<SignerInfo>>()), Times.Once);
+                }
+                signed.Add(id, DateTime.UtcNow);
                 if (id == guarantor)
                 {
                     provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(original);
                     await Assert.ThrowsAsync<InvalidOperationException>(() =>
                         signing.HandleSignerCompletedAsync(lease.Id.ToString(), "", id.ToString()));
                     Assert.NotEqual(LeaseStatus.AwaitingPayment, lease.Status);
+                    var changed = SigningEvidenceTests.Seal(SigningEvidenceTests.Contract("Other rental"));
+                    config["ElectronicSignature:Test:SealSha256"] = changed.Fingerprint;
+                    provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(changed.Bytes);
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => signing.RefreshAsync(lease.Id, id));
+                    Assert.Equal("Review", (await leases.GetSignatureStatusAsync(lease.Id, id))!.SigningIssue);
+                    config["ElectronicSignature:Test:SealSha256"] = fingerprint;
                     provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(export);
                 }
                 await signing.HandleSignerCompletedAsync(lease.Id.ToString(), "", id.ToString());
@@ -221,7 +245,10 @@ public class RentalActivationFlowTests
                 if (id != guarantor) Assert.NotEqual(LeaseStatus.AwaitingPayment, lease.Status);
             }
             Assert.All(lease.Signatures, s => { Assert.True(s.Signed); Assert.False(s.SignatureVerified); });
-            Assert.Equal(export, await leases.GenerateContractAsync(lease.Id, tenant));
+            Assert.Equal(fingerprint, lease.ProviderSealSha256);
+            foreach (var party in people) Assert.Equal(export, await leases.GenerateContractAsync(lease.Id, party));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.RefreshAsync(lease.Id, Guid.NewGuid()));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => leases.GenerateContractAsync(lease.Id, Guid.NewGuid()));
         }
 
         else
