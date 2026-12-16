@@ -739,6 +739,8 @@ public class MonthlyRentCollectionTests
         {
             Id = realPiId,
             Amount = 85000,
+            AmountReceived = 85000,
+            ApplicationFeeAmount = 3000,
             Currency = "eur",
             Status = "succeeded"
         });
@@ -1342,14 +1344,26 @@ public class MonthlyRentCollectionTests
         {
             Id = realPiId,
             Amount = 85000,
+            AmountReceived = 85000,
+            ApplicationFeeAmount = 3000,
             Currency = "eur",
             Status = "succeeded"
         });
 
-        // Act
+        pendingPayment.StripeDestination = "acct_expected";
+        await context.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RetryMonthlyRentPaymentAsync(lease.Id, tenantId));
+        Assert.Equal(PaymentStatus.Pending, pendingPayment.Status);
+        Assert.Null(pendingPayment.PaidAt);
+
+        service.SetGetResult(new PaymentIntent
+        {
+            Id = realPiId, Amount = 85000, AmountReceived = 85000, ApplicationFeeAmount = 3000,
+            Currency = "eur", Status = "succeeded",
+            TransferData = new PaymentIntentTransferData { DestinationId = pendingPayment.StripeDestination }
+        });
         var result = await service.RetryMonthlyRentPaymentAsync(lease.Id, tenantId);
 
-        // Assert
         Assert.NotNull(result);
         Assert.Equal(pendingPayment.Id, result!.Id);
         Assert.Equal(PaymentStatus.Succeeded, result.Status);

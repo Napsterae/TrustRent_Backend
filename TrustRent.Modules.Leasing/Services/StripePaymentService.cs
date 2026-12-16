@@ -307,11 +307,13 @@ public partial class StripePaymentService : IStripePaymentService
             var existingPi = await StripeGetPaymentIntentAsync(existingPayment.StripePaymentIntentId);
             if (existingPi.Status != "canceled")
             {
-                if (existingPi.Amount != existingPayment.Amount * 100 || existingPi.Currency != "eur")
-                    throw new InvalidOperationException("Confirma os valores do pagamento inicial.");
+                ValidateIntent(existingPayment, existingPi);
                 existingPi = await ConfirmPaymentIntentIfNeededAsync(piService, existingPi, paymentMethodId, savedCustomer);
                 if (existingPi.Status == "succeeded")
+                {
+                    ValidateIntent(existingPayment, existingPi);
                     await HandlePaymentSucceededAsync(existingPi.Id);
+                }
                 return new PaymentClientSecretDto(existingPi.ClientSecret, existingPayment.Id,
                     existingPayment.Amount, existingPayment.Currency, existingPi.Status);
             }
@@ -406,7 +408,10 @@ public partial class StripePaymentService : IStripePaymentService
         await _db.SaveChangesAsync();
         paymentIntent = await ConfirmPaymentIntentIfNeededAsync(piService, paymentIntent, paymentMethodId, savedCustomer);
         if (paymentIntent.Status == "succeeded")
+        {
+            ValidateIntent(payment, paymentIntent);
             await HandlePaymentSucceededAsync(paymentIntent.Id);
+        }
 
         _logger.LogInformation(
             "PaymentIntent {PaymentIntentId} criado para lease {LeaseId}: {Amount}€",
@@ -527,30 +532,7 @@ public partial class StripePaymentService : IStripePaymentService
             {
                 try
                 {
-                    var existingPi = await StripeGetPaymentIntentAsync(existingPayment.StripePaymentIntentId);
-                    existingPayment.Status = existingPi.Status switch
-                    {
-                        "succeeded" => PaymentStatus.Succeeded,
-                        "processing" => PaymentStatus.Processing,
-                        "requires_action" => PaymentStatus.Pending, // needs 3DS — handled separately
-                        "requires_payment_method" => PaymentStatus.Failed, // payment method detached/invalid
-                        "canceled" => PaymentStatus.Failed,
-                        _ => existingPayment.Status
-                    };
-                    if (existingPayment.Status == PaymentStatus.Succeeded)
-                        existingPayment.PaidAt = DateTime.UtcNow;
-                    if (existingPayment.Status == PaymentStatus.Failed)
-                        existingPayment.FailureReason = $"Stripe status: {existingPi.Status}";
-                    existingPayment.UpdatedAt = DateTime.UtcNow;
-                    await _db.SaveChangesAsync();
-
-                    if (existingPayment.Status == PaymentStatus.Succeeded)
-                    {
-                        await NotifyPaymentSucceededAsync(existingPayment);
-                    }
-
-                    _logger.LogInformation("Reconciled payment {PaymentId} from Stripe status {StripeStatus}",
-                        existingPayment.Id, existingPi.Status);
+                    await ReconcileIntentAsync(existingPayment.StripePaymentIntentId);
                     return MapPaymentToDto(existingPayment, includeFee: false);
                 }
                 catch (StripeException ex)
@@ -594,6 +576,7 @@ public partial class StripePaymentService : IStripePaymentService
                 var known = await _db.Payments.SingleOrDefaultAsync(p => p.StripePaymentIntentId == stripePi.Id);
                 if (known != null)
                 {
+                    ValidateIntent(known, stripePi);
                     if (stripePi.Status == "succeeded") await HandlePaymentSucceededAsync(stripePi.Id);
                     return MapPaymentToDto(known, includeFee: false);
                 }
@@ -931,23 +914,7 @@ public partial class StripePaymentService : IStripePaymentService
 
             try
             {
-                var pi = await StripeGetPaymentIntentAsync(recentPayment.StripePaymentIntentId);
-                recentPayment.Status = pi.Status switch
-                {
-                    "succeeded" => PaymentStatus.Succeeded,
-                    "processing" => PaymentStatus.Processing,
-                    "requires_action" => PaymentStatus.Pending,
-                    "canceled" or "requires_payment_method" => PaymentStatus.Failed,
-                    _ => recentPayment.Status
-                };
-                if (recentPayment.Status == PaymentStatus.Succeeded)
-                    recentPayment.PaidAt = DateTime.UtcNow;
-                recentPayment.UpdatedAt = DateTime.UtcNow;
-                await _db.SaveChangesAsync();
-
-                if (recentPayment.Status == PaymentStatus.Succeeded)
-                    await NotifyPaymentSucceededAsync(recentPayment);
-
+                await ReconcileIntentAsync(recentPayment.StripePaymentIntentId);
                 return MapPaymentToDto(recentPayment, includeFee: false);
             }
             catch (StripeException ex)

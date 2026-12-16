@@ -54,9 +54,12 @@ public class StripeTestModeTests
         }).Build();
         var users = new Mock<IUserService>();
         var accounts = new Mock<IStripeAccountService>();
+        var catalog = new Mock<ICatalogAccessService>();
+        var activation = new Mock<ILeaseService>();
         var service = new StripePaymentService(db, new CatalogLeaseAccessService(db),
             Mock.Of<ILeaseActivationService>(), accounts.Object, Mock.Of<INotificationService>(), config,
-            NullLogger<StripePaymentService>.Instance, Mock.Of<IBackgroundJobClient>(), userService: users.Object);
+            NullLogger<StripePaymentService>.Instance, Mock.Of<IBackgroundJobClient>(), userService: users.Object,
+            emailService: Mock.Of<IEmailService>(), catalogAccess: catalog.Object, leaseService: activation.Object);
         Assert.False((await new BalanceService().GetAsync()).Livemode);
 
         var start = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -66,10 +69,9 @@ public class StripeTestModeTests
             LandlordId = Guid.NewGuid(), TenantId = Guid.NewGuid(), CoTenantId = Guid.NewGuid(),
             TenantSharePercentage = 60, MonthlyRent = 900, Deposit = 900,
             DurationMonths = 12, StartDate = start, EndDate = start.AddMonths(12),
-            AdvanceAtStart = true, AdvanceRentMonths = 1, Status = LeaseStatus.AwaitingPayment,
-            ServicePaidAt = start, ServiceAcceptedAt = start, ServiceIntentId = "fixture_" + Guid.NewGuid().ToString("N")
+            AdvanceAtStart = true, AdvanceRentMonths = 1, Status = LeaseStatus.AwaitingServiceActivation,
+            RentDeclarationId = Guid.NewGuid(), ContractType = "Informal", RequiresServiceActivation = true
         };
-        lease.ServiceTermsVersion = ServicePricing.VersionFor(lease);
         db.Leases.Add(lease);
         await db.SaveChangesAsync();
         accounts.Setup(x => x.GetAccountForPropertyAsync(lease.PropertyId)).ReturnsAsync(
@@ -119,6 +121,27 @@ public class StripeTestModeTests
             Assert.Equal(profile.StripeCustomerId, confirmed.CustomerId);
             return (await service.SavePaymentMethodAsync(userId, confirmed.PaymentMethodId)).StripePaymentMethodId;
         }
+
+        catalog.Setup(x => x.GetApplicationContextAsync(lease.ApplicationId)).ReturnsAsync(new ApplicationContext
+        {
+            RentDeclarationId = lease.RentDeclarationId, Price = lease.MonthlyRent, HasOfficialContract = false,
+            EnergyClass = "B", EnergyCertificateNumber = "SCE-123456", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1)
+        });
+        users.Setup(x => x.GetProfileAsync(lease.LandlordId)).ReturnsAsync(
+            new User { Id = lease.LandlordId, Email = "owner@example.test" });
+        var offer = await service.GetServicePricingAsync(lease.Id, lease.LandlordId);
+        await service.BeginActivationAsync(lease.Id, lease.LandlordId, offer.Version, offer.OfferHash!);
+        var setupFee = await intents.ConfirmAsync(lease.ServiceIntentId!,
+            new PaymentIntentConfirmOptions { PaymentMethod = "pm_card_visa" });
+        Assert.Equal(6000L, setupFee.AmountReceived);
+        Assert.Equal("eur", setupFee.Currency);
+        Assert.Null(setupFee.TransferData);
+        await service.ReconcileIntentAsync(setupFee.Id);
+        activation.Verify(x => x.CompleteServiceActivationAsync(lease.Id, setupFee.Id), Times.Once);
+        // Simulate completion of the separate acceptance workflow after verified payment.
+        lease.ServicePaidAt = DateTime.UtcNow;
+        lease.Status = LeaseStatus.AwaitingPayment;
+        await db.SaveChangesAsync();
 
         var checkout = await service.CreateInitialPaymentAsync(lease.Id, lease.TenantId, null);
         var initial = await db.Payments.SingleAsync(p => p.LeaseId == lease.Id);
@@ -175,6 +198,26 @@ public class StripeTestModeTests
             Assert.False(original.RequiresReconciliation);
         }
         Assert.Equal(new ServicePricing.Balance(2, 0, 58), await ServicePricing.BalanceAsync(db, lease));
+        // A later increase must leave the previous period's share unchanged.
+        lease.MonthlyRent = 1000;
+        db.RentIncreaseRequests.Add(new RentIncreaseRequest
+        {
+            LeaseId = lease.Id, RequestedById = lease.LandlordId, CurrentRent = 900, ProposedRent = 1000,
+            EffectiveDate = start.AddMonths(4), ContestationDeadline = start.AddMonths(3),
+            Applied = true, Status = "Applied"
+        });
+        await db.SaveChangesAsync();
+        var changed = await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, start.AddMonths(4));
+        await VerifyAsync(changed!.Id, 600, 15, 3);
+        var prior = await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, start.AddMonths(3), 1, 540m);
+        await VerifyAsync(prior!.Id, 540, 15, 3);
+        lease.Status = LeaseStatus.TerminatedEarly;
+        lease.EndDate = start.AddMonths(5);
+        await db.SaveChangesAsync();
+        var closed = await service.GetServicePricingAsync(lease.Id, lease.LandlordId);
+        Assert.Equal((8m, 0m, 0m, 52m), (closed.Used, closed.Reserved, closed.Available, closed.UnusedAtClosure));
+        Assert.False((await new ChargeService().GetAsync(setupFee.LatestChargeId)).Refunded);
+
         await service.RefundDepositAsync(lease.Id, 900m, lease.LandlordId);
         await service.ReconcileIntentAsync(paid.StripePaymentIntentId);
         Assert.Equal((900m, 0m, 900m), (paid.RefundedAmount, paid.FeeRefunded, paid.TransferReversed));
