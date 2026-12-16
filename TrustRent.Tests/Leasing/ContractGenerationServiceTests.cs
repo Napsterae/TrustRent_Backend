@@ -116,7 +116,17 @@ public class ContractGenerationServiceTests
                     Street = "Rua de Exemplo", DoorNumber = "10", PostalCode = "1250-096", Municipality = "Lisboa",
                     NonPermanentReason = "Obras na residência habitual"
                 });
-            var text = ExtractAllPdfText(await File.ReadAllBytesAsync(file));
+            var pdf = await File.ReadAllBytesAsync(file);
+            using (var doc = DocLib.Instance.GetDocReader(pdf, new PageDimensions(1)))
+            {
+                using var signatures = doc.GetPageReader(doc.GetPageCount() - 1);
+                var lastPage = signatures.GetText();
+                Assert.Contains("O PRIMEIRO OUTORGANTE", lastPage);
+                Assert.Contains("O SEGUNDO OUTORGANTE", lastPage);
+                Assert.Contains("Senhorio", lastPage);
+                Assert.Contains("Inquilina", lastPage);
+            }
+            var text = ExtractAllPdfText(pdf);
             Assert.Contains(temporary ? "Formação académica" : "Habitação Permanente", text);
             Assert.DoesNotContain("Obras na residência habitual", text);
             Assert.Contains(temporary ? "Sem renovação" : "por períodos de 36 meses, salvo oposição válida", text);

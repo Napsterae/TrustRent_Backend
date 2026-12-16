@@ -211,48 +211,51 @@ public class ContractGenerationService : IContractGenerationService
                     });
 
                     // === COMUNICAÇÕES E NOTIFICAÇÕES ===
-                    col.Item().PaddingTop(15).Element(c => SectionHeader(c, "VI. COMUNICAÇÕES E NOTIFICAÇÕES"));
-                    col.Item().PaddingTop(5).Column(comms =>
+                    col.Item().ShowEntire().Column(closing =>
                     {
-                        DrawClause(comms, "1. Comunicações eletrónicas", TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Communications);
-                        DrawClause(comms, "2. Comunicações legais",
-                            "Sempre que exigida, deve ser utilizada carta registada com aviso de receção ou meio legalmente equivalente. " +
-                            "A resolução pelo senhorio está sujeita às formas específicas do artigo 9.º, n.º 7, do NRAU.");
-                    });
-
-                    // === ASSINATURAS ===
-                    col.Item().PaddingTop(30).Row(row =>
-                    {
-                        row.RelativeItem().Column(c =>
+                        closing.Item().PaddingTop(15).Element(c => SectionHeader(c, "VI. COMUNICAÇÕES E NOTIFICAÇÕES"));
+                        closing.Item().PaddingTop(5).Column(comms =>
                         {
-                            c.Item().Text("O PRIMEIRO OUTORGANTE").Bold().FontColor("#1e3a8a");
-                            c.Item().PaddingTop(40).LineHorizontal(1).LineColor("#94a3b8");
-                            c.Item().Text(landlordName).FontSize(9);
-                            c.Item().Text($"Data: {(lease.LandlordSignedAt.HasValue ? lease.LandlordSignedAt.Value.ToString("dd/MM/yyyy") : "___/___/______")}").FontSize(9);
-                            if (!string.IsNullOrEmpty(lease.LandlordSignatureRef))
-                            {
-                                c.Item().Row(r => {
-                                    r.AutoItem().PaddingRight(4).Text("Assinatura CMD:").FontSize(8).Bold().FontColor("#10b981");
-                                    r.RelativeItem().Text(lease.LandlordSignatureRef).FontSize(8).FontColor(Colors.Grey.Darken1);
-                                });
-                            }
+                            DrawClause(comms, "1. Comunicações eletrónicas", TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Communications);
+                            DrawClause(comms, "2. Comunicações legais",
+                                "Sempre que exigida, deve ser utilizada carta registada com aviso de receção ou meio legalmente equivalente. " +
+                                "A resolução pelo senhorio está sujeita às formas específicas do artigo 9.º, n.º 7, do NRAU.");
                         });
 
-                        row.ConstantItem(40);
-
-                        row.RelativeItem().Column(c =>
+                        // === ASSINATURAS ===
+                        closing.Item().PaddingTop(30).Row(row =>
                         {
-                            c.Item().Text("O SEGUNDO OUTORGANTE").Bold().FontColor("#1e3a8a");
-                            c.Item().PaddingTop(40).LineHorizontal(1).LineColor("#94a3b8");
-                            c.Item().Text(tenantName).FontSize(9);
-                            c.Item().Text($"Data: {(lease.TenantSignedAt.HasValue ? lease.TenantSignedAt.Value.ToString("dd/MM/yyyy") : "___/___/______")}").FontSize(9);
-                            if (!string.IsNullOrEmpty(lease.TenantSignatureRef))
+                            row.RelativeItem().Column(c =>
                             {
-                                c.Item().Row(r => {
-                                    r.AutoItem().PaddingRight(4).Text("Assinatura CMD:").FontSize(8).Bold().FontColor("#10b981");
-                                    r.RelativeItem().Text(lease.TenantSignatureRef).FontSize(8).FontColor(Colors.Grey.Darken1);
-                                });
-                            }
+                                c.Item().Text("O PRIMEIRO OUTORGANTE").Bold().FontColor("#1e3a8a");
+                                c.Item().PaddingTop(40).LineHorizontal(1).LineColor("#94a3b8");
+                                c.Item().Text(landlordName).FontSize(9);
+                                c.Item().Text($"Data: {(lease.LandlordSignedAt.HasValue ? lease.LandlordSignedAt.Value.ToString("dd/MM/yyyy") : "___/___/______")}").FontSize(9);
+                                if (!string.IsNullOrEmpty(lease.LandlordSignatureRef))
+                                {
+                                    c.Item().Row(r => {
+                                        r.AutoItem().PaddingRight(4).Text("Assinatura CMD:").FontSize(8).Bold().FontColor("#10b981");
+                                        r.RelativeItem().Text(lease.LandlordSignatureRef).FontSize(8).FontColor(Colors.Grey.Darken1);
+                                    });
+                                }
+                            });
+
+                            row.ConstantItem(40);
+
+                            row.RelativeItem().Column(c =>
+                            {
+                                c.Item().Text("O SEGUNDO OUTORGANTE").Bold().FontColor("#1e3a8a");
+                                c.Item().PaddingTop(40).LineHorizontal(1).LineColor("#94a3b8");
+                                c.Item().Text(tenantName).FontSize(9);
+                                c.Item().Text($"Data: {(lease.TenantSignedAt.HasValue ? lease.TenantSignedAt.Value.ToString("dd/MM/yyyy") : "___/___/______")}").FontSize(9);
+                                if (!string.IsNullOrEmpty(lease.TenantSignatureRef))
+                                {
+                                    c.Item().Row(r => {
+                                        r.AutoItem().PaddingRight(4).Text("Assinatura CMD:").FontSize(8).Bold().FontColor("#10b981");
+                                        r.RelativeItem().Text(lease.TenantSignatureRef).FontSize(8).FontColor(Colors.Grey.Darken1);
+                                    });
+                                }
+                            });
                         });
                     });
                 });
