@@ -16,6 +16,8 @@ public interface IContractGenerationService
 /// </summary>
 public class ContractPropertyInfo
 {
+    public AdditionalParty? CoTenant { get; init; }
+    public AdditionalParty? Guarantor { get; init; }
     public string? Street { get; set; }
     public string? DoorNumber { get; set; }
     public string? PostalCode { get; set; }
@@ -33,3 +35,5 @@ public class ContractPropertyInfo
     public string? EnergyCertificateNumber { get; set; }
     public string? EnergyClass { get; set; }
 }
+
+public record AdditionalParty(string Name, string? Nif, string Address);

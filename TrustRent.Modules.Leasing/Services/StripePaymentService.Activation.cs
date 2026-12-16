@@ -55,7 +55,8 @@ public partial class StripePaymentService
         };
     }
 
-    public async Task<PaymentClientSecretDto> BeginActivationAsync(Guid leaseId, Guid actor, string termsVersion, string offerHash)
+    public async Task<PaymentClientSecretDto> BeginActivationAsync(Guid leaseId, Guid actor, string termsVersion, string offerHash,
+        decimal? guaranteeLimit = null, DateOnly? guaranteeThrough = null)
     {
         var lease = await LandlordLeaseAsync(leaseId, actor);
         var document = await _db.ManagementDocuments.FindAsync(leaseId, ManagementDocument.Acceptance);
@@ -65,6 +66,7 @@ public partial class StripePaymentService
             lease.ServicePaidAt != null || termsVersion != ServicePricing.VersionFor(lease) ||
             quote.OfferHash != offerHash || _platformFeePerMonth != ServicePricing.StandardFee * 100)
             throw new InvalidOperationException("Atualiza a candidatura e confirma as condições em vigor.");
+        ContractParticipants.CheckLimit(lease, guaranteeLimit, guaranteeThrough);
         var catalog = _catalogAccess ?? throw new InvalidOperationException("Serviço indisponível.");
         var application = await catalog.GetApplicationContextAsync(lease.ApplicationId)
             ?? throw new KeyNotFoundException("Candidatura não encontrada.");
@@ -77,6 +79,7 @@ public partial class StripePaymentService
             var landlord = await users.GetProfileAsync(lease.LandlordId);
             var tenant = await users.GetProfileAsync(lease.TenantId);
             LeaseValidator.ValidateContractDetails(lease, application, landlord, tenant);
+            await ContractParticipants.ResolveAsync(lease, application, users);
         }
 
         var account = await _stripeAccountService.GetAccountForPropertyAsync(lease.PropertyId);
@@ -88,6 +91,8 @@ public partial class StripePaymentService
         if (document == null)
         {
             var now = DateTime.UtcNow;
+            lease.GuaranteeLimit = guaranteeLimit;
+            lease.GuaranteeThrough = guaranteeThrough;
             document = ManagementDocument.Record(lease, now, quote);
             _db.ManagementDocuments.Add(document);
             lease.ServiceTermsVersion = termsVersion;

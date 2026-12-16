@@ -13,6 +13,8 @@ public class LeaseDto
     public Guid ApplicationId { get; set; }
     public Guid? CoTenantId { get; set; }
     public Guid? GuarantorUserId { get; set; }
+    public decimal? GuaranteeLimit { get; set; }
+    public DateOnly? GuaranteeThrough { get; set; }
     public Guid? GuarantorRecordId { get; set; }
     public int RequiredSignaturesCount { get; set; }
     public DateTime StartDate { get; set; }

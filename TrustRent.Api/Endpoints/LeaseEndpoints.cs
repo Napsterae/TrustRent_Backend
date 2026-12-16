@@ -1559,33 +1559,33 @@ public static partial class LeaseEndpoints
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
             }).RequireAuthorization();
 
-        // Guest guarantor: request PIN (token-based, unauthenticated)
-        guest.MapPost("/request-signing-pin",
-            async (string token, DocumentSigningPinService pinSvc) =>
+        guest.MapPost("/request-signing-pin", async (string token, IGuarantorService guarantors,
+            LeasingDbContext db, DocumentSigningPinService pins) =>
+        {
+            try
             {
-                try
-                {
-                    var result = await pinSvc.RequestPinForGuestAsync(token);
-                    return Results.Ok(result);
-                }
-                catch (NotImplementedException) { return Results.StatusCode(501); }
-            });
+                var (leaseId, recordId, email) = await GuestSignerAsync(token, guarantors, db);
+                return Results.Ok(await pins.RequestGuestPinAsync(recordId, email, leaseId));
+            }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+            catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
+        });
 
-        // Guest guarantor: verify PIN + get embedded signing URL (token-based)
-        guest.MapPost("/verify-signing-pin",
-            async (string token, VerifyPinRequest body,
-                   DocumentSigningPinService pinSvc, ISigningProviderService svc) =>
+        guest.MapPost("/verify-signing-pin", async (string token, VerifyPinRequest body, IGuarantorService guarantors,
+            LeasingDbContext db, DocumentSigningPinService pins, ISigningProviderService signing) =>
+        {
+            try
             {
-                try
-                {
-                    var valid = await pinSvc.VerifyPinForGuestAsync(token, body.Code);
-                    if (!valid)
-                        return Results.BadRequest(new { error = "Código inválido ou expirado." });
-                    var result = await svc.InitiateEmbeddedSigningForGuestAsync(token);
-                    return Results.Ok(result);
-                }
-                catch (NotImplementedException) { return Results.StatusCode(501); }
-            });
+                var (leaseId, recordId, _) = await GuestSignerAsync(token, guarantors, db);
+                if (!await pins.VerifyPinAsync(recordId, leaseId, body.Code))
+                    return Results.BadRequest(new { error = "Código inválido ou expirado." });
+                return Results.Ok(await signing.InitiateEmbeddedSigningAsync(leaseId, recordId));
+            }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+            catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
+        });
 
         // Webhook: Documenso (no auth — HMAC verified in handler)
         app.MapPost("/api/leases/signature-webhook/documenso",
@@ -1593,7 +1593,8 @@ public static partial class LeaseEndpoints
             {
                 var body = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
                 var sig = ctx.Request.Headers["Documenso-Signature"].ToString();
-                await svc.HandleWebhookAsync("Documenso", body, sig);
+                try { await svc.HandleWebhookAsync("Documenso", body, sig); }
+                catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
                 return Results.Ok();
             });
 
@@ -1603,9 +1604,21 @@ public static partial class LeaseEndpoints
             {
                 var body = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
                 var sig = ctx.Request.Headers["DocuSeal-Signature"].ToString();
-                await svc.HandleWebhookAsync("DocuSeal", body, sig);
+                try { await svc.HandleWebhookAsync("DocuSeal", body, sig); }
+                catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
                 return Results.Ok();
             });
+    }
+
+    private static async Task<(Guid, Guid, string)> GuestSignerAsync(string token, IGuarantorService guarantors, LeasingDbContext db)
+    {
+        var guest = await guarantors.GetByGuestTokenAsync(token);
+        var lease = await db.Leases.AsNoTracking().SingleOrDefaultAsync(l => l.ApplicationId == guest.ApplicationId &&
+            l.ContractType == "Official" && l.GuarantorRecordId == guest.Id && l.GuarantorUserId == null &&
+            l.Status == LeaseStatus.PendingGuarantorSignature && l.Signatures.Any(s => s.UserId == guest.Id &&
+                s.Role == LeaseSignatoryRole.Guarantor && !s.Signed));
+        if (lease == null || string.IsNullOrWhiteSpace(guest.GuestEmail)) throw new UnauthorizedAccessException();
+        return (lease.Id, guest.Id, guest.GuestEmail);
     }
 
     public record VerifyPinRequest(string Code);

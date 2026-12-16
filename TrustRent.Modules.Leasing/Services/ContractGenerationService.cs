@@ -62,6 +62,16 @@ public class ContractGenerationService : IContractGenerationService
             lease.LandlordSignedAt, lease.LandlordSignatureRef);
         var tenant = new Party("SEGUNDO OUTORGANTE", "Arrendatário", tenantName, tenantNif, tenantAddress,
             lease.TenantSignedAt, lease.TenantSignatureRef);
+        ContractParticipants.CheckLimit(lease, lease.GuaranteeLimit, lease.GuaranteeThrough);
+        if (lease.CoTenantId.HasValue != (propertyInfo.CoTenant != null) ||
+            ContractParticipants.NeedsGuarantee(lease) != (propertyInfo.Guarantor != null))
+            throw new InvalidOperationException("Identificação incompleta dos outorgantes.");
+        var additional = new List<Party>();
+        if (propertyInfo.CoTenant is { } co)
+            additional.Add(new("TERCEIRO OUTORGANTE", "Coarrendatário", co.Name, co.Nif!, co.Address, null, null));
+        if (propertyInfo.Guarantor is { } guarantor)
+            additional.Add(new(additional.Count > 0 ? "QUARTO OUTORGANTE" : "TERCEIRO OUTORGANTE", "Fiador",
+                guarantor.Name, guarantor.Nif ?? "", guarantor.Address, null, null));
         var logo = Logo.Value;
         var document = Document.Create(container =>
         {
@@ -87,10 +97,29 @@ public class ContractGenerationService : IContractGenerationService
                     RemainingTerms(col, lease);
                     Heading(col, "VI", "Comunicações e notificações");
                     Notices(col);
+                    if (additional.Count != 0)
+                    {
+                        col.Item().PageBreak();
+                        Heading(col, "VII", "Outros intervenientes", first: true);
+                        if (additional.Count == 2)
+                            TwoColumns(col.Item(), c => Identity(c, additional[0]), c => Identity(c, additional[1]));
+                        else Identity(col.Item(), additional[0]);
+                        if (lease.CoTenantId.HasValue)
+                            DrawClause(col, "Coarrendamento", "Ambos os arrendatários destinam o imóvel à sua habitação. As referências ao arrendatário aplicam-se a ambos. A renda e a caução indicadas são os totais do arrendamento. A repartição dos pagamentos na plataforma não altera, por si só, a responsabilidade de cada um.");
+                        if (lease.GuaranteeLimit is decimal cap)
+                            DrawClause(col, "Declaração expressa de fiança limitada",
+                                $"Ao assinar como fiador, declaro expressamente que garanto ao senhorio apenas o pagamento das rendas deste arrendamento vencidas e não pagas de {lease.StartDate:dd/MM/yyyy} a {lease.GuaranteeThrough:dd/MM/yyyy}, inclusive, até ao limite total acumulado de {cap.ToString("C2", Portuguese)}. " +
+                                "A fiança não abrange caução, danos, despesas, juros, penalizações, renovações ou prorrogações. Não renuncio ao benefício da excussão prévia. A assinatura não autoriza débitos automáticos ao fiador.");
+                    }
                     col.Item().ShowEntire().Column(block =>
                     {
-                        Heading(block, "VII", "Assinaturas");
+                        Heading(block, additional.Count == 0 ? "VII" : "VIII", "Assinaturas");
                         TwoColumns(block.Item(), c => Signature(c, owner), c => Signature(c, tenant));
+                        if (additional.Count > 0)
+                            TwoColumns(block.Item().PaddingTop(17), c => Signature(c, additional[0]), c =>
+                            {
+                                if (additional.Count == 2) Signature(c, additional[1]);
+                            });
                     });
                 });
             });
@@ -181,7 +210,7 @@ public class ContractGenerationService : IContractGenerationService
         {
             Label(col.Item(), party.Capacity.ToUpperInvariant() + "   /   " + party.Role, Teal);
             col.Item().PaddingTop(4).Text(party.Name).FontSize(11).Bold();
-            col.Item().PaddingVertical(2).Text($"NIF {party.Nif}").FontSize(9.5f).FontColor(Muted);
+            if (!string.IsNullOrWhiteSpace(party.Nif)) col.Item().PaddingVertical(2).Text($"NIF {party.Nif}").FontSize(9.5f).FontColor(Muted);
             col.Item().Text(party.Address);
         });
     }
@@ -219,7 +248,9 @@ public class ContractGenerationService : IContractGenerationService
         col.Item().Text(Title).FontFamily(Serif).FontSize(24).LineHeight(1.1f);
         col.Item().PaddingTop(5).Text(lease.IsOpenEnded ? term : Join("    /    ", term, regime)).FontSize(11).FontColor(Teal).SemiBold();
         if (lease.ContractType == "Official")
-            col.Item().PaddingTop(10).Text("Os outorgantes abaixo identificados celebram o presente contrato nos termos seguintes.");
+            col.Item().PaddingTop(10).Text(property.CoTenant == null && property.Guarantor == null
+                ? "Os outorgantes abaixo identificados celebram o presente contrato nos termos seguintes."
+                : "Os outorgantes identificados nas secções I e VII celebram o presente contrato nos termos seguintes.");
         Heading(col, "I", "Outorgantes");
         TwoColumns(col.Item(), c => Identity(c, owner), c => Identity(c, tenant));
 
@@ -325,7 +356,8 @@ public class ContractGenerationService : IContractGenerationService
 
     private static void Obligations(ColumnDescriptor clauses, Lease lease)
     {
-        DrawClause(clauses, "1. Finalidade", "O local arrendado destina-se exclusivamente a habitação do Segundo Outorgante, não lhe podendo ser dado outro fim, nem subarrendar, ceder ou emprestar, no todo ou em parte, sem consentimento expresso e escrito do Primeiro Outorgante.");
+        var occupants = lease.CoTenantId.HasValue ? "dos dois arrendatários" : "do Segundo Outorgante";
+        DrawClause(clauses, "1. Finalidade", $"O local arrendado destina-se exclusivamente a habitação {occupants}, não lhe podendo ser dado outro fim, nem subarrendar, ceder ou emprestar, no todo ou em parte, sem consentimento expresso e escrito do Primeiro Outorgante.");
         DrawClause(clauses, "2. Pagamento da renda",
             $"A primeira renda integra o pagamento inicial. As seguintes vencem-se no dia {lease.StartDate.Day} do mês a que respeitam. Se o mês não tiver esse dia, vencem-se no último dia do mês. " +
             "Durante a gestão na WeKaza, o arrendatário paga a renda pelos meios disponibilizados na plataforma." +

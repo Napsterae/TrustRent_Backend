@@ -24,6 +24,8 @@ public class Lease
     // Co-candidato e fiador (congelados aquando da geração do contrato)
     public Guid? CoTenantId { get; set; }
     public Guid? GuarantorUserId { get; set; }
+    public decimal? GuaranteeLimit { get; set; }
+    public DateOnly? GuaranteeThrough { get; set; }
     public Guid? GuarantorRecordId { get; set; } // FK lógica para catalog.Guarantors
     public int RequiredSignaturesCount { get; set; } = 2; // 2..4
 

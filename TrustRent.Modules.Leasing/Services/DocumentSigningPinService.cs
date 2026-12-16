@@ -17,7 +17,7 @@ public class DocumentSigningPinService
     private const int CodeTtlMinutes = 10;
     private const int MaxAttempts = 5;
     private const int ResendCooldownSeconds = 60;
-    private const string DocumentSigningPurpose = "document_signing";
+    private static string SigningPurpose(Guid leaseId) => $"document_signing:{leaseId:N}";
 
     private readonly IdentityDbContext _identityDb;
     private readonly IUserRepository _userRepository;
@@ -60,12 +60,21 @@ public class DocumentSigningPinService
         var user = await _userRepository.GetByIdAsync(userId)
             ?? throw new KeyNotFoundException("Utilizador não encontrado.");
 
+        return await SendAsync(user, leaseId);
+    }
+
+    public Task<PinSentResult> RequestGuestPinAsync(Guid recordId, string email, Guid leaseId)
+        => SendAsync(new User { Id = recordId, Email = email }, leaseId);
+
+    private async Task<PinSentResult> SendAsync(User user, Guid leaseId)
+    {
+        var userId = user.Id;
         var now = DateTime.UtcNow;
 
         // Check cooldown: any active code for this user + purpose
         var latestActiveCode = await _identityDb.WhatsAppOneTimeCodes
             .Where(x => x.UserId == userId
-                        && x.Purpose == DocumentSigningPurpose
+                        && x.Purpose == SigningPurpose(leaseId)
                         && x.VerifiedAt == null
                         && x.InvalidatedAt == null
                         && x.ExpiresAt > now)
@@ -78,7 +87,7 @@ public class DocumentSigningPinService
         // Invalidate any existing pending codes
         var pendingCodes = await _identityDb.WhatsAppOneTimeCodes
             .Where(x => x.UserId == userId
-                        && x.Purpose == DocumentSigningPurpose
+                        && x.Purpose == SigningPurpose(leaseId)
                         && x.VerifiedAt == null
                         && x.InvalidatedAt == null
                         && x.ExpiresAt > now)
@@ -98,8 +107,8 @@ public class DocumentSigningPinService
             Id = Guid.NewGuid(),
             UserId = userId,
             PhoneNumber = phoneNumber,
-            Purpose = DocumentSigningPurpose,
-            CodeHash = HashCode(userId.ToString(), DocumentSigningPurpose, code),
+            Purpose = SigningPurpose(leaseId),
+            CodeHash = HashCode(userId.ToString(), SigningPurpose(leaseId), code),
             RequestedAt = now,
             ExpiresAt = now.AddMinutes(CodeTtlMinutes)
         };
@@ -145,7 +154,7 @@ public class DocumentSigningPinService
             await _emailService.SendEmailAsync(
                 user.Email,
                 renderedTemplate.Subject,
-                renderedTemplate.BodyHtml);
+                renderedTemplate.BodyHtml, new EmailSendOptions(BypassUserNotificationPreferences: true));
 
             return new PinSentResult("email");
         }
@@ -171,7 +180,7 @@ public class DocumentSigningPinService
 
         var storedCode = await _identityDb.WhatsAppOneTimeCodes
             .Where(x => x.UserId == userId
-                        && x.Purpose == DocumentSigningPurpose
+                        && x.Purpose == SigningPurpose(leaseId)
                         && x.VerifiedAt == null
                         && x.InvalidatedAt == null)
             .OrderByDescending(x => x.RequestedAt)
@@ -184,7 +193,7 @@ public class DocumentSigningPinService
 
         if (!CryptographicOperations.FixedTimeEquals(
                 Convert.FromHexString(storedCode.CodeHash),
-                Convert.FromHexString(HashCode(userId.ToString(), DocumentSigningPurpose, sanitizedCode))))
+                Convert.FromHexString(HashCode(userId.ToString(), SigningPurpose(leaseId), sanitizedCode))))
         {
             if (storedCode.AttemptCount >= MaxAttempts)
                 storedCode.InvalidatedAt = now;
@@ -196,24 +205,6 @@ public class DocumentSigningPinService
         storedCode.VerifiedAt = now;
         await _identityDb.SaveChangesAsync();
         return true;
-    }
-
-    /// <summary>
-    /// Request PIN for a guest guarantor (token-based, unauthenticated).
-    /// </summary>
-    public Task<PinSentResult> RequestPinForGuestAsync(string guestToken)
-    {
-        // TODO Phase 2/3: implement guest guarantor PIN flow
-        throw new NotImplementedException("Guest PIN flow not yet implemented.");
-    }
-
-    /// <summary>
-    /// Verify PIN for a guest guarantor (token-based, unauthenticated).
-    /// </summary>
-    public Task<bool> VerifyPinForGuestAsync(string guestToken, string code)
-    {
-        // TODO Phase 2/3: implement guest guarantor PIN verification
-        throw new NotImplementedException("Guest PIN verification not yet implemented.");
     }
 
     private string HashCode(string identifier, string purpose, string code)

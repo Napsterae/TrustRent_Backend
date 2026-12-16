@@ -393,22 +393,17 @@ public class DocuSealSigningProvider : ISigningProvider
             var eventType = root.GetProperty("event_type").GetString();
             var submissionId = root.GetProperty("submission_id").GetInt32().ToString();
 
-            // Extract the last submitter's email as the signer identifier
             string? signerEmail = null;
             DateTime? completedAt = null;
-
-            if (root.TryGetProperty("submitters", out var submittersArray) &&
-                submittersArray.ValueKind == JsonValueKind.Array &&
-                submittersArray.GetArrayLength() > 0)
+            if (root.TryGetProperty("submitters", out var submitters) && submitters.ValueKind == JsonValueKind.Array)
             {
-                foreach (var submitter in submittersArray.EnumerateArray())
+                foreach (var submitter in submitters.EnumerateArray())
                 {
-                    signerEmail = submitter.GetProperty("email").GetString();
-
-                    if (submitter.TryGetProperty("completed_at", out var caProp) &&
-                        caProp.ValueKind == JsonValueKind.String)
+                    if (submitter.TryGetProperty("completed_at", out var date) && date.ValueKind == JsonValueKind.String &&
+                        (completedAt == null || date.GetDateTime() > completedAt))
                     {
-                        completedAt = caProp.GetDateTime();
+                        completedAt = date.GetDateTime();
+                        signerEmail = submitter.GetProperty("email").GetString();
                     }
                 }
             }
@@ -423,10 +418,8 @@ public class DocuSealSigningProvider : ISigningProvider
 
             var mappedType = eventType switch
             {
-                "form.completed" => WebhookEventType.AllCompleted,
-                "form.viewed" => WebhookEventType.SignerCompleted,
-                "form.started" => WebhookEventType.SignerCompleted,
-                _ => WebhookEventType.SignerCompleted
+                "form.completed" => WebhookEventType.SignerCompleted,
+                _ => WebhookEventType.Ignored
             };
 
             _logger.LogInformation(

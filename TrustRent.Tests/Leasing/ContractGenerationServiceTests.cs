@@ -206,6 +206,53 @@ public class ContractGenerationServiceTests
         }
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task ExtraSignersHaveExplicitRolesAndOnlyAgreedGuarantee(bool joint, bool guest)
+    {
+        var path = Directory.CreateTempSubdirectory("wk-parties-");
+        try
+        {
+            var service = new ContractGenerationService(new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Storage:ContractPath"] = path.FullName }).Build());
+            var start = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var lease = new Lease
+            {
+                Id = Guid.NewGuid(), StartDate = start, EndDate = start.AddYears(1), ContractType = "Official",
+                MonthlyRent = 900, DurationMonths = 12, HandoverDays = 14, AdvanceAtStart = true,
+                CoTenantId = joint ? Guid.NewGuid() : null, GuarantorRecordId = guest ? Guid.NewGuid() : null
+            };
+            if (guest)
+            {
+                Assert.Throws<ArgumentException>(() => ContractParticipants.CheckLimit(lease, 0, new DateOnly(2027, 12, 31)));
+                Assert.Throws<ArgumentException>(() => ContractParticipants.CheckLimit(lease, 1800, new DateOnly(2028, 1, 1)));
+                lease.GuaranteeThrough = new DateOnly(2027, 12, 31);
+                lease.GuaranteeLimit = 1800;
+                Assert.Throws<InvalidOperationException>(() => ContractParticipants.CheckLimit(lease, 1900, lease.GuaranteeThrough));
+            }
+            var file = await service.GenerateContractPdfAsync(lease, "Alice", "000000000", "Lisboa", "Bruno", "000000000", "Faro",
+                new ContractPropertyInfo
+                {
+                    CoTenant = joint ? new("Carla", "000000000", "Porto") : null,
+                    Guarantor = guest ? new("Diogo", null, "Coimbra") : null
+                });
+            var bytes = await File.ReadAllBytesAsync(file);
+            var text = ExtractAllPdfText(bytes);
+            Assert.Equal(guest, text.Contains("31/12/2027"));
+            Assert.Equal(guest, text.Contains("limite total acumulado"));
+            Assert.Equal(joint, text.Contains("dos dois arrendatários"));
+            using var doc = DocLib.Instance.GetDocReader(bytes, new PageDimensions(1));
+            using var page = doc.GetPageReader(doc.GetPageCount() - 1);
+            Assert.Contains("Alice", page.GetText());
+            Assert.Contains("Bruno", page.GetText());
+            Assert.Equal(guest, page.GetText().Contains("Diogo"));
+            Assert.Equal(joint, page.GetText().Contains("Carla"));
+        }
+        finally { path.Delete(true); }
+    }
+
     private static string ExtractAllPdfText(byte[] pdfBytes)
     {
         var lib = DocLib.Instance;

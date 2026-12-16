@@ -200,6 +200,13 @@ public class SigningProviderServiceTests
             new ConfigurationBuilder().AddInMemoryCollection().Build(),
             NullLogger<SigningProviderService>.Instance);
 
+        await signing.HandleSignerCompletedAsync("test-request-1", "unknown", "unknown");
+        await signing.HandleSignerCompletedAsync("test-request-1", "tenant@trustrent.local", "rec-2");
+        await signing.HandleSignerCompletedAsync("test-request-1", "");
+        provider.Verify(p => p.DownloadSignedDocumentAsync(It.IsAny<string>()), Times.Never);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            signing.HandleWebhookAsync("TestProvider", "{}", "header"));
+
         // Two signers complete in order — on the old code both wrote the SAME SignatureRef.
         await signing.HandleSignerCompletedAsync("test-request-1", "landlord@trustrent.local", "rec-1");
         await signing.HandleSignerCompletedAsync("test-request-1", "tenant@trustrent.local", "rec-2");

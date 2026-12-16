@@ -33,7 +33,9 @@ public sealed class ManagementDocument
         var content = quote == null
             ? "Declaro que exerço o direito de livre resolução do serviço de gestão da WeKaza.\n" +
               "A declaração foi recebida. A WeKaza analisará os valores a regularizar. A resolução do serviço não termina o arrendamento nem autoriza a devolução da caução."
-            : quote.OfferText + "\n\nEsta confirmação não é uma fatura nem comprova o pagamento.";
+            : quote.OfferText +
+              (lease.GuaranteeLimit.HasValue ? FormattableString.Invariant(
+                  $"\n\nProposta de fiança sujeita a assinatura · Rendas em dívida até {lease.GuaranteeThrough:dd/MM/yyyy} · Limite total de {lease.GuaranteeLimit:F2} EUR.") : "") + "\n\nEsta confirmação não é uma fatura nem comprova o pagamento.";
         var body = $"WeKaza · {title}\nGestão {lease.Id}\nConta do senhorio {lease.LandlordId}\n{now:O}\n\n{content}";
         return new()
         {

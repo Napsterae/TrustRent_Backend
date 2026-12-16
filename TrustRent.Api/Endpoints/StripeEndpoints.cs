@@ -12,7 +12,8 @@ namespace TrustRent.Api.Endpoints;
 
 public static class StripeEndpoints
 {
-    public record ServiceConsent(string Version, bool Accepted, bool StartNow, string OfferHash);
+    public record ServiceConsent(string Version, bool Accepted, bool StartNow, string OfferHash,
+        decimal? GuaranteeLimit = null, DateOnly? GuaranteeThrough = null);
 
     public static void MapStripeEndpoints(this WebApplication app)
     {
@@ -201,7 +202,8 @@ public static class StripeEndpoints
             response.Headers.CacheControl = "private, no-store";
             if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
             if (!consent.Accepted || !consent.StartNow || string.IsNullOrEmpty(consent.OfferHash)) return Results.BadRequest();
-            try { return Results.Ok(await service.BeginActivationAsync(leaseId, actor, consent.Version, consent.OfferHash)); }
+            try { return Results.Ok(await service.BeginActivationAsync(leaseId, actor, consent.Version, consent.OfferHash,
+                consent.GuaranteeLimit, consent.GuaranteeThrough)); }
             catch (KeyNotFoundException) { return Results.NotFound(); }
             catch (UnauthorizedAccessException) { return Results.Forbid(); }
             catch (ArgumentException e) { return Results.Conflict(new { error = e.Message }); }

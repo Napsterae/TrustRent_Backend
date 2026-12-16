@@ -151,6 +151,13 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<decimal?>("GuaranteeLimit")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
+
+                    b.Property<DateOnly?>("GuaranteeThrough")
+                        .HasColumnType("date");
+
                     b.Property<Guid?>("GuarantorRecordId")
                         .HasColumnType("uuid");
 

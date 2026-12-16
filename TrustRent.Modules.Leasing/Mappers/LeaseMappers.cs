@@ -20,6 +20,8 @@ public static class LeaseMappers
             ApplicationId = lease.ApplicationId,
             CoTenantId = lease.CoTenantId,
             GuarantorUserId = lease.GuarantorUserId,
+            GuaranteeLimit = lease.GuaranteeLimit,
+            GuaranteeThrough = lease.GuaranteeThrough,
             GuarantorRecordId = lease.GuarantorRecordId,
             RequiredSignaturesCount = lease.RequiredSignaturesCount,
             StartDate = lease.StartDate,

@@ -33,10 +33,6 @@ public interface ISigningProviderService
     /// </summary>
     Task HandleWebhookAsync(string providerName, string requestBody, string signatureHeader);
 
-    /// <summary>
-    /// Initiate embedded signing for a guest guarantor.
-    /// </summary>
-    Task<EmbeddedSigningDto> InitiateEmbeddedSigningForGuestAsync(string guestToken);
 }
 
 public class SigningProviderService : ISigningProviderService
@@ -87,6 +83,9 @@ public class SigningProviderService : ISigningProviderService
         if (signature == null)
             throw new UnauthorizedAccessException("Não és o signatário esperado para esta fase.");
 
+        if (lease.ContractType != "Official" || lease.Signatures.OrderBy(s => s.SequenceOrder).FirstOrDefault(s => !s.Signed) != signature ||
+            (lease.SignatureProvider != null && lease.SignatureProvider != _provider.Name))
+            throw new InvalidOperationException("O pedido não corresponde à etapa de assinatura.");
         if (signature.Signed)
             throw new InvalidOperationException("Já assinaste este contrato.");
 
@@ -96,7 +95,12 @@ public class SigningProviderService : ISigningProviderService
             if (string.IsNullOrEmpty(lease.ContractFilePath) || !File.Exists(lease.ContractFilePath))
                 throw new InvalidOperationException("O contrato ainda não foi gerado.");
 
+            if (lease.Signatures.Any(s => s.Signed))
+                throw new InvalidOperationException("Continua com o método de assinatura já iniciado.");
             var contractPdf = await _contractGenerationService.GetContractBytesAsync(lease.ContractFilePath);
+            if (lease.ContractFileHash != null && lease.ContractFileHash !=
+                Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(contractPdf)))
+                throw new InvalidOperationException("A minuta não corresponde à versão gerada.");
 
             // Resolve actual name and email from UserService for each signer.
             // Sequential awaits are required: UserService reads through the SAME scoped
@@ -112,11 +116,10 @@ public class SigningProviderService : ISigningProviderService
             var resolvedSigners = new List<(LeaseSignature Signature, string Email, string Name)>(orderedSignatures.Count);
             foreach (var signerSignature in orderedSignatures)
             {
-                var user = await _userService.GetProfileDtoAsync(signerSignature.UserId);
-                resolvedSigners.Add((
-                    signerSignature,
-                    user?.Email ?? $"{signerSignature.UserId}@trustrent.local",
-                    user?.Name ?? $"Signatário #{signerSignature.SequenceOrder}"));
+                var recipient = await RecipientAsync(lease, signerSignature);
+                if (resolvedSigners.Any(s => StringComparer.OrdinalIgnoreCase.Equals(s.Email, recipient.Email)))
+                    throw new InvalidOperationException("Cada signatário necessita de um email próprio.");
+                resolvedSigners.Add((signerSignature, recipient.Email, recipient.Name));
             }
 
             var signers = resolvedSigners
@@ -162,9 +165,7 @@ public class SigningProviderService : ISigningProviderService
         var currentSignature = lease.Signatures
             .First(s => s.UserId == userId && s.Role == expectedRole.Value);
 
-        // Resolve actual email from UserService
-        var currentUser = await _userService.GetProfileDtoAsync(userId);
-        var signerEmail = currentUser?.Email ?? $"{userId}@trustrent.local";
+        var signerEmail = (await RecipientAsync(lease, currentSignature)).Email;
         var urlResult = await _provider.GetEmbeddedUrlAsync(
             lease.ExternalSigningRequestId!,
             signerEmail);
@@ -185,36 +186,18 @@ public class SigningProviderService : ISigningProviderService
             .FirstOrDefaultAsync(l => l.ExternalSigningRequestId == externalRequestId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado para o ExternalSigningRequestId fornecido.");
 
-        // 2. Find LeaseSignature by ExternalSignerId (recipientId from provider)
-        LeaseSignature? signature = null;
-
-        if (!string.IsNullOrEmpty(externalSignerId))
+        // A notification identifies a recipient. Never infer consent from sequence alone.
+        var signature = lease.Signatures.OrderBy(s => s.SequenceOrder).FirstOrDefault(s => !s.Signed);
+        if (signature == null || lease.ContractType != "Official" || lease.SignatureProvider != _provider.Name ||
+            signature.Role != GetExpectedUploadRole(lease.Status)) return;
+        if (!string.IsNullOrWhiteSpace(externalSignerId))
         {
-            signature = lease.Signatures
-                .FirstOrDefault(s => s.ExternalSignerId == externalSignerId);
+            if (signature.ExternalSignerId != externalSignerId ||
+                lease.Signatures.Count(s => s.ExternalSignerId == externalSignerId) != 1) return;
         }
-
-        if (signature == null)
-        {
-            _logger.LogInformation(
-                "SignerCompleted: no match by ExternalSignerId for request {ReqId}, email {Email}. " +
-                "Falling back to first unsigned signer by sequence order.",
-                externalRequestId, signerEmail);
-
-            // Fallback: match by sequence order (first unsigned)
-            signature = lease.Signatures
-                .Where(s => !s.Signed)
-                .OrderBy(s => s.SequenceOrder)
-                .FirstOrDefault();
-        }
-
-        if (signature == null || signature.Signed)
-        {
-            _logger.LogWarning(
-                "SignerCompleted event ignored for request {ExternalRequestId}, signer {Email}: already signed or not found.",
-                externalRequestId, signerEmail);
-            return; // idempotent
-        }
+        else if (string.IsNullOrWhiteSpace(signerEmail) ||
+                 !StringComparer.OrdinalIgnoreCase.Equals((await RecipientAsync(lease, signature)).Email, signerEmail.Trim()))
+            return;
 
         // 3. Download signed PDF from provider
         var signedPdf = await _provider.DownloadSignedDocumentAsync(externalRequestId);
@@ -240,7 +223,9 @@ public class SigningProviderService : ISigningProviderService
             : $"{signature.Role}_{signature.SequenceOrder}";
         signature.SignatureRef = $"embedded_{_provider.Name}_{externalRequestId}_{signatureRefSuffix}";
         signature.SignedFilePath = signedFilePath;
-        signature.SignatureVerified = true;
+        signature.SignedFileHash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(signedPdf));
+        // A provider event records completion, not independent certificate validation.
+        signature.SignatureVerified = false;
         signature.UpdatedAt = now;
 
         // 6. Update legacy Lease fields
@@ -261,6 +246,7 @@ public class SigningProviderService : ISigningProviderService
             // All signed — activate
             lease.Status = LeaseStatus.AwaitingPayment;
             lease.ContractSignedAt = now;
+            lease.ContractFilePath = signedFilePath;
 
             lease.History.Add(new LeaseHistory
             {
@@ -298,19 +284,9 @@ public class SigningProviderService : ISigningProviderService
         activity?.SetTag("document.provider", providerName);
         // Resolve webhook secret from configuration
         var secret = _configuration[$"ElectronicSignature:{providerName}:WebhookSecret"];
-        if (string.IsNullOrEmpty(secret))
-        {
-            _logger.LogWarning(
-                "Webhook secret not configured for provider {Provider}. Skipping HMAC verification.",
-                providerName);
-        }
-        else if (!_provider.VerifyWebhookSignature(requestBody, signatureHeader, secret))
-        {
-            _logger.LogError(
-                "Webhook HMAC verification failed for provider {Provider}. Signature header: {Header}",
-                providerName, signatureHeader);
-            throw new UnauthorizedAccessException("Invalid webhook signature.");
-        }
+        if (providerName != _provider.Name || string.IsNullOrWhiteSpace(secret) || string.IsNullOrWhiteSpace(signatureHeader) ||
+            !_provider.VerifyWebhookSignature(requestBody, signatureHeader, secret))
+            throw new UnauthorizedAccessException("Assinatura da notificação inválida.");
 
         var webhookEvent = _provider.ParseWebhookEvent(requestBody);
 
@@ -324,8 +300,7 @@ public class SigningProviderService : ISigningProviderService
                 break;
 
             case WebhookEventType.AllCompleted:
-                // All signers completed: download final document and ensure
-                // all signatures are marked. Pass the ExternalSignerId if available.
+                // Aggregate completion with no recipient cannot stand in for a signature.
                 await HandleSignerCompletedAsync(
                     webhookEvent.ExternalRequestId,
                     webhookEvent.SignerEmail,
@@ -346,10 +321,20 @@ public class SigningProviderService : ISigningProviderService
         }
     }
 
-    public Task<EmbeddedSigningDto> InitiateEmbeddedSigningForGuestAsync(string guestToken)
+    private async Task<(string Email, string Name)> RecipientAsync(Lease lease, LeaseSignature signer)
     {
-        // TODO Phase 2/3: implement guest guarantor flow
-        throw new NotImplementedException("Guest embedded signing not yet implemented.");
+        if (signer.Role == LeaseSignatoryRole.Guarantor && lease.GuarantorUserId == null)
+        {
+            var app = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId);
+            if (app?.GuarantorRecordId != signer.UserId || app.GuarantorUserId.HasValue ||
+                string.IsNullOrWhiteSpace(app.GuarantorGuestEmail) || string.IsNullOrWhiteSpace(app.GuarantorGuestName))
+                throw new InvalidOperationException("Faltam os dados do fiador convidado.");
+            return (app.GuarantorGuestEmail.Trim(), app.GuarantorGuestName.Trim());
+        }
+        var user = await _userService.GetProfileDtoAsync(signer.UserId);
+        if (string.IsNullOrWhiteSpace(user?.Email) || string.IsNullOrWhiteSpace(user.Name))
+            throw new InvalidOperationException("Faltam os dados de um dos signatários.");
+        return (user.Email.Trim(), user.Name.Trim());
     }
 
     private static string SaveSignedPdf(byte[] pdfBytes, Guid leaseId, string party, string originalFileName)

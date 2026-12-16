@@ -314,7 +314,7 @@ public class DocumensoSigningProvider : ISigningProvider
             "DOCUMENT_COMPLETED" => WebhookEventType.AllCompleted,
             "DOCUMENT_REJECTED" => WebhookEventType.Rejected,
             "DOCUMENT_EXPIRED" => WebhookEventType.Expired,
-            _ => WebhookEventType.SignerCompleted
+            _ => WebhookEventType.Ignored
         };
 
         _logger.LogInformation(

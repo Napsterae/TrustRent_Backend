@@ -172,6 +172,8 @@ public class LeaseService : ILeaseService
                 SequenceOrder = seq++
             });
         }
+        if (lease.Signatures.Select(s => s.UserId).Distinct().Count() != lease.Signatures.Count)
+            throw new ArgumentException("Cada interveniente deve ter uma identidade distinta.");
         lease.RequiredSignaturesCount = lease.Signatures.Count;
 
         var durationLabel = isOpenEnded ? "Duração indeterminada (sem prazo)" : $"{effectiveDurationMonths} meses";
@@ -888,6 +890,9 @@ public class LeaseService : ILeaseService
 
         var now = DateTime.UtcNow;
 
+        if (lease.ExternalSigningRequestId != null)
+            throw new InvalidOperationException("Já existe uma assinatura integrada em curso.");
+        lease.SignatureProvider = null;
         var expectedRole = GetExpectedUploadRole(lease.Status)
             ?? throw new InvalidOperationException($"Este arrendamento não está numa fase de upload de assinatura (estado atual: {lease.Status}).");
         var signature = lease.Signatures
@@ -1138,7 +1143,7 @@ public class LeaseService : ILeaseService
            || userId == lease.TenantId
            || (lease.CoTenantId.HasValue && lease.CoTenantId.Value == userId)
            || (lease.GuarantorUserId.HasValue && lease.GuarantorUserId.Value == userId)
-           || (lease.GuarantorRecordId.HasValue && lease.GuarantorRecordId.Value == userId);
+           || (!lease.GuarantorUserId.HasValue && lease.GuarantorRecordId == userId);
 
     private async Task<List<LeaseSignatoryDto>> BuildSignatureStatusSignatoriesAsync(Lease lease, Guid userId, ApplicationContext? appContext)
     {

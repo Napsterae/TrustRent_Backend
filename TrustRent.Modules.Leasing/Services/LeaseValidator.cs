@@ -368,7 +368,7 @@ public static class LeaseValidator
             || userId == lease.LandlordId
             || (lease.CoTenantId.HasValue && lease.CoTenantId.Value == userId)
             || (lease.GuarantorUserId.HasValue && lease.GuarantorUserId.Value == userId)
-            || (lease.GuarantorRecordId.HasValue && lease.GuarantorRecordId.Value == userId);
+            || (!lease.GuarantorUserId.HasValue && lease.GuarantorRecordId == userId);
         if (!isParty)
             throw new UnauthorizedAccessException("Apenas as partes deste arrendamento podem realizar esta ação.");
     }

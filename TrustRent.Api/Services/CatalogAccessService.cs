@@ -73,12 +73,17 @@ public class CatalogAccessService : ICatalogAccessService
                 EnergyClass = a.Property.EnergyClass,
                 PropertyTitle = a.Property.Title,
                 CoTenantUserId = a.CoTenantUserId,
-                GuarantorRecordId = a.GuarantorId,
-                GuarantorUserId = a.Guarantors
+                GuarantorRecordId = a.GuarantorRequirementStatus == GuarantorRequirementStatus.Approved
+                    ? a.GuarantorId : null,
+                GuarantorGuestAddress = a.Guarantors
+                    .Where(g => g.Id == a.GuarantorId && g.InviteStatus == GuarantorInviteStatus.Accepted)
+                    .Select(g => g.GuestAddress == null ? null : g.GuestAddress + " " + g.GuestPostalCode)
+                    .FirstOrDefault(),
+                GuarantorUserId = a.GuarantorRequirementStatus != GuarantorRequirementStatus.Approved ? null : a.Guarantors
                     .Where(g => g.Id == a.GuarantorId && g.InviteStatus == TrustRent.Shared.Models.GuarantorInviteStatus.Accepted)
                     .Select(g => (Guid?)g.UserId)
                     .FirstOrDefault(),
-                GuarantorGuestEmail = a.Guarantors
+                GuarantorGuestEmail = a.GuarantorRequirementStatus != GuarantorRequirementStatus.Approved ? null : a.Guarantors
                     .Where(g => g.Id == a.GuarantorId && g.InviteStatus == TrustRent.Shared.Models.GuarantorInviteStatus.Accepted)
                     .Select(g => g.GuestEmail)
                     .FirstOrDefault(),
@@ -86,7 +91,7 @@ public class CatalogAccessService : ICatalogAccessService
                     .Where(g => g.Id == a.GuarantorId && g.InviteStatus == TrustRent.Shared.Models.GuarantorInviteStatus.Accepted)
                     .Select(g => g.GuestName)
                     .FirstOrDefault(),
-                GuarantorGuestAccessToken = a.Guarantors
+                GuarantorGuestAccessToken = a.GuarantorRequirementStatus != GuarantorRequirementStatus.Approved ? null : a.Guarantors
                     .Where(g => g.Id == a.GuarantorId && g.InviteStatus == TrustRent.Shared.Models.GuarantorInviteStatus.Accepted)
                     .Select(g => g.GuestAccessToken)
                     .FirstOrDefault()

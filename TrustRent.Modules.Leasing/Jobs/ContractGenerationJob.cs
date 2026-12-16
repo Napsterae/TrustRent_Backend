@@ -16,6 +16,7 @@ public interface IContractGenerationJob
 
 public class ContractGenerationJob : IContractGenerationJob
 {
+    private readonly ISigningProvider? _provider;
     private readonly LeasingDbContext _context;
     private readonly ICatalogAccessService _catalogAccess;
     private readonly IContractGenerationService _contractGenerationService;
@@ -27,8 +28,9 @@ public class ContractGenerationJob : IContractGenerationJob
         ICatalogAccessService catalogAccess,
         IContractGenerationService contractGenerationService,
         IUserService userService,
-        INotificationService notificationService)
+        INotificationService notificationService, ISigningProvider? provider = null)
     {
+        _provider = provider;
         _context = context;
         _catalogAccess = catalogAccess;
         _contractGenerationService = contractGenerationService;
@@ -68,8 +70,12 @@ public class ContractGenerationJob : IContractGenerationJob
             if (!string.IsNullOrEmpty(tenantProfile?.PostalCode))
                 tenantAddress += $", {tenantProfile.PostalCode}";
 
+            Services.ContractParticipants.CheckLimit(lease, lease.GuaranteeLimit, lease.GuaranteeThrough);
+            var participants = await Services.ContractParticipants.ResolveAsync(lease, appContext, _userService);
             var propertyInfo = new ContractPropertyInfo
             {
+                CoTenant = participants.CoTenant,
+                Guarantor = participants.Guarantor,
                 Street = appContext.Street,
                 DoorNumber = appContext.DoorNumber,
                 PostalCode = appContext.PostalCode,
@@ -92,6 +98,7 @@ public class ContractGenerationJob : IContractGenerationJob
                 lease, landlordName, landlordNif, landlordAddress,
                 tenantName, tenantNif, tenantAddress, propertyInfo);
 
+            lease.SignatureProvider = _provider?.Name;
             lease.ContractFilePath = filePath;
             lease.ContractGeneratedAt = DateTime.UtcNow;
 

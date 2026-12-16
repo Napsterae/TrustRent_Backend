@@ -254,6 +254,7 @@ public class LeasingDbContext : DbContext
                 .HasFilter("\"Status\" IN ('AwaitingDelivery', 'Scheduled')")
                 .HasDatabaseName("UX_RentIncrease_Open");
         });
+        modelBuilder.Entity<Lease>().Property(l => l.GuaranteeLimit).HasPrecision(12, 2);
         modelBuilder.Entity<Lease>().HasIndex(l => l.ServiceIntentId).IsUnique();
         modelBuilder.Entity<Lease>().Property(l => l.LifecycleVersion).IsConcurrencyToken();
         modelBuilder.Entity<Lease>().Property(l => l.BillingVersion).IsConcurrencyToken();

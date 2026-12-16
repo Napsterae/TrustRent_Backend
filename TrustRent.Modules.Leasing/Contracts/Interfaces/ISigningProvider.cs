@@ -62,7 +62,8 @@ public enum WebhookEventType
     SignerCompleted,
     AllCompleted,
     Rejected,
-    Expired
+    Expired,
+    Ignored
 }
 
 public enum ProviderSigningStatus

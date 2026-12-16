@@ -63,6 +63,7 @@ public class ApplicationContext
     public Guid? CoTenantUserId { get; set; }
     public Guid? GuarantorUserId { get; set; }
     public Guid? GuarantorRecordId { get; set; }
+    public string? GuarantorGuestAddress { get; set; }
     public string? GuarantorGuestEmail { get; set; }
     public string? GuarantorGuestName { get; set; }
     public string? GuarantorGuestAccessToken { get; set; }

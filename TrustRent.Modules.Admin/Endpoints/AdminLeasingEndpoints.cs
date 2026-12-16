@@ -146,7 +146,7 @@ public static class AdminLeasingEndpoints
                     x.LandlordId,
                     x.ApplicationId,
                     x.CoTenantId,
-                    x.GuarantorUserId,
+                    x.GuarantorUserId, x.GuarantorRecordId, x.GuaranteeLimit, x.GuaranteeThrough,
                     x.RequiredSignaturesCount,
                     x.StartDate,
                     x.EndDate,

@@ -15,7 +15,8 @@ public interface IStripePaymentService
     Task RemovePaymentMethodAsync(Guid userId, Guid paymentMethodDbId);
     Task SetDefaultPaymentMethodAsync(Guid userId, Guid paymentMethodDbId);
 
-    Task<PaymentClientSecretDto> BeginActivationAsync(Guid leaseId, Guid actor, string termsVersion, string offerHash);
+    Task<PaymentClientSecretDto> BeginActivationAsync(Guid leaseId, Guid actor, string termsVersion, string offerHash,
+        decimal? guaranteeLimit = null, DateOnly? guaranteeThrough = null);
     Task CancelWithdrawnActivationAsync(Guid leaseId);
     Task<bool> ConfirmActivationAsync(Guid leaseId, Guid actor);
     Task<ServicePricingDto> GetServicePricingAsync(Guid leaseId, Guid actor);
