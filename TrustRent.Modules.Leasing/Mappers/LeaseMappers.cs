@@ -27,6 +27,7 @@ public static class LeaseMappers
             DurationMonths = lease.DurationMonths,
             IsOpenEnded = lease.IsOpenEnded,
             DurationType = lease.IsOpenEnded ? "OpenEnded" : "FixedTerm",
+            TemporaryPurpose = lease.TemporaryPurpose,
             AllowsRenewal = !lease.IsOpenEnded && lease.AllowsRenewal,
             RenewalDate = lease.RenewalDate,
             MonthlyRent = lease.MonthlyRent,

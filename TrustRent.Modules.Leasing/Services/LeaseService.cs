@@ -84,8 +84,7 @@ public class LeaseService : ILeaseService
             appContext.UsageLicensePre1951Exempt);
 
         LeaseValidator.ValidateEnergyCertificate(appContext.EnergyCertificateNumber, appContext.EnergyClass, appContext.EnergyCertificateExpiryDate);
-        if (!isOpenEnded && appContext.LeaseRegime == LeaseRegime.NonPermanentHousing
-            && string.IsNullOrWhiteSpace(appContext.NonPermanentReason))
+        if (!TemporaryHousing.Supports(appContext.LeaseRegime, appContext.NonPermanentReason))
             throw new ArgumentException("Indique a finalidade do arrendamento não permanente.");
         await ValidateNewContractRentCapAsync(appContext);
         LeaseValidator.ValidateDepositCap(appContext.Price, appContext.Deposit);
@@ -126,6 +125,7 @@ public class LeaseService : ILeaseService
             AdvanceRentMonths = appContext.AdvanceRentMonths,
             LeaseRegime = isOpenEnded ? Shared.Models.LeaseRegime.OpenEnded : appContext.LeaseRegime,
             HousingPurpose = appContext.LeaseRegime,
+            TemporaryPurpose = appContext.LeaseRegime == LeaseRegime.NonPermanentHousing ? appContext.NonPermanentReason : null,
             RentDeclarationId = appContext.RentDeclarationId,
             ContractType = appContext.HasOfficialContract ? "Official" : "Informal",
             CondominiumFeesPaidBy = appContext.CondominiumFeesPaidBy,
@@ -539,7 +539,9 @@ public class LeaseService : ILeaseService
         return string.Join("\n\n",
             $"Gestão do arrendamento na WeKaza · {lease.Id}",
             $"Imóvel em {property.Street}, {property.DoorNumber}, {property.PostalCode} {property.Municipality}.",
-            $"Início previsto em {lease.StartDate:dd/MM/yyyy}, {duration}.",
+            $"Início previsto em {lease.StartDate:dd/MM/yyyy}, {duration}." +
+                (lease.TemporaryPurpose == null ? "" : $" Confirmo a finalidade transitória — {lease.TemporaryPurpose}." +
+                    (lease.IsOpenEnded ? "" : " Sem renovação automática.")),
             $"Renda mensal de {lease.MonthlyRent.ToString("C2", pt)}. A primeira renda integra o pagamento inicial. As seguintes estão previstas para o dia {lease.StartDate.Day} de cada mês ou o último dia de um mês mais curto.",
             $"Caução de {(lease.Deposit ?? 0).ToString("C2", pt)}. Rendas antecipadas — {lease.AdvanceRentMonths}. {RentSchedule.Allocation(lease)}",
             "Confirmo os dados para a gestão de pagamentos, pedidos de manutenção, comunicações e avaliações na WeKaza. A plataforma não gera uma minuta nesta modalidade. Cabe ao senhorio e ao arrendatário celebrar o contrato por escrito e cumprir as obrigações legais e fiscais. Esta confirmação não substitui o contrato de arrendamento nem constitui uma fiança.",

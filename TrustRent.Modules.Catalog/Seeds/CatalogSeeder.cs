@@ -141,13 +141,7 @@ public static class CatalogSeeder
             "https://images.unsplash.com/photo-1502005229762-cf1b2da7c5d6",
             "https://images.unsplash.com/photo-1527359443443-84a18accb60d"
         };
-        var nonPermanentReasons = new[]
-        {
-            "Estadia profissional temporaria em Portugal.",
-            "Programa academico com duracao limitada.",
-            "Projeto internacional com termo definido.",
-            "Alojamento sazonal de media duracao."
-        };
+        var nonPermanentReasons = TrustRent.Shared.Models.TemporaryHousing.Reasons;
 
         // 1. ADICIONAR AS 9 PROPRIEDADES CORE (Com IDs fixos)
         properties.Add(CreateProperty(
@@ -273,7 +267,7 @@ public static class CatalogSeeder
             waterPaidBy: "Inquilino",
             electricityPaidBy: "Inquilino",
             gasPaidBy: "Inquilino",
-            nonPermanentReason: "Estadia profissional temporaria em Portugal.",
+            nonPermanentReason: "Deslocação profissional temporária",
             amenityIds: new[] { WifiAmenityId, PoolAmenityId, PetsAmenityId, AlarmAmenityId },
             imageUrls: imageUrls,
             random: random));
@@ -309,7 +303,7 @@ public static class CatalogSeeder
             waterPaidBy: "Inquilino",
             electricityPaidBy: "Inquilino",
             gasPaidBy: "Nao aplicavel",
-            nonPermanentReason: "Programa academico com duracao limitada.",
+            nonPermanentReason: "Formação académica",
             amenityIds: new[] { WifiAmenityId, EquippedKitchenAmenityId, TransportAmenityId },
             imageUrls: imageUrls,
             random: random));
@@ -380,7 +374,7 @@ public static class CatalogSeeder
             waterPaidBy: "Inquilino",
             electricityPaidBy: "Inquilino",
             gasPaidBy: "Inquilino",
-            nonPermanentReason: "Alojamento sazonal de media duracao.",
+            nonPermanentReason: "Obras na residência habitual",
             amenityIds: new[] { WifiAmenityId, PoolAmenityId, PetsAmenityId, SupermarketAmenityId },
             imageUrls: imageUrls,
             random: random));

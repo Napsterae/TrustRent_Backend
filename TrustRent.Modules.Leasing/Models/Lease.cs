@@ -31,6 +31,7 @@ public class Lease
     public DateTime StartDate { get; set; }
     public DateTime EndDate { get; set; }
     public int DurationMonths { get; set; }
+    public string? TemporaryPurpose { get; set; }
     public bool AllowsRenewal { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     public List<LeaseDispute> Disputes { get; set; } = new();

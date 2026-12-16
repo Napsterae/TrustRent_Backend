@@ -1114,8 +1114,9 @@ public class LeaseServiceTests
         var appId = Guid.NewGuid();
         var landlordId = Guid.NewGuid();
 
-        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
-            .ReturnsAsync(CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, durationMonths: 6, leaseRegime: LeaseRegime.NonPermanentHousing));
+        var application = CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, durationMonths: 6, leaseRegime: LeaseRegime.NonPermanentHousing);
+        application.NonPermanentReason = "Formação profissional";
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId)).ReturnsAsync(application);
 
         var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
         {
@@ -1144,8 +1145,12 @@ public class LeaseServiceTests
         var dto = new InitiateLeaseProcedureDto { ProposedStartDate = DateTime.UtcNow.AddDays(10) };
         await Assert.ThrowsAsync<ArgumentException>(() =>
             service.InitiateLeaseProcedureAsync(application.Id, application.LandlordId, dto));
+        application.NonPermanentReason = "Férias ou lazer";
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.InitiateLeaseProcedureAsync(application.Id, application.LandlordId, dto));
         application.NonPermanentReason = "Formação académica";
         var lease = await service.InitiateLeaseProcedureAsync(application.Id, application.LandlordId, dto);
+        Assert.Equal(application.NonPermanentReason, lease.TemporaryPurpose);
         Assert.False(lease.AllowsRenewal);
         context.Dispose();
     }

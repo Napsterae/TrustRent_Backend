@@ -215,6 +215,9 @@ public class PropertyService : IPropertyService
 
         if (property == null) throw new Exception("Imóvel não encontrado ou não te pertence.");
 
+        if (dto.IsPublic && property.TenantId.HasValue)
+            throw new InvalidOperationException("Confirme a entrega do imóvel antes de voltar a publicar.");
+
         // 2. Atualizar campos de texto (Usando o Mapper)
         var cadernetaChanged =
             !string.Equals(property.MatrixArticle, dto.MatrixArticle, StringComparison.Ordinal) ||

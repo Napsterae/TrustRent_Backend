@@ -144,6 +144,7 @@ public static class AdminLeasingEndpoints
                     x.Deposit,
                     x.ContractType,
                     x.AdvanceAtStart, x.AdvanceRentMonths, x.DurationMonths, x.LeaseRegime,
+                    x.TemporaryPurpose,
                     ActivationPrice = TrustRent.Modules.Leasing.Services.ServicePricing.Activation(x.DurationMonths,
                         x.AdvanceAtStart.HasValue && x.ServiceTermsVersion != TrustRent.Modules.Leasing.Services.ServicePricing.Version &&
                         x.LeaseRegime != LeaseRegime.OpenEnded, x.AdvanceRentMonths),

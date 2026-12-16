@@ -129,6 +129,7 @@ public class ApplicationServiceTests
         var (service, context) = CreateService();
         var property = CreateTestProperty();
         property.LeaseRegime = LeaseRegime.NonPermanentHousing;
+        property.NonPermanentReason = "Formação académica";
         context.Properties.Add(property);
         await context.SaveChangesAsync();
 

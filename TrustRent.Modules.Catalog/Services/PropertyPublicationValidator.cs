@@ -1,3 +1,4 @@
+using TrustRent.Shared.Models;
 using System.Globalization;
 using TrustRent.Modules.Catalog.Contracts.DTOs;
 using TrustRent.Modules.Catalog.Models;
@@ -15,12 +16,16 @@ public static class PropertyPublicationValidator
 {
     public static void ValidatePublication(CreatePropertyDto dto)
     {
+        if (Enum.TryParse<LeaseRegime>(dto.LeaseRegime, out var regime) && !TemporaryHousing.Supports(regime, dto.NonPermanentReason))
+            throw new InvalidOperationException("Indique uma finalidade habitacional temporária admitida. O turismo está excluído.");
         ValidateEnergyCertificate(dto.EnergyClass, dto.EnergyCertificateNumber, ParseExpiry(dto.EnergyCertificateExpiryDate));
         ValidateUsageLicense(dto.UsageLicenseNumber, dto.UsageLicenseDate, dto.UsageLicenseIssuer, dto.UsageLicensePre1951Exempt);
     }
 
     public static void ValidatePublication(Property property)
     {
+        if (property.TenantId.HasValue || !TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason))
+            throw new InvalidOperationException("Verifique a disponibilidade e a finalidade habitacional antes de publicar.");
         ValidateEnergyCertificate(property.EnergyClass, property.EnergyCertificateNumber, property.EnergyCertificateExpiryDate);
         ValidateUsageLicense(property.UsageLicenseNumber, property.UsageLicenseDate, property.UsageLicenseIssuer, property.UsageLicensePre1951Exempt);
     }

@@ -242,6 +242,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<string>("TaxRegistrationReference")
                         .HasColumnType("text");
 
+                    b.Property<string>("TemporaryPurpose")
+                        .HasColumnType("text");
+
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid");
 

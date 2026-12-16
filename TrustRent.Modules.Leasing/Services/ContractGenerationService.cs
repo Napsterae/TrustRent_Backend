@@ -114,8 +114,8 @@ public class ContractGenerationService : IContractGenerationService
                             
                         if (propertyInfo.UsageLicensePre1951Exempt)
                             DrawTableRow(table, "Licença de utilização:", "Dispensa declarada por construção anterior a 07/08/1951.");
-                        if (lease.LeaseRegime == LeaseRegime.NonPermanentHousing)
-                            DrawTableRow(table, "Finalidade transitória:", propertyInfo.NonPermanentReason ?? "");
+                        if ((lease.HousingPurpose ?? lease.LeaseRegime) == LeaseRegime.NonPermanentHousing)
+                            DrawTableRow(table, "Finalidade transitória:", lease.TemporaryPurpose ?? propertyInfo.NonPermanentReason ?? "");
                         if (!string.IsNullOrEmpty(propertyInfo.EnergyCertificateNumber))
                             DrawTableRow(table, "Certificado Energético:", $"{propertyInfo.EnergyCertificateNumber} (Classe {propertyInfo.EnergyClass})");
                     });

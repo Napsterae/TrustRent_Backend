@@ -20,6 +20,7 @@ public class LeaseDto
     public int DurationMonths { get; set; }
     public bool IsOpenEnded { get; set; }
     public string DurationType { get; set; } = "FixedTerm"; // "FixedTerm" | "OpenEnded"
+    public string? TemporaryPurpose { get; set; }
     public bool AllowsRenewal { get; set; }
     public DateTime? RenewalDate { get; set; }
     public decimal MonthlyRent { get; set; }
