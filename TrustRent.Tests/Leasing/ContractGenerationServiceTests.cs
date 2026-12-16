@@ -89,6 +89,53 @@ public class ContractGenerationServiceTests
         }
     }
 
+    [Theory]
+    [InlineData(true, 3, 2, "Segundo e terceiro meses do arrendamento")]
+    [InlineData(false, 12, 1, "Segundo mês do arrendamento")]
+    public async Task FixedTermPdf_RecordsTheAgreedTermsAndSeparatesLandlordPricing(
+        bool temporary, int months, int advances, string allocation)
+    {
+        var path = Directory.CreateTempSubdirectory("wk-contract-");
+        try
+        {
+            var service = new ContractGenerationService(new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Storage:ContractPath"] = path.FullName }).Build());
+            var start = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var lease = new Lease
+            {
+                Id = Guid.NewGuid(), StartDate = start, EndDate = start.AddMonths(months),
+                ContractType = "Official", DurationMonths = months, AllowsRenewal = !temporary,
+                MonthlyRent = 950m, Deposit = 1900m, AdvanceRentMonths = advances, AdvanceAtStart = true,
+                RentDeclarationId = Guid.Parse("12001001-1200-1200-1200-120012001200"),
+                TemporaryPurpose = temporary ? "Formação académica" : null,
+                LeaseRegime = temporary ? LeaseRegime.NonPermanentHousing : LeaseRegime.PermanentHousing
+            };
+            var file = await service.GenerateContractPdfAsync(lease, "Senhorio", "000000000", "Lisboa",
+                "Inquilina", "000000000", "Lisboa", new ContractPropertyInfo
+                {
+                    Street = "Rua de Exemplo", DoorNumber = "10", PostalCode = "1250-096", Municipality = "Lisboa",
+                    NonPermanentReason = "Obras na residência habitual"
+                });
+            var text = ExtractAllPdfText(await File.ReadAllBytesAsync(file));
+            Assert.Contains(temporary ? "Formação académica" : "Habitação Permanente", text);
+            Assert.DoesNotContain("Obras na residência habitual", text);
+            Assert.Contains(temporary ? "Sem renovação" : "por períodos de 36 meses, salvo oposição válida", text);
+            Assert.Contains(temporary ? "01/04/2027" : "01/01/2028", text);
+            Assert.Contains("4. Caução", text);
+            Assert.Contains("4-A. Rendas Antecipadas", text);
+            Assert.Contains(allocation, text);
+            Assert.Contains("Estes meses não voltam a ser cobrados", text);
+            Assert.Contains(lease.RentDeclarationId.Value.ToString(), text.Replace(" ", ""));
+            Assert.Contains("Comunicações legais", text);
+            Assert.DoesNotContain("descontos previstos", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("taxa de ativação", text, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            path.Delete(recursive: true);
+        }
+    }
+
     private static string ExtractAllPdfText(byte[] pdfBytes)
     {
         var lib = DocLib.Instance;
