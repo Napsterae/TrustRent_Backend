@@ -589,7 +589,7 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.HasIndex("LeaseId", "SignedFileHash")
                         .IsUnique()
-                        .HasFilter("\"SignedFileHash\" IS NOT NULL");
+                        .HasFilter("\"SignedFileHash\" IS NOT NULL AND \"SignatureVerified\"");
 
                     b.HasIndex("LeaseId", "UserId", "Role")
                         .IsUnique();

@@ -204,6 +204,10 @@ public class SigningProviderService : ISigningProviderService
         if (signedPdf == null || signedPdf.Length == 0)
             throw new InvalidOperationException("Provider returned empty signed document.");
 
+        var documentHash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(signedPdf));
+        if (lease.Signatures.Count(s => !s.Signed) == 1 && documentHash == lease.ContractFileHash)
+            throw new InvalidOperationException("The provider returned the unsigned original as the final document.");
+
         // 4. SaveSignedPdf (reuse existing helper pattern)
         var party = signature.Role.ToString().ToLowerInvariant();
         var signedFilePath = SaveSignedPdf(signedPdf, lease.Id, party, $"signed_{party}.pdf");
@@ -223,7 +227,7 @@ public class SigningProviderService : ISigningProviderService
             : $"{signature.Role}_{signature.SequenceOrder}";
         signature.SignatureRef = $"embedded_{_provider.Name}_{externalRequestId}_{signatureRefSuffix}";
         signature.SignedFilePath = signedFilePath;
-        signature.SignedFileHash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(signedPdf));
+        signature.SignedFileHash = documentHash;
         // A provider event records completion, not independent certificate validation.
         signature.SignatureVerified = false;
         signature.UpdatedAt = now;

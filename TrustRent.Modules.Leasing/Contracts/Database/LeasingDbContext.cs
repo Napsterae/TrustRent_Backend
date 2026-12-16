@@ -334,7 +334,9 @@ public class LeasingDbContext : DbContext
             builder.HasIndex(s => s.SignatureRef).IsUnique().HasFilter("\"SignatureRef\" IS NOT NULL");
             builder.HasIndex(s => new { s.LeaseId, s.SignedFileHash })
                    .IsUnique()
-                   .HasFilter("\"SignedFileHash\" IS NOT NULL");
+                   // A provider can return the same completed PDF for multiple recipients.
+                   // Individually verified uploads must still be distinct revisions.
+                   .HasFilter("\"SignedFileHash\" IS NOT NULL AND \"SignatureVerified\"");
         });
 
         // ===== LeaseTermAcceptance (aceitação multi-parte) =====

@@ -163,19 +163,29 @@ public class RentalActivationFlowTests
                 });
             provider.Setup(p => p.GetEmbeddedUrlAsync(It.IsAny<string>(), It.IsAny<string>()))
                 .ReturnsAsync(new EmbeddedUrlResult("about:blank", DateTime.UtcNow.AddMinutes(10)));
-            provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(original);
+            // Model a shared provider export, without claiming certificate validation.
+            var export = original.Concat(System.Text.Encoding.ASCII.GetBytes("\n% Test provider export\n")).ToArray();
+            provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(export);
             var signing = new SigningProviderService(provider.Object, db, bridge, documents, leases, users.Object,
                 config, NullLogger<SigningProviderService>.Instance);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.InitiateEmbeddedSigningAsync(lease.Id, tenant));
             foreach (var id in people)
             {
                 await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
+                if (id == guarantor)
+                {
+                    provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(original);
+                    await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        signing.HandleSignerCompletedAsync(lease.Id.ToString(), "", id.ToString()));
+                    Assert.NotEqual(LeaseStatus.AwaitingPayment, lease.Status);
+                    provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(export);
+                }
                 await signing.HandleSignerCompletedAsync(lease.Id.ToString(), "", id.ToString());
                 await signing.HandleSignerCompletedAsync(lease.Id.ToString(), "", id.ToString());
                 if (id != guarantor) Assert.NotEqual(LeaseStatus.AwaitingPayment, lease.Status);
             }
             Assert.All(lease.Signatures, s => { Assert.True(s.Signed); Assert.False(s.SignatureVerified); });
-            Assert.Equal(original, await leases.GenerateContractAsync(lease.Id, tenant));
+            Assert.Equal(export, await leases.GenerateContractAsync(lease.Id, tenant));
         }
 
         else
