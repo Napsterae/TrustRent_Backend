@@ -337,9 +337,9 @@ public class SigningProviderService : ISigningProviderService
         return (user.Email.Trim(), user.Name.Trim());
     }
 
-    private static string SaveSignedPdf(byte[] pdfBytes, Guid leaseId, string party, string originalFileName)
+    private string SaveSignedPdf(byte[] pdfBytes, Guid leaseId, string party, string originalFileName)
     {
-        var dir = Path.Combine("contracts", "signed", leaseId.ToString());
+        var dir = Path.Combine(_configuration["Storage:ContractPath"] ?? "contracts", "signed", leaseId.ToString());
         Directory.CreateDirectory(dir);
         var fileName = $"{party}_{DateTime.UtcNow:yyyyMMddHHmmss}.pdf";
         var path = Path.Combine(dir, fileName);

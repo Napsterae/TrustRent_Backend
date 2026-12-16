@@ -1,0 +1,194 @@
+using Hangfire;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using TrustRent.Api.Services;
+using TrustRent.Modules.Catalog.Contracts.Database;
+using TrustRent.Modules.Catalog.Contracts.DTOs;
+using TrustRent.Modules.Catalog.Contracts.Interfaces;
+using TrustRent.Modules.Catalog.Models;
+using TrustRent.Modules.Catalog.Services;
+using TrustRent.Modules.Identity.Contracts.Interfaces;
+using TrustRent.Modules.Identity.Models;
+using TrustRent.Modules.Leasing.Contracts.Database;
+using TrustRent.Modules.Leasing.Contracts.DTOs;
+using TrustRent.Modules.Leasing.Contracts.Interfaces;
+using TrustRent.Modules.Leasing.Jobs;
+using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Services;
+using TrustRent.Shared.Contracts.Interfaces;
+using TrustRent.Shared.Models;
+
+namespace TrustRent.Tests.Leasing;
+
+public class RentalActivationFlowTests
+{
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task FourParties_OnlyReachActiveAfterConfirmedPayment(bool official, bool guest)
+    {
+        var folder = Directory.CreateTempSubdirectory("wekaza-flow-");
+        try { await RunAsync(folder.FullName, official, guest); }
+        finally { folder.Delete(true); }
+    }
+
+    private static async Task RunAsync(string path, bool official, bool guest)
+    {
+        using var catalog = new CatalogDbContext(new DbContextOptionsBuilder<CatalogDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        using var db = new LeasingDbContext(new DbContextOptionsBuilder<LeasingDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Storage:ContractPath"] = path, ["Stripe:SecretKey"] = "sk_test_fake"
+        }).Build();
+        var notifications = Mock.Of<INotificationService>();
+        var email = Mock.Of<IEmailService>();
+        var jobs = Mock.Of<IBackgroundJobClient>();
+        var users = new Mock<IUserService>();
+        var owner = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var co = Guid.NewGuid();
+        var guarantor = Guid.NewGuid();
+        var people = new[] { owner, tenant, co, guarantor };
+        foreach (var id in people)
+        {
+            if (guest && id == guarantor) continue;
+            var user = new User { Id = id, Name = "Pessoa " + Array.IndexOf(people, id), Nif = "234567899",
+                Email = $"{id:N}@example.test", Address = "Rua do Exemplo", PostalCode = "1000-001" };
+            users.Setup(u => u.GetProfileAsync(id)).ReturnsAsync(user);
+            users.Setup(u => u.GetProfileDtoAsync(id)).ReturnsAsync(new UserProfileDto(id, user.Name, user.Email,
+                user.Nif, null, user.Address, user.PostalCode, null, null, false, null, "email", null, null, null,
+                true, false, true, null, true, null, true, null, 0));
+        }
+
+        var property = new Property
+        {
+            Id = Guid.NewGuid(), LandlordId = owner, Title = "Apartamento de teste", IsPublic = true, IsUnderMaintenance = false,
+            Street = "Rua do Exemplo", DoorNumber = "1", PostalCode = "1000-001", Municipality = "Lisboa",
+            EnergyClass = "B", EnergyCertificateNumber = "SCE-123456", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(2),
+            UsageLicensePre1951Exempt = true, HasOfficialContract = official, LeaseRegime = LeaseRegime.PermanentHousing,
+            Price = 900, Deposit = 900, AdvanceRentMonths = 1
+        };
+        var evidence = DeclarationEvidence.Capture(property, null);
+        property.RentDeclarationId = evidence.Id;
+        catalog.AddRange(property, evidence);
+        await catalog.SaveChangesAsync();
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var applications = new ApplicationService(catalog, notifications, Mock.Of<ILeasingAccessService>(),
+            users.Object, Mock.Of<IUserRepository>(), services);
+        var submitted = await applications.SubmitApplicationAsync(property.Id, tenant, new SubmitApplicationDto
+        {
+            DurationMonths = 12, TenantNif = "234567899", Message = "Candidatura de teste"
+        });
+        var app = await catalog.Applications.SingleAsync(a => a.Id == submitted.Id);
+        // Precondition: accepted co-tenant and approved guest or registered guarantor.
+        app.CoTenantUserId = co;
+        app.IsGuarantorRequired = true;
+        app.GuarantorRequirementStatus = GuarantorRequirementStatus.Approved;
+        app.GuarantorId = guest ? guarantor : Guid.NewGuid();
+        catalog.Add(new Guarantor
+        {
+            Id = app.GuarantorId.Value, ApplicationId = app.Id, InvitedByUserId = tenant, UserId = guest ? null : guarantor,
+            GuestEmail = "guest@example.test", GuestName = "Fiador convidado", GuestAddress = "Rua de Teste",
+            GuestAccessToken = Guid.NewGuid().ToString(), InviteStatus = GuarantorInviteStatus.Accepted
+        });
+        await catalog.SaveChangesAsync();
+        await applications.UpdateVisitStatusAsync(app.Id, owner, new UpdateApplicationVisitDto { Action = "Accepted" });
+        Assert.False(property.IsPublic);
+        var bridge = new CatalogAccessService(catalog);
+        var documents = new ContractGenerationService(config);
+        var content = new Mock<ICommunicationContentService>();
+        content.Setup(s => s.RenderEmailTemplateAsync(It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string?>>(),
+            It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new RenderedEmailTemplateContent(
+                "test", "test", "1", "test", "test", null, false, new Dictionary<string, string>()));
+        var leases = new LeaseService(db, bridge, notifications, documents, Mock.Of<IDigitalSignatureService>(),
+            Mock.Of<ISignedPdfVerificationService>(), users.Object, content.Object, email, jobs);
+        var start = DateTime.UtcNow.Date.AddDays(15);
+        var proposal = await leases.InitiateLeaseProcedureAsync(app.Id, tenant, new InitiateLeaseProcedureDto { ProposedStartDate = start });
+        var lease = await db.Leases.Include(l => l.Signatures).SingleAsync(l => l.Id == proposal.Id);
+        Assert.Equal(people, lease.Signatures.OrderBy(s => s.SequenceOrder).Select(s => s.UserId));
+        await leases.ConfirmLeaseStartDateAsync(lease.Id, owner, new ConfirmLeaseStartDateDto { StartDate = start });
+        Assert.Equal(LeaseStatus.AwaitingServiceActivation, lease.Status);
+        Assert.Null(lease.AgreementText);
+        var accounts = new Mock<IStripeAccountService>();
+        accounts.Setup(x => x.GetAccountForPropertyAsync(property.Id)).ReturnsAsync(
+            new StripeAccountDto(Guid.NewGuid(), owner, property.Id, "acct_test", true, true, true, true, DateTime.UtcNow));
+        var payments = new TestableStripePaymentService(db, new CatalogLeaseAccessService(db),
+            new CatalogLeaseActivationService(db, bridge, notifications), accounts.Object, notifications, config,
+            NullLogger<StripePaymentService>.Instance, jobs, emailService: email, userService: users.Object,
+            catalogAccess: bridge, leaseService: leases);
+        var intent = new Stripe.PaymentIntent { Id = "pi_" + lease.Id, Currency = "eur" };
+        payments.SetCreateFunc((options, _) =>
+        {
+            intent.Metadata = options.Metadata;
+            intent.AmountReceived = options.Amount!.Value;
+            return Task.FromResult(intent);
+        });
+        payments.SetGetResult(intent);
+        var offer = await payments.GetServicePricingAsync(lease.Id, owner);
+        await payments.BeginActivationAsync(lease.Id, owner, offer.Version, offer.OfferHash!,
+            official ? 1800 : null, official ? DateOnly.FromDateTime(start.AddMonths(6)) : null);
+        Assert.Equal(LeaseStatus.AwaitingServiceActivation, lease.Status);
+        intent.Status = "succeeded";
+        await payments.HandlePaymentSucceededAsync(intent.Id);
+        Assert.NotNull(lease.ServicePaidAt);
+        Assert.NotNull((await payments.GetServicePricingAsync(lease.Id, owner)).Acceptance?.SentAt);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => payments.CreateInitialPaymentAsync(lease.Id, tenant, null));
+
+        if (official)
+        {
+            Assert.Equal(LeaseStatus.GeneratingContract, lease.Status);
+            var provider = new Mock<ISigningProvider>();
+            provider.SetupGet(p => p.Name).Returns("Test");
+            var job = new ContractGenerationJob(db, bridge, documents, users.Object, notifications, provider.Object);
+            await job.GenerateContractAsync(lease.Id);
+            await job.GenerateContractAsync(lease.Id);
+            var original = await File.ReadAllBytesAsync(lease.ContractFilePath!);
+            Assert.Equal("Test", lease.SignatureProvider);
+            Assert.Equal(ApplicationStatus.ContractPendingSignature, app.Status);
+            provider.Setup(p => p.InitiateSigningAsync(It.IsAny<byte[]>(), It.IsAny<string>(), It.IsAny<List<SignerInfo>>()))
+                .ReturnsAsync((byte[] bytes, string _, List<SignerInfo> signers) =>
+                {
+                    Assert.Equal(original, bytes);
+                    Assert.Equal(people, signers.Select(s => s.UserId));
+                    if (guest) Assert.Equal("guest@example.test", signers.Last().Email);
+                    return new InitiateSigningResult(lease.Id.ToString(), DateTime.UtcNow.AddDays(1),
+                        signers.ToDictionary(s => s.Email, s => s.UserId.ToString()));
+                });
+            provider.Setup(p => p.GetEmbeddedUrlAsync(It.IsAny<string>(), It.IsAny<string>()))
+                .ReturnsAsync(new EmbeddedUrlResult("about:blank", DateTime.UtcNow.AddMinutes(10)));
+            provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(original);
+            var signing = new SigningProviderService(provider.Object, db, bridge, documents, leases, users.Object,
+                config, NullLogger<SigningProviderService>.Instance);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.InitiateEmbeddedSigningAsync(lease.Id, tenant));
+            foreach (var id in people)
+            {
+                await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
+                await signing.HandleSignerCompletedAsync(lease.Id.ToString(), "", id.ToString());
+                await signing.HandleSignerCompletedAsync(lease.Id.ToString(), "", id.ToString());
+                if (id != guarantor) Assert.NotEqual(LeaseStatus.AwaitingPayment, lease.Status);
+            }
+            Assert.All(lease.Signatures, s => { Assert.True(s.Signed); Assert.False(s.SignatureVerified); });
+            Assert.Equal(original, await leases.GenerateContractAsync(lease.Id, tenant));
+        }
+
+        Assert.Equal(LeaseStatus.AwaitingPayment, lease.Status);
+        Assert.Equal(ApplicationStatus.AwaitingPayment, app.Status);
+        var initial = "pi_rent_" + lease.Id;
+        payments.SetCreateFunc((_, _) => Task.FromResult(new Stripe.PaymentIntent { Id = initial, ClientSecret = "test" }));
+        var checkout = await payments.CreateInitialPaymentAsync(lease.Id, tenant, null);
+        Assert.Equal(2700, checkout.Amount);
+        Assert.Equal(LeaseStatus.AwaitingPayment, lease.Status);
+        await payments.HandlePaymentSucceededAsync(initial);
+        await payments.HandlePaymentSucceededAsync(initial);
+        Assert.Equal(LeaseStatus.Active, lease.Status);
+        Assert.Equal(ApplicationStatus.LeaseActive, app.Status);
+        Assert.False(property.IsPublic);
+        Assert.Equal(tenant, property.TenantId);
+        Assert.Single(lease.History, h => h.Action == "LeaseActivatedAfterPayment");
+    }
+}
