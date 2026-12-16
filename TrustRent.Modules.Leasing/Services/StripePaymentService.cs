@@ -1251,6 +1251,11 @@ public partial class StripePaymentService : IStripePaymentService
                 return;
             }
 
+            // The authorized deposit request already owns its ledger record. Never create
+            // another refund or infer success from the aggregate charge amount.
+            if (payment.Type == PaymentType.InitialPayment && await _db.Payments.AnyAsync(p =>
+                p.IdempotencyKey == $"deposit_return_{payment.Id:N}")) return;
+
             // Determine if this is a full or partial refund
             var originalAmountCents = (long)(payment.Amount * 100);
             var refundAmountEuros = amountRefunded / 100m;
@@ -1308,12 +1313,13 @@ public partial class StripePaymentService : IStripePaymentService
         if (lease.LandlordId != userId)
             throw new UnauthorizedAccessException("Apenas o proprietário pode autorizar reembolso de caução.");
 
+        var agreement = await _db.Leases.SingleAsync(l => l.Id == leaseId);
+        if (agreement.LandlordId != userId) throw new UnauthorizedAccessException();
         if (await HandoverPolicy.UnderReviewAsync(_db, leaseId))
             throw new InvalidOperationException("Confirma a situação da contestação antes de movimentar a caução.");
 
-        var initialPayment = await _db.Payments
-            .FirstOrDefaultAsync(p => p.LeaseId == leaseId && p.Type == PaymentType.InitialPayment && p.Status == PaymentStatus.Succeeded)
-            ?? throw new InvalidOperationException("Pagamento inicial não encontrado.");
+        var initialPayment = await HandoverPolicy.RefundablePaymentAsync(_db, leaseId)
+            ?? throw new InvalidOperationException("Confirma o pagamento inicial e as devoluções já registadas antes de avançar.");
 
         if (amount <= 0 || decimal.Round(amount, 2) != amount) throw new InvalidOperationException("Valor inválido.");
         if (amount > initialPayment.DepositAmount)
@@ -1334,16 +1340,16 @@ public partial class StripePaymentService : IStripePaymentService
             }
         };
 
-        var refund = await StripeCreateRefundAsync(refundOptions);
-
+        // Reserve once before contacting the provider. A concurrent dispute changes the same
+        // lifecycle version. An uncertain outcome must be reconciled before another transfer.
         var refundPayment = new Models.Payment
         {
             Id = Guid.NewGuid(),
             LeaseId = leaseId,
-            TenantId = lease.TenantId,
+            TenantId = initialPayment.TenantId,
             LandlordId = lease.LandlordId,
             StripePaymentIntentId = $"refund_{initialPayment.Id:N}",
-            StripeTransferId = refund.Id,
+            IdempotencyKey = $"deposit_return_{initialPayment.Id:N}",
             Type = PaymentType.DepositRefund,
             Amount = -amount,
             PlatformFee = 0,
@@ -1352,19 +1358,44 @@ public partial class StripePaymentService : IStripePaymentService
             DepositAmount = -amount,
             AdvanceRentAmount = 0,
             Currency = "eur",
-            Status = PaymentStatus.Succeeded,
-            PaidAt = DateTime.UtcNow,
+            Status = PaymentStatus.Processing,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
         };
 
         _db.Payments.Add(refundPayment);
+        agreement.LifecycleVersion = Guid.NewGuid();
+        _db.LeaseHistories.Add(new LeaseHistory
+        {
+            LeaseId = leaseId, ActorId = userId, Action = "DepositRefundAuthorized",
+            Message = $"Devolução da caução autorizada pelo senhorio — {amount:F2} €."
+        });
+        try { await _db.SaveChangesAsync(); }
+        catch (DbUpdateConcurrencyException) { throw new InvalidOperationException("O arrendamento mudou. Revê os movimentos e as contestações."); }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: "23505" })
+        {
+            throw new InvalidOperationException("Já existe uma devolução registada.");
+        }
 
-        // Atualizar status do pagamento original
-        if (amount >= initialPayment.DepositAmount)
-            initialPayment.Status = PaymentStatus.Refunded;
-        else
-            initialPayment.Status = PaymentStatus.PartiallyRefunded;
+        Refund refund;
+        try { refund = await StripeCreateRefundAsync(refundOptions); }
+        catch (StripeException ex)
+        {
+            _logger.LogWarning(ex, "Deposit refund requires reconciliation for {PaymentId}", refundPayment.Id);
+            throw new InvalidOperationException("Confirma o estado da devolução com o apoio antes de avançar.");
+        }
+        refundPayment.StripeTransferId = refund.Id;
+        refundPayment.UpdatedAt = DateTime.UtcNow;
+        if (refund.Status != "succeeded" || refund.PaymentIntentId != initialPayment.StripePaymentIntentId ||
+            refund.Amount != refundOptions.Amount || refund.Currency != "eur" || string.IsNullOrWhiteSpace(refund.Id))
+        {
+            if (refund.Status is "failed" or "canceled") refundPayment.Status = PaymentStatus.Failed;
+            await _db.SaveChangesAsync();
+            throw new InvalidOperationException("Devolução ainda sem confirmação. Revê os movimentos com o apoio.");
+        }
+        refundPayment.Status = PaymentStatus.Succeeded;
+        refundPayment.PaidAt = DateTime.UtcNow;
+        initialPayment.Status = amount >= initialPayment.Amount ? PaymentStatus.Refunded : PaymentStatus.PartiallyRefunded;
         initialPayment.UpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync();

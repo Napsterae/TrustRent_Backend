@@ -287,6 +287,7 @@ public static class StripeEndpoints
                 if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
                 try
                 {
+                    if (!dto.Confirmed) return Results.BadRequest("É necessária a autorização expressa do senhorio para devolver a caução.");
                     var result = await paymentService.RefundDepositAsync(leaseId, dto.Amount, userId);
                     return Results.Ok(result);
                 }
@@ -567,5 +568,5 @@ public static class StripeEndpoints
 
 // Request DTOs para os endpoints
 public record SavePaymentMethodRequest(string StripePaymentMethodId);
-public record RefundDepositRequest(decimal Amount);
+public record RefundDepositRequest(decimal Amount, bool Confirmed = false);
 public record RefundMonthlyRentRequest(decimal Amount);

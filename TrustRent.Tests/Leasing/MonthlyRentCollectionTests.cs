@@ -1960,6 +1960,37 @@ public class MonthlyRentCollectionTests
         context.Dispose();
     }
 
+    [Theory]
+    [InlineData("pending")]
+    [InlineData("failed")]
+    public async Task RefundDepositAsync_UnconfirmedTransferRequiresReconciliation(string status)
+    {
+        var lease = CreateTestLease();
+        _leaseAccessMock.Setup(l => l.GetLeaseAccessContextAsync(lease.Id)).ReturnsAsync(new LeaseAccessContext
+        {
+            LeaseId = lease.Id, TenantId = lease.TenantId, LandlordId = lease.LandlordId, PropertyId = lease.PropertyId
+        });
+        var (service, context) = CreateTestableService();
+        var initial = CreateTestPayment(lease.Id, lease.TenantId, lease.LandlordId, PaymentStatus.Succeeded,
+            PaymentType.InitialPayment, stripePiId: $"pi_deposit_test_{lease.Id:N}");
+        initial.DepositAmount = 100;
+        initial.Amount = 950;
+        context.AddRange(lease, initial);
+        await context.SaveChangesAsync();
+        service.SetRefundResult(new Refund
+        {
+            Id = "re_test", Amount = 10000, Currency = "eur", PaymentIntentId = initial.StripePaymentIntentId, Status = status
+        });
+        for (var i = 0; i < 2; i++)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.RefundDepositAsync(lease.Id, 100, lease.LandlordId));
+        Assert.Single(service.CapturedRefundOptions);
+        var refund = await context.Payments.SingleAsync(p => p.Type == PaymentType.DepositRefund && p.LeaseId == lease.Id);
+        Assert.Null(refund.PaidAt);
+        Assert.Equal(status == "pending" ? PaymentStatus.Processing : PaymentStatus.Failed, refund.Status);
+        Assert.Equal(PaymentStatus.Succeeded, initial.Status);
+        context.Dispose();
+    }
+
     [Fact]
     public async Task RefundDepositAsync_DoesNotRefundApplicationFee()
     {
@@ -1985,6 +2016,7 @@ public class MonthlyRentCollectionTests
 
         var initialPayment = CreateTestPayment(lease.Id, tenantId, landlordId,
             status: PaymentStatus.Succeeded, type: PaymentType.InitialPayment, stripePiId: "pi_deposit_refund");
+        initialPayment.Amount = 2050m;
         initialPayment.DepositAmount = 1200m;
         context.Payments.Add(initialPayment);
         await context.SaveChangesAsync();
@@ -2019,7 +2051,9 @@ public class MonthlyRentCollectionTests
         Assert.Equal(-1200m, refundRecord.Amount);
         Assert.Equal(0m, refundRecord.PlatformFee);
         var updated = await context.Payments.FindAsync(initialPayment.Id);
-        Assert.Equal(PaymentStatus.Refunded, updated!.Status);
+        Assert.Equal(PaymentStatus.PartiallyRefunded, updated!.Status);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RefundDepositAsync(lease.Id, 1200m, landlordId));
+        Assert.Single(service.CapturedRefundOptions);
 
         context.Dispose();
     }

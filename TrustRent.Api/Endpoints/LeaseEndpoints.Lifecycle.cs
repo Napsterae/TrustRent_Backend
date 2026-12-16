@@ -40,8 +40,13 @@ public static partial class LeaseEndpoints
         var today = LeaseDecisionPolicy.Today;
         var review = await HandoverPolicy.UnderReviewAsync(db, leaseId, ct);
         var ended = lease.Status is LeaseStatus.Expired or LeaseStatus.TerminatedEarly;
+        var refundable = ended && !review && actor == lease.LandlordId
+            ? await HandoverPolicy.RefundablePaymentAsync(db, leaseId) : null;
+        var refund = ended ? await db.Payments.Where(p => p.LeaseId == leaseId && p.Type == PaymentType.DepositRefund)
+            .OrderByDescending(p => p.CreatedAt).Select(p => new { p.Status, p.Amount }).FirstOrDefaultAsync(ct) : null;
         return Results.Ok(new
         {
+            RefundableDeposit = refundable?.DepositAmount, RefundStatus = refund?.Status.ToString(), RefundAmount = -refund?.Amount,
             lease.HandoverDays, lease.HandoverDueOn, lease.HandoverPausedOn, lease.HandoverAssumedAt, lease.Deposit,
             Issues = await db.LeaseDisputes.AsNoTracking().Where(d => d.LeaseId == leaseId &&
                 (d.Kind == "Handover" || d.Kind == "Deposit")).OrderByDescending(d => d.OpenedAt)
