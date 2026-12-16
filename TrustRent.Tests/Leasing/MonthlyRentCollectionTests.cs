@@ -71,6 +71,39 @@ public class MonthlyRentCollectionTests
         return (service, context);
     }
 
+    [Theory]
+    [InlineData(PaymentStatus.Refunded)]
+    [InlineData(PaymentStatus.PartiallyRefunded)]
+    [InlineData(PaymentStatus.Pending)]
+    [InlineData(PaymentStatus.Processing)]
+    public async Task Retry_DoesNotRecollectReversedOrOutstandingShares(PaymentStatus status)
+    {
+        var (service, db) = CreateTestableService();
+        var lease = CreateTestLease();
+        db.Leases.Add(lease);
+        db.Payments.Add(CreateTestPayment(lease.Id, lease.TenantId, lease.LandlordId, status));
+        await db.SaveChangesAsync();
+        service.SetGetException(new StripeException());
+        await service.RetryMonthlyRentPaymentAsync(lease.Id, lease.TenantId);
+        await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, DateTime.UtcNow, 2);
+        Assert.Equal(status, (await db.Payments.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Collection_RejectsStaleShareAndDoesNotChargeZeroPayer()
+    {
+        var (service, db) = CreateTestableService();
+        var lease = CreateTestLease();
+        lease.CoTenantId = Guid.NewGuid();
+        lease.TenantSharePercentage = 0;
+        db.Leases.Add(lease);
+        await db.SaveChangesAsync();
+        Assert.Null(await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, DateTime.UtcNow));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateMonthlyRentPaymentAsync(
+            lease.Id, lease.CoTenantId.Value, DateTime.UtcNow, 1, 425));
+        Assert.Empty(db.Payments);
+    }
+
     // ===== Helper methods =====
 
     private static Lease CreateTestLease(Guid? tenantId = null, Guid? landlordId = null)
@@ -1100,6 +1133,10 @@ public class MonthlyRentCollectionTests
         context.Payments.Add(failedPayment);
         await context.SaveChangesAsync();
 
+        service.SetSearchResult(new StripeSearchResult<PaymentIntent>
+        {
+            Data = new() { new PaymentIntent { Id = failedPayment.StripePaymentIntentId, Status = "requires_payment_method" } }
+        });
         service.SetCreateResult(CreateSucceededPaymentIntent(id: "pi_retry_new"));
 
         // Act
@@ -1654,6 +1691,8 @@ public class MonthlyRentCollectionTests
         var tenantId = lease.TenantId;
         var landlordId = lease.LandlordId;
         var billingPeriod = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        lease.CoTenantId = Guid.NewGuid();
+        lease.TenantSharePercentage = 50;
         var customAmount = 425m;
 
         _stripeAccountMock.Setup(s => s.GetAccountForPropertyAsync(lease.PropertyId))
@@ -1703,6 +1742,8 @@ public class MonthlyRentCollectionTests
         var tenantId = lease.TenantId;
         var landlordId = lease.LandlordId;
         var billingPeriod = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        lease.CoTenantId = Guid.NewGuid();
+        lease.TenantSharePercentage = 50;
         var customAmount = 425m; // half of 850
 
         _stripeAccountMock.Setup(s => s.GetAccountForPropertyAsync(lease.PropertyId))

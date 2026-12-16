@@ -65,17 +65,17 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
 
         foreach (var lease in dueToday)
         {
-            try
+            foreach (var (tenantId, amount) in RentSchedule.GetExpectedPayers(lease, lease.MonthlyRent))
             {
-                foreach (var (tenantId, amount) in RentSchedule.GetExpectedPayers(lease, lease.MonthlyRent))
+                if (amount <= 0) continue;
+                try
                 {
-                    if (amount > 0)
-                        await _paymentService.CreateMonthlyRentPaymentAsync(lease.Id, tenantId, today, 0, amount);
+                    await _paymentService.CreateMonthlyRentPaymentAsync(lease.Id, tenantId, today, 0, amount);
                 }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to collect rent for lease {LeaseId}", lease.Id);
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Failed to collect rent for lease {LeaseId} and payer {TenantId}", lease.Id, tenantId);
+                }
             }
         }
 
