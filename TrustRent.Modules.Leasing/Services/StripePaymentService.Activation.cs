@@ -45,10 +45,12 @@ public partial class StripePaymentService
         var withdrawn = docs.SingleOrDefault(d => d.Kind == ManagementDocument.Withdrawal);
         var quote = accepted?.QuoteJson == null ? Offer(lease) : JsonSerializer.Deserialize<ServicePricingDto>(accepted.QuoteJson)!;
         var balance = await ServicePricing.BalanceAsync(_db, lease);
+        var closed = lease.ManagementEndedAt.HasValue || lease.Status is LeaseStatus.TerminatedEarly or LeaseStatus.Expired or LeaseStatus.Cancelled;
         var owner = _userService == null ? null : await _userService.GetProfileAsync(actor);
         return quote with
         {
-            Used = balance.Used, Reserved = balance.Reserved, Available = balance.Available,
+            Used = balance.Used, Reserved = balance.Reserved, Available = closed ? 0 : balance.Available,
+            UnusedAtClosure = closed ? balance.Available : 0,
             PaidAt = lease.ServicePaidAt, EndedAt = lease.ManagementEndedAt, AcceptedAt = lease.ServiceAcceptedAt,
             Acceptance = accepted?.Receipt(), Withdrawal = withdrawn?.Receipt(),
             AccountName = owner?.Name, AccountEmail = owner?.Email,

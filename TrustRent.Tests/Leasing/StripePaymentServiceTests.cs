@@ -62,6 +62,23 @@ public class StripePaymentServiceTests
     }
 
     [Fact]
+    public async Task EarlyExit_SeparatesUnusedDiscountFromAvailableCredit()
+    {
+        var (service, db) = CreateService();
+        var lease = new Lease { Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), TenantId = Guid.NewGuid(),
+            Status = TrustRent.Shared.Models.LeaseStatus.TerminatedEarly, DurationMonths = 12,
+            RequiresServiceActivation = true, ServicePaidAt = DateTime.UtcNow.AddMonths(-4), AdvanceAtStart = true };
+        db.Add(lease);
+        db.Payments.Add(new Payment { Id = Guid.NewGuid(), LeaseId = lease.Id, Type = PaymentType.MonthlyRent,
+            Status = PaymentStatus.Succeeded, ActivationDiscount = 5, StripePaymentIntentId = "pi_early" });
+        await db.SaveChangesAsync();
+
+        var quote = await service.GetServicePricingAsync(lease.Id, lease.LandlordId);
+        Assert.Equal((5m, 0m, 55m), (quote.Used, quote.Available, quote.UnusedAtClosure));
+        Assert.Single(db.Payments);
+    }
+
+    [Fact]
     public async Task ClosedManagement_SkipsScheduledAndTenantRetries()
     {
         var (service, db) = CreateService();

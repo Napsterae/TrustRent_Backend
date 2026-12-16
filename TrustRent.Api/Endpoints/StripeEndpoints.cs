@@ -344,12 +344,12 @@ public static class StripeEndpoints
         // The idempotency + billing-period-wide check in CreateMonthlyRentPaymentAsync
         // prevents duplicate charges.
         payments.MapPost("/monthly-rent/{leaseId:guid}/retry",
-            async (Guid leaseId, IStripePaymentService paymentService, ClaimsPrincipal user) =>
+            async (Guid leaseId, [FromQuery] Guid? paymentId, IStripePaymentService paymentService, ClaimsPrincipal user) =>
             {
                 if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
                 try
                 {
-                    var result = await paymentService.RetryMonthlyRentPaymentAsync(leaseId, userId);
+                    var result = await paymentService.RetryMonthlyRentPaymentAsync(leaseId, userId, paymentId);
                     if (result == null)
                         return Results.NotFound("Nenhum pagamento de renda mensal encontrado para este contrato.");
                     return Results.Ok(result);

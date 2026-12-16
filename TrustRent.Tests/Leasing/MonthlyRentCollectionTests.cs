@@ -195,6 +195,40 @@ public class MonthlyRentCollectionTests
         Assert.Equal(PaymentStatus.Succeeded, p.Status);
     }
 
+    [Fact]
+    public async Task RetrySelectedPeriod_DoesNotSwitchToLatestMonthOrCurrentRent()
+    {
+        var (service, db) = CreateTestableService();
+        var lease = CreateTestLease();
+        var month = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc);
+        lease.StartDate = month.AddMonths(-2);
+        lease.MonthlyRent = 900;
+        db.Add(lease);
+        db.Add(new RentIncreaseRequest { LeaseId = lease.Id, EffectiveDate = month, CurrentRent = 850, Applied = true });
+        var failed = CreateTestPayment(lease.Id, lease.TenantId, lease.LandlordId);
+        failed.IdempotencyKey = $"rent_{lease.Id}_{lease.TenantId}_2026-02";
+        failed.CreatedAt = month.AddMonths(-1);
+        var paid = CreateTestPayment(lease.Id, lease.TenantId, lease.LandlordId, PaymentStatus.Succeeded, stripePiId: "pi_march");
+        paid.IdempotencyKey = $"rent_{lease.Id}_{lease.TenantId}_2026-03";
+        db.AddRange(failed, paid, CreateTestPaymentMethod(lease.TenantId));
+        await db.SaveChangesAsync();
+        _stripeAccountMock.Setup(s => s.GetAccountForPropertyAsync(lease.PropertyId))
+            .ReturnsAsync(new StripeAccountDto(Guid.NewGuid(), lease.LandlordId, lease.PropertyId,
+                "acct_test", true, true, true, true, DateTime.UtcNow));
+        _userServiceMock.Setup(u => u.GetProfileAsync(lease.TenantId))
+            .ReturnsAsync(new User { Id = lease.TenantId, StripeCustomerId = "cus_test" });
+
+        service.SetCreateFunc((options, _) =>
+        {
+            Assert.Equal(85000, options.Amount);
+            return Task.FromResult(CreateSucceededPaymentIntent());
+        });
+        var retry = await service.RetryMonthlyRentPaymentAsync(lease.Id, lease.TenantId, failed.Id);
+        Assert.Equal("2026-02", retry!.BillingPeriod);
+        Assert.Equal(850m, retry.Amount);
+        Assert.Null(retry.PlatformFee);
+    }
+
     // ===== Helper methods =====
 
     private static Lease CreateTestLease(Guid? tenantId = null, Guid? landlordId = null)

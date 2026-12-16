@@ -167,6 +167,9 @@ public static class AdminLeasingEndpoints
                             d.ReviewedAt, d.ReviewedBy, d.ReviewReference
                         }).ToList(),
                     x.RequiresServiceActivation, x.ServiceTermsVersion, x.ServiceAcceptedAt, x.ServicePaidAt, x.ManagementEndedAt,
+                    ActivationCreditReserved = db.Payments.Where(p => p.LeaseId == x.Id && p.Type == PaymentType.MonthlyRent &&
+                        (p.Status == PaymentStatus.Processing || p.Status == PaymentStatus.Pending))
+                        .Sum(p => (decimal?)p.ActivationDiscount) ?? 0m,
                     ActivationCreditUsed = db.Payments.Where(p => p.LeaseId == x.Id && p.Type == PaymentType.MonthlyRent &&
                         (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded))
                         .Sum(p => (decimal?)p.ActivationDiscount) ?? 0m,
@@ -446,11 +449,13 @@ public static class AdminLeasingEndpoints
         // ===== Payments =====
         var payments = app.MapGroup("/api/admin/payments");
 
-        payments.MapGet("/", async ([FromQuery] string? status, [FromQuery] Guid? partyId, [FromQuery] int page, [FromQuery] int pageSize, LeasingDbContext db) =>
+        payments.MapGet("/", async ([FromQuery] string? status, [FromQuery] Guid? partyId, [FromQuery] Guid? leaseId, [FromQuery] int page, [FromQuery] int pageSize, LeasingDbContext db) =>
         {
             page = page < 1 ? 1 : page;
             pageSize = pageSize < 1 ? 25 : (pageSize > 200 ? 200 : pageSize);
             var query = db.Payments.AsNoTracking().AsQueryable();
+            if (leaseId.HasValue) query = query.Where(p => p.LeaseId == leaseId.Value);
+            if (status == "review") query = query.Where(p => p.RequiresReconciliation);
             if (!string.IsNullOrWhiteSpace(status) && Enum.TryParse<TrustRent.Modules.Leasing.Models.PaymentStatus>(status, true, out var s))
                 query = query.Where(p => p.Status == s);
             if (partyId.HasValue)
@@ -458,7 +463,7 @@ public static class AdminLeasingEndpoints
             var total = await query.CountAsync();
             var items = await query.OrderByDescending(p => p.CreatedAt)
                 .Skip((page - 1) * pageSize).Take(pageSize)
-                .Select(p => new { p.Id, p.LeaseId, p.TenantId, p.LandlordId, p.Type, p.Amount, p.Status, p.CreatedAt, p.PaidAt, p.StripePaymentIntentId })
+                .Select(p => new { p.Id, p.LeaseId, p.TenantId, p.LandlordId, p.Type, p.Amount, p.Status, p.CreatedAt, p.PaidAt, p.StripePaymentIntentId, p.RequiresReconciliation, p.DisputeStatus, p.RefundedAmount, p.RetryAttempt })
                 .ToListAsync();
             return Results.Ok(new { items, page, pageSize, totalCount = total });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsRead));
@@ -469,14 +474,16 @@ public static class AdminLeasingEndpoints
             var thirtyDaysAgo = DateTime.UtcNow.AddDays(-30);
 
             var succeededCount = await db.Payments
-                .Where(p => p.Type == PaymentType.MonthlyRent && p.Status == PaymentStatus.Succeeded && p.PaidAt >= thirtyDaysAgo)
+                .Where(p => p.Type == PaymentType.MonthlyRent &&
+                    (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded) && p.PaidAt >= thirtyDaysAgo)
                 .CountAsync();
             var failedCount = await db.Payments
                 .Where(p => p.Type == PaymentType.MonthlyRent && p.Status == PaymentStatus.Failed && p.CreatedAt >= thirtyDaysAgo)
                 .CountAsync();
             var totalCollected30d = await db.Payments
-                .Where(p => p.Type == PaymentType.MonthlyRent && p.Status == PaymentStatus.Succeeded && p.PaidAt >= thirtyDaysAgo)
-                .SumAsync(p => (decimal?)p.Amount) ?? 0;
+                .Where(p => p.Type == PaymentType.MonthlyRent &&
+                    (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded) && p.PaidAt >= thirtyDaysAgo)
+                .SumAsync(p => (decimal?)(p.Amount - p.RefundedAmount)) ?? 0;
             var totalPending = await db.Payments
                 .Where(p => p.Type == PaymentType.MonthlyRent && (p.Status == PaymentStatus.Pending || p.Status == PaymentStatus.Processing))
                 .CountAsync();
@@ -526,6 +533,11 @@ public static class AdminLeasingEndpoints
                 payment.StripePaymentIntentId,
                 payment.Type,
                 payment.Amount,
+                payment.ActivationDiscount, payment.DepositAmount, payment.AdvanceRentAmount,
+                payment.RefundedAmount, payment.FeeRefunded, payment.TransferReversed, payment.StripeTransferId,
+                payment.DisputedAmount, payment.DisputeDebits, payment.DisputeStatus, payment.RequiresReconciliation,
+                BillingPeriodStart = payment.Type == PaymentType.MonthlyRent ? (DateTime?)periodStart : null,
+                BillingPeriodEnd = payment.Type == PaymentType.MonthlyRent ? (DateTime?)periodStart.AddMonths(1).AddDays(-1) : null,
                 payment.PlatformFee,
                 payment.LandlordAmount,
                 payment.RentAmount,

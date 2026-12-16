@@ -794,7 +794,12 @@ public partial class StripePaymentService : IStripePaymentService
             throw new UnauthorizedAccessException("Sem permissão para ver este pagamento.");
 
         // Tenants must not see the platform fee / landlord net; landlords keep them.
-        return MapPaymentToDto(payment, includeFee: payment.LandlordId == userId);
+        return MapPaymentToDto(payment, includeFee: payment.LandlordId == userId) with
+        {
+            IsPayer = payment.TenantId == userId,
+            CollectionHeld = payment.Type == PaymentType.MonthlyRent && await RentDisputePolicy.HeldPaymentAsync(_db, payment),
+            Voluntary = payment.IdempotencyKey?.EndsWith("_voluntary") == true
+        };
     }
 
     public async Task<string?> GetPaymentClientSecretAsync(Guid paymentId, Guid userId)
@@ -856,13 +861,14 @@ public partial class StripePaymentService : IStripePaymentService
         var includeFee = lease.LandlordId == userId;
         return payments.Select(p => MapPaymentToDto(p, includeFee) with
         {
+            IsPayer = p.TenantId == userId,
             CollectionHeld = fullLease != null && p.Type == PaymentType.MonthlyRent &&
                 RentDisputePolicy.Held(fullLease, RentSchedule.DueDate(fullLease, RentSchedule.BillingPeriod(p))),
             Voluntary = p.IdempotencyKey?.EndsWith("_voluntary") == true
         });
     }
 
-    public async Task<PaymentDto?> RetryMonthlyRentPaymentAsync(Guid leaseId, Guid userId)
+    public async Task<PaymentDto?> RetryMonthlyRentPaymentAsync(Guid leaseId, Guid userId, Guid? paymentId = null)
     {
         var lease = await _db.Leases.FirstOrDefaultAsync(l => l.Id == leaseId)
             ?? throw new InvalidOperationException("Lease não encontrado.");
@@ -872,14 +878,14 @@ public partial class StripePaymentService : IStripePaymentService
 
         if (lease.Status == LeaseStatus.ManagementEnded || lease.ManagementEndedAt != null) return null;
 
-        // Find the most recent MonthlyRent payment for this lease + tenant
-        var recentPayment = await _db.Payments
-            .Where(p => p.LeaseId == leaseId && p.TenantId == userId && p.Type == PaymentType.MonthlyRent)
-            .OrderByDescending(p => p.CreatedAt)
-            .FirstOrDefaultAsync();
+        // Preserve the selected month even if a newer period has already been paid.
+        var attempts = await _db.Payments.Where(p => p.LeaseId == leaseId && p.TenantId == userId &&
+                p.Type == PaymentType.MonthlyRent)
+            .OrderByDescending(p => p.CreatedAt).ToListAsync();
+        var selected = paymentId.HasValue ? attempts.FirstOrDefault(p => p.Id == paymentId) : attempts.FirstOrDefault();
+        if (selected == null) return null;
+        var recentPayment = attempts.First(p => RentSchedule.BillingPeriod(p) == RentSchedule.BillingPeriod(selected));
 
-        if (recentPayment == null)
-            return null; // No payment to retry
 
         if (await RentDisputePolicy.HeldPaymentAsync(_db, recentPayment))
             throw new InvalidOperationException("Cobrança suspensa. Consulta a contestação no arrendamento.");
@@ -1709,7 +1715,11 @@ public partial class StripePaymentService : IStripePaymentService
         p.StripePaymentIntentId, p.RetryAttempt, p.UpdatedAt,
         // Derive billing period from CreatedAt (yyyy-MM format) for monthly rent;
         // for initial payments, use the full date as there's no billing period concept.
-        p.Type == PaymentType.MonthlyRent ? RentSchedule.BillingPeriod(p).ToString("yyyy-MM") : null
+        p.Type == PaymentType.MonthlyRent ? RentSchedule.BillingPeriod(p).ToString("yyyy-MM") : null,
+        ActivationDiscount: includeFee ? p.ActivationDiscount : null,
+        RefundedAmount: p.RefundedAmount, FeeRefunded: includeFee ? p.FeeRefunded : null,
+        TransferReversed: includeFee ? p.TransferReversed : null, DisputeStatus: p.DisputeStatus,
+        DisputedAmount: p.DisputedAmount, RequiresReconciliation: p.RequiresReconciliation
     );
 
     private static TenantPaymentMethodDto MapPaymentMethodToDto(TenantPaymentMethod m) => new(
