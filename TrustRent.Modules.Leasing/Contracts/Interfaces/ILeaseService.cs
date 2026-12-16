@@ -9,10 +9,6 @@ public interface ILeaseService
     Task<LeaseDto> CompleteServiceActivationAsync(Guid leaseId, string? verifiedIntentId);
     Task<LeaseDto> CounterProposeStartDateAsync(Guid leaseId, Guid userId, ConfirmLeaseStartDateDto dto);
     Task<LeaseDto> ConfirmLeaseStartDateAsync(Guid leaseId, Guid userId, ConfirmLeaseStartDateDto dto);
-    Task<LeaseDto> UploadSignedContractAsync(Guid leaseId, Guid userId, byte[] pdfBytes, string originalFileName);
-    Task<byte[]?> GetLandlordSignedContractAsync(Guid leaseId, Guid userId);
-    Task<LeaseDto> RequestSignatureAsync(Guid leaseId, Guid userId, RequestLeaseSignatureDto dto);
-    Task<LeaseDto> ConfirmSignatureAsync(Guid leaseId, Guid userId, ConfirmLeaseSignatureDto dto);
     Task<LeaseDto> AcceptLeaseTermsAsync(Guid leaseId, Guid userId, AcceptLeaseTermsDto dto);
     Task<LeaseDto?> GetLeaseByIdAsync(Guid leaseId, Guid userId);
     Task<LeaseDto?> GetLeaseByApplicationIdAsync(Guid applicationId, Guid userId);

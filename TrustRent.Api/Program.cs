@@ -249,28 +249,13 @@ builder.Services.AddSingleton<TrustRent.Modules.Leasing.Contracts.Interfaces.ISi
 {
     var config = sp.GetRequiredService<IConfiguration>();
 
-    if (esigProvider == "Documenso")
-    {
-        var documensoLogger = sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<TrustRent.Modules.Leasing.Services.DocumensoSigningProvider>>();
-        return new TrustRent.Modules.Leasing.Services.DocumensoSigningProvider(
-            config["ElectronicSignature:Documenso:BaseUrl"]!,
-            config["ElectronicSignature:Documenso:ApiKey"]!,
-            documensoLogger);
-    }
-
-    if (esigProvider == "DocuSeal")
-    {
-        var httpClientFactory = sp.GetRequiredService<IHttpClientFactory>();
-        var logger = sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<TrustRent.Modules.Leasing.Services.DocuSealSigningProvider>>();
-        return new TrustRent.Modules.Leasing.Services.DocuSealSigningProvider(
-            config["ElectronicSignature:DocuSeal:BaseUrl"]!,
-            config["ElectronicSignature:DocuSeal:ApiKey"]!,
-            config.GetValue<bool>("ElectronicSignature:DocuSeal:QesEnabled"),
-            httpClientFactory.CreateClient(),
-            logger);
-    }
-
-    throw new InvalidOperationException($"Unknown signing provider: {esigProvider}");
+    if (esigProvider != "Documenso")
+        throw new InvalidOperationException("ElectronicSignature:Provider must be Documenso.");
+    var logger = sp.GetRequiredService<ILogger<TrustRent.Modules.Leasing.Services.DocumensoSigningProvider>>();
+    return new TrustRent.Modules.Leasing.Services.DocumensoSigningProvider(
+        config["ElectronicSignature:Documenso:BaseUrl"]!,
+        config["ElectronicSignature:Documenso:ApiKey"]!,
+        logger);
 });
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.ISigningProviderService, TrustRent.Modules.Leasing.Services.SigningProviderService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.DocumentSigningPinService>();

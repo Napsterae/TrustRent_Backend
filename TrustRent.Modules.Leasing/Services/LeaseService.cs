@@ -25,7 +25,6 @@ public class LeaseService : ILeaseService
     private readonly ICatalogAccessService _catalogAccess;
     private readonly INotificationService _notificationService;
     private readonly IContractGenerationService _contractGenerationService;
-    private readonly ISignedPdfVerificationService _signedPdfVerification;
     private readonly IUserService _userService;
     private readonly ICommunicationContentService _communicationContentService;
     private readonly IEmailService _emailService;
@@ -38,7 +37,6 @@ public class LeaseService : ILeaseService
         ICatalogAccessService catalogAccess,
         INotificationService notificationService,
         IContractGenerationService contractGenerationService,
-        ISignedPdfVerificationService signedPdfVerification,
         IUserService userService,
         ICommunicationContentService communicationContentService,
         IEmailService emailService,
@@ -52,7 +50,6 @@ public class LeaseService : ILeaseService
         _catalogAccess = catalogAccess;
         _notificationService = notificationService;
         _contractGenerationService = contractGenerationService;
-        _signedPdfVerification = signedPdfVerification;
         _userService = userService;
         _communicationContentService = communicationContentService;
         _emailService = emailService;
@@ -434,13 +431,6 @@ public class LeaseService : ILeaseService
         return lease.ToDto();
     }
 
-    // Older clients must never advance a contract using the retired CMD simulator.
-    public Task<LeaseDto> RequestSignatureAsync(Guid leaseId, Guid userId, RequestLeaseSignatureDto dto)
-        => throw new InvalidOperationException("Usa a assinatura integrada ou envia o PDF assinado.");
-
-    public Task<LeaseDto> ConfirmSignatureAsync(Guid leaseId, Guid userId, ConfirmLeaseSignatureDto dto)
-        => throw new InvalidOperationException("Usa a assinatura integrada ou envia o PDF assinado.");
-
     public async Task<LeaseDto> AcceptLeaseTermsAsync(Guid leaseId, Guid userId, AcceptLeaseTermsDto dto)
     {
         using var activity = Telemetry.Source.StartActivity("LeaseStateTransition");
@@ -750,154 +740,6 @@ public class LeaseService : ILeaseService
 
         return leases.Select(l => l.ToDto());
     }
-
-    // ---- Upload Sequencial de PDF Assinado ----
-
-    public async Task<LeaseDto> UploadSignedContractAsync(Guid leaseId, Guid userId, byte[] pdfBytes, string originalFileName)
-    {
-        var lease = await _context.Leases
-            .Include(l => l.History)
-            .Include(l => l.Signatures)
-            .FirstOrDefaultAsync(l => l.Id == leaseId)
-            ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
-
-        if (!IsLeaseParty(lease, userId))
-            throw new UnauthorizedAccessException("Sem permissão para fazer upload neste arrendamento.");
-
-        var now = DateTime.UtcNow;
-
-        if (lease.ExternalSigningRequestId != null)
-            throw new InvalidOperationException("Já existe uma assinatura integrada em curso.");
-        if (lease.ContractType != "Official")
-            throw new InvalidOperationException("A gestão sem minuta não admite assinaturas.");
-        var expectedRole = GetExpectedUploadRole(lease.Status)
-            ?? throw new InvalidOperationException($"Este arrendamento não está numa fase de upload de assinatura (estado atual: {lease.Status}).");
-        var signature = lease.Signatures
-            .Where(s => !s.Signed)
-            .OrderBy(s => s.SequenceOrder)
-            .FirstOrDefault()
-            ?? throw new InvalidOperationException("Todas as partes já assinaram este contrato.");
-
-        if (signature.Role != expectedRole || signature.UserId != userId)
-            throw new UnauthorizedAccessException("Este contrato tem de ser assinado pela próxima parte definida na sequência.");
-
-        var expectedSignatureCount = signature.SequenceOrder;
-        var verification = await _signedPdfVerification.VerifySignaturesAsync(pdfBytes, expectedSignatureCount);
-        if (!verification.IsValid)
-            throw new InvalidOperationException($"O documento não contém as assinaturas esperadas. {verification.ErrorMessage}");
-
-        if (verification.SignatureCount != expectedSignatureCount || verification.Signatures.Count != expectedSignatureCount ||
-            verification.SignedRevisionHashes.Count != expectedSignatureCount ||
-            verification.Signatures.Any(s => !s.IsIntact || !s.IsCertChainValid || string.IsNullOrEmpty(s.Fingerprint)) ||
-            verification.Signatures.Select(s => s.Fingerprint).Distinct().Count() != expectedSignatureCount)
-            throw new InvalidOperationException("Cada interveniente deve acrescentar apenas a sua assinatura digital.");
-        var previous = await GenerateContractAsync(leaseId, userId);
-        ContractEvidence.RequireSameContract(previous, pdfBytes, incremental: true);
-        foreach (var earlier in lease.Signatures.Where(s => s.Signed))
-            if (earlier.SignedFileHash != verification.SignedRevisionHashes.ElementAtOrDefault(earlier.SequenceOrder - 1))
-                throw new InvalidOperationException("Não foi possível confirmar as assinaturas anteriores.");
-        var signer = verification.Signatures[^1];
-        var expectedName = signature.Role == LeaseSignatoryRole.Guarantor && lease.GuarantorUserId == null
-            ? (await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId))?.GuarantorGuestName
-            : (await _userService.GetProfileDtoAsync(userId))?.Name;
-        if (string.IsNullOrWhiteSpace(expectedName) || !StringComparer.OrdinalIgnoreCase.Equals(expectedName.Trim(), signer.SignerName.Trim()))
-            throw new InvalidOperationException("O nome do certificado não corresponde ao signatário esperado.");
-
-        var signedFileHash = ContractEvidence.Hash(pdfBytes);
-        var certSubject = signer.CertificateSubject;
-        var path = await ContractEvidence.SaveAsync(_configuration?["Storage:ContractPath"], leaseId, pdfBytes);
-        lease.BillingVersion = Guid.NewGuid();
-        lease.SignatureProvider = null;
-        signature.Signed = true;
-        signature.SignedAt = now;
-        signature.SignedFilePath = path;
-        signature.SignedFileHash = signedFileHash;
-        signature.CertificateSha256 = signer.Fingerprint;
-        signature.SignatureCertSubject = certSubject;
-        signature.SignatureVerified = true;
-        signature.UpdatedAt = now;
-
-        if (signature.Role == LeaseSignatoryRole.Landlord)
-        {
-            lease.LandlordSignedFilePath = path;
-            lease.LandlordSignedFileHash = signedFileHash;
-            lease.LandlordSigned = true;
-            lease.LandlordSignedAt = now;
-            lease.LandlordSignatureVerified = true;
-            lease.LandlordSignatureCertSubject = certSubject;
-        }
-        else if (signature.Role == LeaseSignatoryRole.Tenant)
-        {
-            lease.TenantSignedFilePath = path;
-            lease.TenantSigned = true;
-            lease.TenantSignedAt = now;
-            lease.TenantSignatureVerified = true;
-            lease.TenantSignatureCertSubject = certSubject;
-        }
-
-        lease.OriginalContractPath ??= lease.ContractFilePath;
-        lease.ContractFilePath = path;
-        lease.UpdatedAt = now;
-        lease.History.Add(new LeaseHistory
-        {
-            LeaseId = lease.Id,
-            ActorId = userId,
-            Action = "ContractUploaded",
-            Message = $"{signature.Role} fez upload do contrato assinado. Cert: {certSubject}"
-        });
-
-        var nextSignature = GetNextPendingSignature(lease);
-        if (nextSignature == null)
-        {
-            await ActivateLeaseAsync(lease);
-        }
-        else
-        {
-            lease.Status = GetPendingUploadStatus(nextSignature.Role);
-            await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.ContractPendingSignature, userId,
-                "Contrato Parcialmente Assinado",
-                $"Aguarda assinatura de {nextSignature.Role}.");
-
-            await NotifySignaturePendingAsync(lease, nextSignature,
-                "A parte anterior assinou o contrato. Descarrega, assina com a tua Chave Móvel Digital e faz upload.");
-        }
-
-        await _context.SaveChangesAsync();
-        return lease.ToDto();
-    }
-
-    public async Task<byte[]?> GetLandlordSignedContractAsync(Guid leaseId, Guid userId)
-    {
-        var lease = await _context.Leases.FirstOrDefaultAsync(l => l.Id == leaseId);
-        if (lease == null) return null;
-        if (userId != lease.TenantId && userId != lease.LandlordId)
-            throw new UnauthorizedAccessException("Sem permissão.");
-        if (string.IsNullOrEmpty(lease.LandlordSignedFilePath) || !File.Exists(lease.LandlordSignedFilePath))
-            return null;
-        var bytes = await File.ReadAllBytesAsync(lease.LandlordSignedFilePath);
-        ContractEvidence.RequireHash(bytes, lease.LandlordSignedFileHash);
-        return bytes;
-    }
-
-    private static LeaseSignatoryRole? GetExpectedUploadRole(LeaseStatus status)
-        => status switch
-        {
-            LeaseStatus.PendingLandlordSignature => LeaseSignatoryRole.Landlord,
-            LeaseStatus.PendingTenantSignature => LeaseSignatoryRole.Tenant,
-            LeaseStatus.PendingCoTenantSignature => LeaseSignatoryRole.CoTenant,
-            LeaseStatus.PendingGuarantorSignature => LeaseSignatoryRole.Guarantor,
-            _ => null
-        };
-
-    private static LeaseStatus GetPendingUploadStatus(LeaseSignatoryRole role)
-        => role switch
-        {
-            LeaseSignatoryRole.Landlord => LeaseStatus.PendingLandlordSignature,
-            LeaseSignatoryRole.Tenant => LeaseStatus.PendingTenantSignature,
-            LeaseSignatoryRole.CoTenant => LeaseStatus.PendingCoTenantSignature,
-            LeaseSignatoryRole.Guarantor => LeaseStatus.PendingGuarantorSignature,
-            _ => LeaseStatus.PendingTenantSignature
-        };
 
     private static LeaseSignature? GetNextPendingSignature(Lease lease)
         => lease.Signatures

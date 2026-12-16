@@ -28,7 +28,7 @@
 
 ### 📄 Arrendamento (Leasing)
 - Ciclo de vida completo do contrato: criação → assinatura → ativo → renovação/rescisão
-- Assinatura digital via Chave Móvel Digital (CMD)
+- Assinatura eletrónica no [Documenso](local-documenso/README.md), com validação da versão, dos intervenientes e do selo do PDF
 - Registo AT: validação do documento de registo nas Finanças por Gemini AI (NIF + nome do senhorio)
 - Notificações de renovação com prazos legais (NRAU)
 - Denúncia antecipada e atualização de renda (coeficiente INE)
@@ -255,7 +255,7 @@ Use este modo para qualquer deploy público — incluindo ambientes de "teste em
 - [ ] `appsettings.Production.json` com chaves reais (não as `COLOCA_AQUI`)
 - [ ] Stripe em modo **live** (`sk_live_…`, `pk_live_…`, webhook live)
 - [ ] `JwtSettings:Secret` aleatório forte (≥ 32 chars), **diferente** do de Development
-- [ ] CMD `MockEnabled = false` em produção
+- [ ] Documenso com HTTPS, segredo de webhook, impressão digital SHA-256 do certificado e teste do PDF final
 - [ ] HTTPS obrigatório (cert válido)
 - [ ] Smoke-test: cada endpoint `/simulate-*` devolve 404
 - [ ] Connection string a apontar para a BD de produção

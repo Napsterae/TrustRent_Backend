@@ -94,35 +94,6 @@ public static partial class LeaseEndpoints
             catch (FileNotFoundException) { return Results.NotFound("O documento não está disponível."); }
         });
 
-        guest.MapPost("/request-signature", async (string token, [FromBody] RequestLeaseSignatureDto dto, IGuarantorService guarantorService, ILeaseService leaseService) =>
-        {
-            try
-            {
-                var guarantor = await guarantorService.GetByGuestTokenAsync(token);
-                var lease = await leaseService.GetLeaseByApplicationIdAsync(guarantor.ApplicationId, guarantor.Id);
-                if (lease is null) return Results.NotFound();
-                return Results.Ok(await leaseService.RequestSignatureAsync(lease.Id, guarantor.Id, dto));
-            }
-            catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
-            catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-            catch (ArgumentException e) { return Results.BadRequest(e.Message); }
-        });
-
-        guest.MapPost("/confirm-signature", async (string token, [FromBody] ConfirmLeaseSignatureDto dto, IGuarantorService guarantorService, ILeaseService leaseService) =>
-        {
-            try
-            {
-                var guarantor = await guarantorService.GetByGuestTokenAsync(token);
-                var lease = await leaseService.GetLeaseByApplicationIdAsync(guarantor.ApplicationId, guarantor.Id);
-                if (lease is null) return Results.NotFound();
-                return Results.Ok(await leaseService.ConfirmSignatureAsync(lease.Id, guarantor.Id, dto));
-            }
-            catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
-            catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-        });
-
         guest.MapPost("/accept-terms", async (string token, [FromBody] AcceptLeaseTermsDto dto, IGuarantorService guarantorService, ILeaseService leaseService) =>
         {
             try
@@ -137,28 +108,6 @@ public static partial class LeaseEndpoints
             catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
             catch (ArgumentException e) { return Results.BadRequest(e.Message); }
         });
-
-        guest.MapPost("/upload-signed-contract", async (string token, HttpRequest request, IGuarantorService guarantorService, ILeaseService leaseService) =>
-        {
-            if (!request.HasFormContentType) return Results.BadRequest("Enviar ficheiro como multipart/form-data.");
-            var form = await request.ReadFormAsync();
-            var file = form.Files.GetFile("file");
-            if (file is null || file.Length == 0) return Results.BadRequest("Ficheiro PDF não recebido.");
-            if (!file.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) return Results.BadRequest("Apenas ficheiros PDF são aceites.");
-            if (file.Length > 50 * 1024 * 1024) return Results.BadRequest("O ficheiro excede o tamanho máximo permitido (50 MB).");
-            try
-            {
-                var guarantor = await guarantorService.GetByGuestTokenAsync(token);
-                var lease = await leaseService.GetLeaseByApplicationIdAsync(guarantor.ApplicationId, guarantor.Id);
-                if (lease is null) return Results.NotFound();
-                using var ms = new MemoryStream();
-                await file.CopyToAsync(ms);
-                return Results.Ok(await leaseService.UploadSignedContractAsync(lease.Id, guarantor.Id, ms.ToArray(), file.FileName));
-            }
-            catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
-            catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-        }).DisableAntiforgery();
 
         // POST /api/leases/applications/{applicationId}/initiate
         group.MapPost("/applications/{applicationId:guid}/initiate",
@@ -246,39 +195,6 @@ public static partial class LeaseEndpoints
                 catch (ArgumentException e) { return Results.BadRequest(e.Message); }
             }).RequireAuthorization();
 
-        // POST /api/leases/{leaseId}/request-signature
-        group.MapPost("/{leaseId:guid}/request-signature",
-            async (Guid leaseId, [FromBody] RequestLeaseSignatureDto dto,
-                   ILeaseService service, ClaimsPrincipal user) =>
-            {
-                if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
-                try
-                {
-                    var lease = await service.RequestSignatureAsync(leaseId, userId, dto);
-                    return Results.Ok(lease);
-                }
-                catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-                catch (UnauthorizedAccessException) { return Results.Forbid(); }
-                catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-                catch (ArgumentException e) { return Results.BadRequest(e.Message); }
-            }).RequireAuthorization();
-
-        // POST /api/leases/{leaseId}/confirm-signature
-        group.MapPost("/{leaseId:guid}/confirm-signature",
-            async (Guid leaseId, [FromBody] ConfirmLeaseSignatureDto dto,
-                   ILeaseService service, ClaimsPrincipal user) =>
-            {
-                if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
-                try
-                {
-                    var lease = await service.ConfirmSignatureAsync(leaseId, userId, dto);
-                    return Results.Ok(lease);
-                }
-                catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-                catch (UnauthorizedAccessException) { return Results.Forbid(); }
-                catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-            }).RequireAuthorization();
-
         // POST /api/leases/{leaseId}/accept-terms
         group.MapPost("/{leaseId:guid}/accept-terms",
             async (Guid leaseId, [FromBody] AcceptLeaseTermsDto dto,
@@ -323,45 +239,6 @@ public static partial class LeaseEndpoints
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
                 catch (FileNotFoundException) { return Results.NotFound("O documento não está disponível."); }
-            }).RequireAuthorization();
-
-        // POST /api/leases/{leaseId}/upload-signed-contract  (multipart/form-data)
-        group.MapPost("/{leaseId:guid}/upload-signed-contract",
-            async (Guid leaseId, HttpRequest request, ILeaseService service, ClaimsPrincipal user) =>
-            {
-                if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
-                if (!request.HasFormContentType) return Results.BadRequest("Enviar ficheiro como multipart/form-data.");
-                var form = await request.ReadFormAsync();
-                var file = form.Files.GetFile("file");
-                if (file is null || file.Length == 0) return Results.BadRequest("Ficheiro PDF não recebido.");
-                if (!file.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
-                    return Results.BadRequest("Apenas ficheiros PDF são aceites.");
-                if (file.Length > 50 * 1024 * 1024) // 50MB limit
-                    return Results.BadRequest("O ficheiro excede o tamanho máximo permitido (50 MB).");
-                try
-                {
-                    using var ms = new MemoryStream();
-                    await file.CopyToAsync(ms);
-                    var lease = await service.UploadSignedContractAsync(leaseId, userId, ms.ToArray(), file.FileName);
-                    return Results.Ok(lease);
-                }
-                catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-                catch (UnauthorizedAccessException e) { return Results.BadRequest(e.Message); }
-                catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-            }).RequireAuthorization().DisableAntiforgery();
-
-        // GET /api/leases/{leaseId}/landlord-signed-contract
-        group.MapGet("/{leaseId:guid}/landlord-signed-contract",
-            async (Guid leaseId, ILeaseService service, ClaimsPrincipal user) =>
-            {
-                if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
-                try
-                {
-                    var bytes = await service.GetLandlordSignedContractAsync(leaseId, userId);
-                    if (bytes is null) return Results.NotFound("O contrato assinado pelo proprietário ainda não está disponível.");
-                    return Results.File(bytes, "application/pdf", $"contrato_assinado_proprietario_{leaseId}.pdf");
-                }
-                catch (UnauthorizedAccessException) { return Results.Forbid(); }
             }).RequireAuthorization();
 
         group.MapPost("/{leaseId:guid}/end-management",
@@ -1550,6 +1427,8 @@ public static partial class LeaseEndpoints
                     return Results.Unauthorized();
                 try
                 {
+                    if (body.ConsentVersion != SigningProviderService.ConsentVersion)
+                        return Results.BadRequest(new { error = "Confirma a utilização de assinatura eletrónica nesta versão da aplicação." });
                     var valid = await pinSvc.VerifyPinAsync(userId, leaseId, body.Code);
                     if (!valid)
                         return Results.BadRequest(new { error = "Código inválido ou expirado." });
@@ -1580,6 +1459,8 @@ public static partial class LeaseEndpoints
             try
             {
                 var (leaseId, recordId, _) = await GuestSignerAsync(token, guarantors, db);
+                if (body.ConsentVersion != SigningProviderService.ConsentVersion)
+                    return Results.BadRequest(new { error = "Confirma a utilização de assinatura eletrónica nesta versão da aplicação." });
                 if (!await pins.VerifyPinAsync(recordId, leaseId, body.Code))
                     return Results.BadRequest(new { error = "Código inválido ou expirado." });
                 return Results.Ok(await signing.InitiateEmbeddedSigningAsync(leaseId, recordId));
@@ -1616,8 +1497,6 @@ public static partial class LeaseEndpoints
     {
         app.MapPost("/api/leases/signature-webhook/documenso",
             (HttpContext ctx, ISigningProviderService svc) => HandleSigningEventAsync(ctx, svc, "Documenso", "X-Documenso-Secret"));
-        app.MapPost("/api/leases/signature-webhook/docuseal",
-            (HttpContext ctx, ISigningProviderService svc) => HandleSigningEventAsync(ctx, svc, "DocuSeal", "X-Docuseal-Signature"));
     }
 
     private static async Task<IResult> HandleSigningEventAsync(HttpContext ctx, ISigningProviderService svc,
@@ -1660,7 +1539,7 @@ public static partial class LeaseEndpoints
         return (lease.Id, guest.Id, guest.GuestEmail);
     }
 
-    public record VerifyPinRequest(string Code);
+    public record VerifyPinRequest(string Code, string? ConsentVersion = null);
 
     public record CureBreachResolutionDto(string? Note);
 

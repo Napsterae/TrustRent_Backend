@@ -122,8 +122,8 @@ public class Lease
     public string? ContractFileHash { get; set; }
     public string? LandlordSignedFileHash { get; set; }
 
-    // Embedded signing (Documenso / DocuSeal)
-    public string? SignatureProvider { get; set; }        // "Documenso" | "DocuSeal" | null (legacy)
+    // Embedded signing (Documenso)
+    public string? SignatureProvider { get; set; }        // "Documenso" or a historical provider
     public string? ExternalSigningRequestId { get; set; }  // provider's document/submission ID
 
     // Estado

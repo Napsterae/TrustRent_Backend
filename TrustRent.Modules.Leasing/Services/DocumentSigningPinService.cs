@@ -21,9 +21,8 @@ public class DocumentSigningPinService
 
     private readonly IdentityDbContext _identityDb;
     private readonly IUserRepository _userRepository;
-    private readonly IUserService _userService;
     private readonly ITelegramMessagingPlatformService? _telegramMessagingPlatformService;
-    private readonly IWhatsAppCodeService? _whatsAppCodeService;
+    private readonly IWhatsAppService? _whatsAppService;
     private readonly ICommunicationContentService _communicationContentService;
     private readonly IEmailService _emailService;
     private readonly IConfiguration _config;
@@ -32,23 +31,21 @@ public class DocumentSigningPinService
     public DocumentSigningPinService(
         IdentityDbContext identityDb,
         IUserRepository userRepository,
-        IUserService userService,
         ICommunicationContentService communicationContentService,
         IEmailService emailService,
         IConfiguration config,
         ILogger<DocumentSigningPinService> logger,
         ITelegramMessagingPlatformService? telegramMessagingPlatformService = null,
-        IWhatsAppCodeService? whatsAppCodeService = null)
+        IWhatsAppService? whatsAppService = null)
     {
         _identityDb = identityDb;
         _userRepository = userRepository;
-        _userService = userService;
         _communicationContentService = communicationContentService;
         _emailService = emailService;
         _config = config;
         _logger = logger;
         _telegramMessagingPlatformService = telegramMessagingPlatformService;
-        _whatsAppCodeService = whatsAppCodeService;
+        _whatsAppService = whatsAppService;
     }
 
     /// <summary>
@@ -134,10 +131,10 @@ public class DocumentSigningPinService
 
                 if (platform == PhoneContactPlatforms.WhatsApp)
                 {
-                    if (_whatsAppCodeService == null)
+                    if (_whatsAppService == null)
                         throw new InvalidOperationException("O serviço de envio por WhatsApp não está disponível.");
 
-                    await _whatsAppCodeService.SendLoginCodeAsync(phoneNumber, null, null);
+                    await _whatsAppService.SendLoginCodeAsync(phoneNumber, code);
                     return new PinSentResult("whatsapp");
                 }
             }
@@ -188,6 +185,24 @@ public class DocumentSigningPinService
 
         if (storedCode == null || storedCode.ExpiresAt <= now)
             return false;
+
+        // Consume once even when two API instances receive a verification concurrently.
+        if (_identityDb.Database.IsRelational())
+        {
+            var pending = _identityDb.WhatsAppOneTimeCodes.Where(c => c.Id == storedCode.Id &&
+                c.VerifiedAt == null && c.InvalidatedAt == null && c.ExpiresAt > now && c.AttemptCount < MaxAttempts);
+            if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(storedCode.CodeHash),
+                Convert.FromHexString(HashCode(userId.ToString(), SigningPurpose(leaseId), sanitizedCode))))
+            {
+                await pending.ExecuteUpdateAsync(update => update
+                    .SetProperty(c => c.AttemptCount, c => c.AttemptCount + 1)
+                    .SetProperty(c => c.InvalidatedAt, c => c.AttemptCount >= MaxAttempts - 1 ? now : (DateTime?)null));
+                return false;
+            }
+            return await pending.ExecuteUpdateAsync(update => update
+                .SetProperty(c => c.AttemptCount, c => c.AttemptCount + 1)
+                .SetProperty(c => c.VerifiedAt, now)) == 1;
+        }
 
         storedCode.AttemptCount++;
 

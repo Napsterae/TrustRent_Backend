@@ -150,7 +150,7 @@ public class RentalActivationFlowTests
             It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new RenderedEmailTemplateContent(
                 "test", "test", "1", "test", "test", null, false, new Dictionary<string, string>()));
         var leases = new LeaseService(db, bridge, notifications, documents,
-            Mock.Of<ISignedPdfVerificationService>(), users.Object, content.Object, email, jobs);
+            users.Object, content.Object, email, jobs);
         var start = DateTime.UtcNow.Date.AddDays(15);
         var proposal = await leases.InitiateLeaseProcedureAsync(app.Id, tenant, new InitiateLeaseProcedureDto { ProposedStartDate = start });
         var lease = await db.Leases.Include(l => l.Signatures).SingleAsync(l => l.Id == proposal.Id);
@@ -184,7 +184,90 @@ public class RentalActivationFlowTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => payments.CreateInitialPaymentAsync(lease.Id, tenant, null));
 
         var sandbox = Environment.GetEnvironmentVariable("WEKAZA_SIGNING_TEST_URL");
-        if (official && !string.IsNullOrEmpty(sandbox))
+        var real = Environment.GetEnvironmentVariable("WEKAZA_LOCAL_DOCUMENSO");
+        if (official && guest && !string.IsNullOrWhiteSpace(real))
+        {
+            // Standalone Docker instance only. Never send test contracts to a deployed service.
+            var settings = File.ReadAllLines(Path.Combine(real, "settings.env"))
+                .Select(line => line.Split('=', 2)).Where(parts => parts.Length == 2)
+                .ToDictionary(parts => parts[0], parts => parts[1]);
+            config["ElectronicSignature:Documenso:SealSha256"] = settings["SEAL_SHA256"];
+            config["ElectronicSignature:Documenso:WebhookSecret"] = settings["WEBHOOK_SECRET"];
+            using var provider = new DocumensoSigningProvider("http://localhost:4311",
+                File.ReadAllText(Path.Combine(real, "apikey.txt")).Trim(), NullLogger<DocumensoSigningProvider>.Instance);
+            var job = new ContractGenerationJob(db, bridge, documents, users.Object, notifications, provider);
+            await job.GenerateContractAsync(lease.Id);
+            var signing = new SigningProviderService(provider, db, bridge, documents,
+                new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance), users.Object,
+                config, NullLogger<SigningProviderService>.Instance);
+            var receiver = WebApplication.CreateSlimBuilder();
+            receiver.Logging.ClearProviders();
+            receiver.WebHost.UseUrls("http://127.0.0.1:15482");
+            receiver.Services.AddSingleton<ISigningProviderService>(signing);
+            await using var callback = receiver.Build();
+            using var gate = new SemaphoreSlim(1);
+            callback.Use(async (ctx, next) =>
+            {
+                await gate.WaitAsync();
+                try { await next(); }
+                finally { gate.Release(); }
+            });
+            callback.MapSigningWebhooks();
+            await callback.StartAsync();
+            var link = Path.Combine(real, "session.txt");
+            try
+            {
+                foreach (var id in people)
+                {
+                    await gate.WaitAsync();
+                    try
+                    {
+                        var session = await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
+                        await File.WriteAllTextAsync(link, session.EmbeddedUrl);
+                    }
+                    finally { gate.Release(); }
+                    var party = lease.Signatures.Single(s => s.UserId == id);
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+                    while (true)
+                    {
+                        await Task.Delay(1000, timeout.Token);
+                        await gate.WaitAsync();
+                        try
+                        {
+                            Assert.Null(party.VerificationError);
+                            if (party.Signed) break;
+                        }
+                        finally { gate.Release(); }
+                    }
+                    if (id != guarantor) Assert.NotEqual(LeaseStatus.AwaitingPayment, lease.Status);
+                }
+            }
+            finally
+            {
+                File.Delete(link);
+                await callback.StopAsync();
+            }
+            Assert.Single(lease.History, h => h.Action == "AwaitingPayment");
+            Assert.Equal(4, lease.History.Count(h => h.Action == "ProviderSignatureRecorded"));
+            Assert.Equal(4, lease.History.Count(h => h.Action == "SigningSessionOpened"));
+            Assert.NotNull(lease.ProviderSealCheckedAt);
+            Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
+            var final = await provider.DownloadSignedDocumentAsync(lease.ExternalSigningRequestId!);
+            var original = await File.ReadAllBytesAsync(lease.OriginalContractPath!);
+            var snapshot = await provider.InspectAsync(lease.ExternalSigningRequestId!);
+            var emails = snapshot.Recipients.Select(r => r.Email).ToArray();
+            ContractEvidence.RequireSameContract(original, final, lease.ExternalSigningRequestId!, emails, requireCertificate: true);
+            Assert.Throws<InvalidOperationException>(() =>
+                ContractEvidence.RequireSameContract(original, final, "wrong-envelope", emails));
+            emails[0] = "unrelated@example.test";
+            Assert.Throws<InvalidOperationException>(() =>
+                ContractEvidence.RequireSameContract(original, final, lease.ExternalSigningRequestId!, emails));
+            foreach (var id in people) Assert.Equal(final, await leases.GenerateContractAsync(lease.Id, id));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => leases.GenerateContractAsync(lease.Id, Guid.NewGuid()));
+            await File.WriteAllBytesAsync(lease.ContractFilePath!, original);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => leases.GenerateContractAsync(lease.Id, tenant));
+        }
+        else if (official && !string.IsNullOrEmpty(sandbox))
         {
             var uri = new Uri(sandbox);
             if (uri.Scheme != "http" || uri.Host != "127.0.0.1")
@@ -234,6 +317,8 @@ public class RentalActivationFlowTests
             }
             await callback.StopAsync();
             Assert.Single(lease.History, h => h.Action == "AwaitingPayment");
+            Assert.Equal(4, lease.History.Count(h => h.Action == "ProviderSignatureRecorded"));
+            Assert.Equal(4, lease.History.Count(h => h.Action == "SigningSessionOpened"));
             Assert.NotNull(lease.ProviderSealCheckedAt);
             Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
             var final = await provider.DownloadSignedDocumentAsync(request!);

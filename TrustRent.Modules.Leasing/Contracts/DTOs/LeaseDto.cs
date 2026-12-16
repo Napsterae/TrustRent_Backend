@@ -11,18 +11,6 @@ public class ConfirmLeaseStartDateDto
     public DateTime StartDate { get; set; }
 }
 
-public class RequestLeaseSignatureDto
-{
-    public string PhoneNumber { get; set; } = string.Empty;
-    public string? ChallengeToken { get; set; }
-}
-
-public class ConfirmLeaseSignatureDto
-{
-    public string OtpCode { get; set; } = string.Empty;
-    public string TransactionId { get; set; } = string.Empty;
-}
-
 public class AcceptLeaseTermsDto
 {
     public bool AcceptTerms { get; set; }

@@ -67,10 +67,12 @@ public class SigningProviderService : ISigningProviderService
         _logger = logger;
     }
 
+    public const string ConsentVersion = "documenso-v1";
+
     public static bool CanRequestPin(Lease lease, Guid userId)
     {
         var next = lease.Signatures.OrderBy(s => s.SequenceOrder).FirstOrDefault(s => !s.Signed);
-        return lease.ContractType == "Official" && lease.SignatureProvider != null &&
+        return lease.ContractType == "Official" && lease.SignatureProvider == "Documenso" &&
             next != null && next.UserId == userId && next.Role == GetExpectedUploadRole(lease.Status) &&
             next.VerificationError is not ("Rejected" or "Expired" or "Review");
     }
@@ -142,6 +144,11 @@ public class SigningProviderService : ISigningProviderService
             if (string.IsNullOrWhiteSpace(_configuration[$"ElectronicSignature:{_provider.Name}:WebhookSecret"]))
                 throw new InvalidOperationException("A assinatura integrada está indisponível. Contacta o apoio.");
 
+            var configuredSeal = _configuration["ElectronicSignature:Documenso:SealSha256"]?.Trim();
+            if (_provider is DocumensoSigningProvider &&
+                (configuredSeal is not { Length: 64 } || !configuredSeal.All(Uri.IsHexDigit)))
+                throw new InvalidOperationException("O certificado do serviço de assinatura não está configurado.");
+
             var result = await _provider.InitiateSigningAsync(
                 contractPdf,
                 $"Contrato de Arrendamento - {leaseId}",
@@ -167,6 +174,16 @@ public class SigningProviderService : ISigningProviderService
             !(url.Scheme == "https" || url.IsLoopback && url.Scheme == "http"))
             throw new InvalidOperationException("A sessão de assinatura expirou ou não corresponde ao signatário.");
         signature.ChallengeId = Session(lease, signature, email);
+        lease.History.Add(new LeaseHistory
+        {
+            LeaseId = lease.Id, ActorId = userId, Action = "SigningSessionOpened",
+            Message = "Utilização da assinatura eletrónica aceite. Abertura da sessão após confirmação do código.",
+            EventData = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                ConsentVersion, lease.ContractFileHash, lease.ExternalSigningRequestId,
+                signature.ExternalSignerId, signature.SequenceOrder, Role = signature.Role.ToString()
+            })
+        });
         await SaveAsync(lease);
         return new EmbeddedSigningDto { EmbeddedUrl = link.EmbeddedUrl, Provider = _provider.Name, ExpiresAt = link.ExpiresAt };
     }
@@ -266,10 +283,13 @@ public class SigningProviderService : ISigningProviderService
             {
                 if (snapshot.Status != ProviderSigningStatus.Completed) return;
                 var signed = await _provider.DownloadSignedDocumentAsync(id);
-                ContractEvidence.RequireSameContract(original, signed, incremental: false);
                 var seal = _configuration[$"ElectronicSignature:{_provider.Name}:SealSha256"];
+                if (_provider is DocumensoSigningProvider && string.IsNullOrWhiteSpace(seal))
+                    throw new InvalidOperationException("O certificado do serviço de assinatura não está configurado.");
                 var result = await _verification.VerifySealAsync(signed, seal);
                 if (!result.IsValid) throw new InvalidOperationException("Não foi possível validar o certificado do PDF final.");
+                ContractEvidence.RequireSameContract(original, signed, id, evidence.Select(r => r.Email).ToArray(),
+                    requireCertificate: _provider is DocumensoSigningProvider { IsLocal: false });
                 path = await ContractEvidence.SaveAsync(_configuration["Storage:ContractPath"], lease.Id, signed);
                 hash = ContractEvidence.Hash(signed);
                 lease.ProviderSealSha256 = result.Signatures[^1].Fingerprint;
@@ -290,6 +310,16 @@ public class SigningProviderService : ISigningProviderService
         current.Signed = true;
         current.SignedAt = evidence[people.IndexOf(current)].SignedAt;
         current.SignatureRef = $"embedded_{_provider.Name}_{id}_{current.ExternalSignerId}";
+        lease.History.Add(new LeaseHistory
+        {
+            LeaseId = lease.Id, ActorId = current.UserId, Action = "ProviderSignatureRecorded",
+            Message = "Assinatura registada no Documenso.",
+            EventData = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                current.SequenceOrder, current.SignedAt, current.SignatureRef, lease.ContractFileHash,
+                FinalHash = hash, lease.ProviderSealSha256
+            })
+        });
         current.SignatureVerified = false;
         current.VerificationError = null;
         current.UpdatedAt = DateTime.UtcNow;

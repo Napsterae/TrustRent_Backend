@@ -22,7 +22,9 @@ public class SignedPdfVerificationService(ILogger<SignedPdfVerificationService> 
         PdfSignatureVerificationResult Reject(string message) => new(false, infos.Count, infos, revisions, message);
         try
         {
-            using var doc = new PdfDocument(new PdfReader(new MemoryStream(bytes)));
+            // Documenso uses a direct AcroForm field. iText normalizes it in memory and needs a
+            // writer. All signature and revision checks still read the unmodified reader bytes.
+            using var doc = new PdfDocument(new PdfReader(new MemoryStream(bytes)), new PdfWriter(Stream.Null));
             var util = new SignatureUtil(doc);
             var names = util.GetSignatureNames();
             if (names.Count < Math.Max(1, minimum))

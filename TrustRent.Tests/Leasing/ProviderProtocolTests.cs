@@ -1,7 +1,5 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
@@ -66,7 +64,14 @@ public class ProviderProtocolTests
             new(Guid.NewGuid(), "2@example.test", "Two", LeaseSignatoryRole.Tenant, 2)]);
         Assert.Equal("2", started.RecipientIds!["2@example.test"]);
         var link = await provider.GetEmbeddedUrlAsync(started.ExternalRequestId, "1@example.test");
-        Assert.Equal("https://sign.example.test/embed/sign/token1", link.EmbeddedUrl);
+        var parts = link.EmbeddedUrl.Split('#');
+        Assert.Equal("https://sign.example.test/embed/sign/token1", parts[0]);
+        var options = JsonSerializer.Deserialize<JsonElement>(Uri.UnescapeDataString(
+            System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]))));
+        Assert.Equal("pt-BR", options.GetProperty("language").GetString());
+        Assert.True(options.GetProperty("lockName").GetBoolean());
+        Assert.True(options.GetProperty("lockEmail").GetBoolean());
+        Assert.True(options.GetProperty("allowDocumentRejection").GetBoolean());
         await Assert.ThrowsAsync<InvalidOperationException>(() => provider.DownloadSignedDocumentAsync(started.ExternalRequestId));
         completed = true;
         const string body = """{"event":"DOCUMENT_COMPLETED","payload":{"id":12,"envelopeId":"envelope_test"}}""";
@@ -77,21 +82,5 @@ public class ProviderProtocolTests
         Assert.Equal(ProviderSigningStatus.Completed, status.Status);
         Assert.All(status.Recipients, r => Assert.NotNull(r.SignedAt));
         Assert.Equal(signed.Bytes, await provider.DownloadSignedDocumentAsync(evt.ExternalRequestId));
-    }
-
-    [Fact]
-    public void DocuSealRejectsStaleOrAlteredEvents()
-    {
-        using var http = new HttpClient();
-        var provider = new DocuSealSigningProvider("https://api.example.test", "test", false, http,
-            NullLogger<DocuSealSigningProvider>.Instance);
-        const string body = """{"event_type":"form.completed","data":{"submission_id":314,"id":2}}""";
-        string Header(long time) => time + "." + Convert.ToHexString(
-            HMACSHA256.HashData("secret"u8, Encoding.UTF8.GetBytes($"{time}.{body}")));
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        Assert.True(provider.VerifyWebhookSignature(body, Header(now), "secret"));
-        Assert.False(provider.VerifyWebhookSignature(body + " ", Header(now), "secret"));
-        Assert.False(provider.VerifyWebhookSignature(body, Header(now - 360), "secret"));
-        Assert.Equal("314", provider.ParseWebhookEvent(body).ExternalRequestId);
     }
 }

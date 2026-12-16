@@ -11,13 +11,18 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
 {
     private readonly HttpClient _http;
     public string Name => "Documenso";
+    internal bool IsLocal => _http.BaseAddress!.IsLoopback;
 
     public DocumensoSigningProvider(string baseUrl, string apiKey, ILogger<DocumensoSigningProvider> logger,
         HttpMessageHandler? handler = null)
     {
+        var origin = new Uri(baseUrl.TrimEnd('/') + "/");
+        if (!(origin.Scheme == "https" || origin.Scheme == "http" && origin.IsLoopback) ||
+            origin.UserInfo.Length != 0 || origin.Query.Length != 0 || origin.Fragment.Length != 0)
+            throw new InvalidOperationException("O serviço de assinatura requer um endereço HTTPS.");
         _http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
         {
-            BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/"),
+            BaseAddress = origin,
             MaxResponseContentBufferSize = 25 * 1024 * 1024,
             Timeout = TimeSpan.FromSeconds(30)
         };
@@ -32,7 +37,7 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
         var payload = new
         {
             title = documentName, type = "DOCUMENT", externalId = ContractEvidence.Hash(contractPdf),
-            meta = new { signingOrder = "SEQUENTIAL", distributionMethod = "NONE" },
+            meta = new { signingOrder = "SEQUENTIAL", distributionMethod = "NONE", language = "pt-BR" },
             recipients = signers.Select((s, index) =>
             {
                 var a = areas[index];
@@ -92,7 +97,15 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
         var token = recipient.GetProperty("token").GetString();
         if (string.IsNullOrWhiteSpace(token)) throw new InvalidOperationException("A sessão de assinatura está indisponível.");
         var originalHash = await CheckOriginalAsync(envelope);
-        return new(new Uri(_http.BaseAddress!, "embed/sign/" + Uri.EscapeDataString(token)).AbsoluteUri, expires,
+        // The self-hosted embed supports Brazilian Portuguese only. Lock the prefilled
+        // recipient fields in the UI and independently reconcile the provider records.
+        var options = JsonSerializer.Serialize(new
+        {
+            language = "pt-BR", lockName = true, lockEmail = true, allowDocumentRejection = true
+        });
+        var fragment = Convert.ToBase64String(Encoding.UTF8.GetBytes(Uri.EscapeDataString(options)));
+        var link = new Uri(_http.BaseAddress!, "embed/sign/" + Uri.EscapeDataString(token));
+        return new(link.AbsoluteUri + "#" + fragment, expires,
             recipient.GetProperty("id").ToString(), originalHash);
     }
 

@@ -137,6 +137,8 @@ public class ContractGenerationServiceTests
                 Assert.Contains("O SEGUNDO OUTORGANTE", lastPage);
                 Assert.Contains("Senhorio", lastPage);
                 Assert.Contains("Inquilina", lastPage);
+                Assert.Contains("Documenso", lastPage);
+                Assert.Contains("Data e hora no registo de assinaturas", lastPage);
             }
             var text = ExtractAllPdfText(pdf);
             Assert.Contains(temporary ? "Formação académica" : "Habitação Permanente", text);

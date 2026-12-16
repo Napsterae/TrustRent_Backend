@@ -122,6 +122,13 @@ public class ContractGenerationService : IContractGenerationService
                     col.Item().ShowEntire().Column(block =>
                     {
                         Heading(block, additional.Count == 0 ? "VII" : "VIII", "Assinaturas");
+                        if (additional.Count == 0)
+                            block.Item().PaddingBottom(4).Text("Os outorgantes aceitam este contrato e a sua assinatura eletrónica através do Documenso.").FontSize(9).FontColor(Muted);
+                        else block.Item().PaddingBottom(10).Text(
+                            "Cada outorgante declara ter lido e aceite esta versão do contrato e consente na sua assinatura eletrónica através do Documenso. " +
+                            "A página de registo anexa identifica os intervenientes e a data e hora de cada assinatura. " +
+                            "O selo do documento não constitui uma assinatura eletrónica qualificada de cada outorgante.")
+                            .FontSize(9).FontColor(Muted);
                         TwoColumns(block.Item(), c => Signature(c, owner), c => Signature(c, tenant));
                         if (additional.Count > 0)
                             TwoColumns(block.Item().PaddingTop(17), c => Signature(c, additional[0]), c =>
@@ -355,7 +362,8 @@ public class ContractGenerationService : IContractGenerationService
             col.Item().PaddingTop(3).Text(party.Capacity).FontSize(10).FontColor(Muted);
             col.Item().PaddingTop(48).LineHorizontal(0.8f).LineColor(Muted);
             col.Item().PaddingTop(6).Text(party.Name).SemiBold();
-            col.Item().PaddingTop(3).Text("Data: " + (party.SignedAt?.ToString("dd/MM/yyyy", Portuguese) ?? "____ / ____ / ________"))
+            col.Item().PaddingTop(3).Text(party.SignedAt is { } signedAt
+                ? $"Assinado em {signedAt:dd/MM/yyyy}" : "Data e hora no registo de assinaturas")
                 .FontSize(9).FontColor(Muted);
             if (!string.IsNullOrWhiteSpace(party.SignatureReference))
                 col.Item().PaddingTop(3).Text($"Referência de assinatura: {party.SignatureReference}").FontSize(8).FontColor(Muted);
