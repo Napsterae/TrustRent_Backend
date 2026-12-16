@@ -49,8 +49,14 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
             })
         };
         using var form = new MultipartFormDataContent();
-        form.Add(new StringContent(JsonSerializer.Serialize(payload)), "payload");
-        form.Add(new ByteArrayContent(contractPdf) { Headers = { ContentType = new("application/pdf") } }, "files", "contrato.pdf");
+        var content = new StringContent(JsonSerializer.Serialize(payload));
+        content.Headers.ContentDisposition = new("form-data") { Name = "\"payload\"" };
+        form.Add(content);
+        // Browser multipart parsers expect a plain filename, without the filename* extension.
+        var file = new ByteArrayContent(contractPdf);
+        file.Headers.ContentType = new("application/pdf");
+        file.Headers.ContentDisposition = new("form-data") { Name = "\"files\"", FileName = "\"contrato.pdf\"" };
+        form.Add(file);
         using var response = await _http.PostAsync("api/v2/envelope/create", form);
         var created = await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
         var id = created.GetProperty("id").GetString()!;

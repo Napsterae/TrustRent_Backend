@@ -1,3 +1,5 @@
+using System.Net.Http.Json;
+using System.Text.Json;
 using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -177,7 +179,51 @@ public class RentalActivationFlowTests
         Assert.NotNull((await payments.GetServicePricingAsync(lease.Id, owner)).Acceptance?.SentAt);
         await Assert.ThrowsAsync<InvalidOperationException>(() => payments.CreateInitialPaymentAsync(lease.Id, tenant, null));
 
-        if (official)
+        var sandbox = Environment.GetEnvironmentVariable("WEKAZA_SIGNING_TEST_URL");
+        if (official && !string.IsNullOrEmpty(sandbox))
+        {
+            var uri = new Uri(sandbox);
+            if (uri.Scheme != "http" || uri.Host != "127.0.0.1")
+                throw new InvalidOperationException("Run the simulator on local IPv4 loopback only.");
+            using var qa = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = uri };
+            var status = await qa.GetFromJsonAsync<JsonElement>("/qa/status");
+            Assert.Equal("mock-documenso", status.GetProperty("service").GetString());
+            config["ElectronicSignature:Documenso:SealSha256"] = status.GetProperty("sealSha256").GetString();
+            config["ElectronicSignature:Documenso:WebhookSecret"] = "fixture";
+            using var provider = new DocumensoSigningProvider(sandbox, "fixture", NullLogger<DocumensoSigningProvider>.Instance);
+            var job = new ContractGenerationJob(db, bridge, documents, users.Object, notifications, provider);
+            await job.GenerateContractAsync(lease.Id);
+            var signing = new SigningProviderService(provider, db, bridge, documents,
+                new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance), users.Object,
+                config, NullLogger<SigningProviderService>.Instance);
+            string? request = null;
+            foreach (var id in people)
+            {
+                var session = await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
+                request ??= lease.ExternalSigningRequestId;
+                Assert.Equal(request, lease.ExternalSigningRequestId);
+                using var page = await qa.GetAsync(session.EmbeddedUrl);
+                page.EnsureSuccessStatusCode();
+                using var step = await qa.PostAsJsonAsync("/qa/sign-next", new { envelopeId = request, interrupt = true });
+                step.EnsureSuccessStatusCode();
+                var body = JsonSerializer.Serialize(new
+                {
+                    @event = id == guarantor ? "DOCUMENT_COMPLETED" : "DOCUMENT_SIGNED",
+                    payload = new { envelopeId = request }
+                });
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.HandleWebhookAsync("Documenso", body, "wrong"));
+                if (id == tenant) await signing.RefreshAsync(lease.Id, id);
+                else await signing.HandleWebhookAsync("Documenso", body, "fixture");
+                await signing.HandleWebhookAsync("Documenso", body, "fixture");
+                Assert.True(lease.Signatures.Single(s => s.UserId == id).Signed);
+                if (id != guarantor) Assert.NotEqual(LeaseStatus.AwaitingPayment, lease.Status);
+            }
+            Assert.NotNull(lease.ProviderSealCheckedAt);
+            Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
+            var final = await provider.DownloadSignedDocumentAsync(request!);
+            foreach (var id in people) Assert.Equal(final, await leases.GenerateContractAsync(lease.Id, id));
+        }
+        else if (official)
         {
             Assert.Equal(LeaseStatus.GeneratingContract, lease.Status);
             var provider = new Mock<ISigningProvider>();
