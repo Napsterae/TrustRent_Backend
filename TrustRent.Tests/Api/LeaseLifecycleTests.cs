@@ -47,6 +47,9 @@ public partial class LeaseEndpointsIntegrationTests
         var end = lease.EndDate;
         lease.TemporaryPurpose = "Formação académica";
         lease.AdvanceAtStart = true;
+        lease.RequiresServiceActivation = true;
+        lease.ServiceIntentId = $"pi_test_{id:N}";
+        lease.ServiceAcceptedAt = lease.StartDate;
         lease.ServicePaidAt = lease.StartDate;
         lease.ServiceTermsVersion = ServicePricing.VersionFor(lease);
         await db.SaveChangesAsync();
