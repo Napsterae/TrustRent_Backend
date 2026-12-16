@@ -203,6 +203,31 @@ public class ArrearsServiceTests
         Assert.Equal(0m, ledger.IndemnityAmount);
     }
 
+    [Theory]
+    [InlineData(false, false, 2, false)]
+    [InlineData(true, false, 2, false)]
+    [InlineData(true, true, 1, false)]
+    [InlineData(true, true, 2, true)]
+    public async Task GuarantorReminder_OnlyForSignedCoveredRent(bool official, bool signed, int month, bool expected)
+    {
+        using var db = CreateContext();
+        var service = CreateService(db);
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 900m);
+        lease.ContractType = official ? "Official" : "Informal";
+        lease.GuarantorRecordId = Guid.NewGuid();
+        lease.GuaranteeLimit = official ? 950 : null;
+        lease.GuaranteeThrough = official ? new DateOnly(2026, month, 28) : null;
+        lease.Signatures.Add(new LeaseSignature { LeaseId = lease.Id, UserId = lease.GuarantorRecordId.Value,
+            Role = LeaseSignatoryRole.Guarantor, SequenceOrder = 3, Signed = signed });
+        db.Leases.Add(lease);
+        db.Payments.Add(CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Failed));
+        await db.SaveChangesAsync();
+
+        await service.UpdateLateStatesAsync(new DateTime(2026, 2, 10, 8, 0, 0, DateTimeKind.Utc));
+        _notificationMock.Verify(n => n.SendNotificationAsync(lease.LandlordId, "RentLate",
+            It.Is<string>(msg => msg.Contains("fiador") == expected), lease.Id), Times.Once);
+    }
+
     [Fact]
     public async Task UpdateLateStatesAsync_Day8DoesNotMarkLate_Day9MarksLeaseAndPaymentLate()
     {

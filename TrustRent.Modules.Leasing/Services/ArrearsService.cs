@@ -351,8 +351,14 @@ public class ArrearsService : IArrearsService
                             : ".");
 
                     await _notificationService.SendNotificationAsync(lease.TenantId, "RentLate", message, lease.Id);
-                    if (lease.GuarantorUserId.HasValue || lease.GuarantorRecordId.HasValue)
-                        message += " A fiança exige que notifique o fiador da mora e das quantias em dívida nos 90 dias seguintes ao fim da tolerância (Art. 1041.º, n.os 5 e 6).";
+                    if (ContractParticipants.NeedsGuarantee(lease) && lease.GuaranteeLimit is decimal cap &&
+                        lease.GuaranteeThrough is DateOnly through && ledger.UnpaidMonths.Any(p =>
+                            p.IsLate && DateOnly.FromDateTime(p.DueDate) <= through) &&
+                        await _db.LeaseSignatures.AnyAsync(s => s.LeaseId == lease.Id &&
+                            s.Role == LeaseSignatoryRole.Guarantor && s.Signed))
+                        message += $" Verifique a fiança assinada (limite total de {cap:F2} €, rendas vencidas até {through:dd/MM/yyyy}). " +
+                            "Se aplicável, notifique o fiador da mora e das quantias em dívida nos 90 dias seguintes ao fim da tolerância " +
+                            "(artigo 1041.º, n.os 5 e 6 do Código Civil). Este aviso não notifica o fiador.";
                     await _notificationService.SendNotificationAsync(lease.LandlordId, "RentLate", message, lease.Id);
                 }
 
