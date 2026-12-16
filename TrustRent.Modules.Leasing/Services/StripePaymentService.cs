@@ -1308,7 +1308,7 @@ public partial class StripePaymentService : IStripePaymentService
         if (lease.LandlordId != userId)
             throw new UnauthorizedAccessException("Apenas o proprietário pode autorizar reembolso de caução.");
 
-        if (await RentDisputePolicy.PendingAsync(_db, leaseId))
+        if (await HandoverPolicy.UnderReviewAsync(_db, leaseId))
             throw new InvalidOperationException("Confirma a situação da contestação antes de movimentar a caução.");
 
         var initialPayment = await _db.Payments

@@ -7,6 +7,8 @@ public class LeaseDispute
     public Guid DecisionId { get; set; }
     public string Kind { get; set; } = string.Empty;
     public Guid OpenedById { get; set; }
+    public string? IssueReason { get; set; }
+    public decimal? DisputedAmount { get; set; }
     public DateTime OpenedAt { get; set; }
     public DateTime? HoldFrom { get; set; }
     public DateTime? ReferredAt { get; set; }

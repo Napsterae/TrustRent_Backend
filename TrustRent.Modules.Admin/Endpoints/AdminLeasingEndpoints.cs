@@ -31,7 +31,7 @@ public static class AdminLeasingEndpoints
     private static Guid GetAdminId(HttpContext ctx) =>
         Guid.Parse(ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? ctx.User.FindFirst("sub")!.Value);
 
-    public record AdvanceSettings(int Revision, bool? PermanentAtStart, bool? TemporaryAtStart, string? Reason);
+    public record AdvanceSettings(int Revision, bool? PermanentAtStart, bool? TemporaryAtStart, string? Reason, int? HandoverDays = null);
     public record TerminateLeaseRequest(string Reason);
     public record ReasonRequest(string? Reason);
 
@@ -41,7 +41,7 @@ public static class AdminLeasingEndpoints
         billing.MapGet("/", async (LeasingDbContext db) =>
         {
             var rule = await db.AdvanceRentPolicies.AsNoTracking().SingleAsync(p => p.Id == 1);
-            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.UpdatedAt });
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.UpdatedAt });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
 
         billing.MapPut("/", async (AdvanceSettings input, LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
@@ -52,6 +52,9 @@ public static class AdminLeasingEndpoints
             var rule = await db.AdvanceRentPolicies.SingleAsync(p => p.Id == 1);
             if (rule.Revision != input.Revision) return Results.Conflict();
             var before = JsonSerializer.Serialize(rule);
+            if (input.HandoverDays is < 1 or > 90)
+                return Results.BadRequest(new { error = "Indica entre 1 e 90 dias para o registo da entrega." });
+            rule.HandoverDays = input.HandoverDays ?? rule.HandoverDays;
             rule.PermanentAtStart = input.PermanentAtStart.Value;
             rule.TemporaryAtStart = input.TemporaryAtStart.Value;
             rule.UpdatedAt = DateTime.UtcNow;
@@ -61,7 +64,7 @@ public static class AdminLeasingEndpoints
             catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
             await audit.WriteAsync(GetAdminId(ctx), "settings.advance_rent", "AdvanceRentPolicy", "1",
                 before, JsonSerializer.Serialize(rule), input.Reason.Trim(), ctx);
-            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.UpdatedAt });
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.UpdatedAt });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
 
         // ===== Applications =====
@@ -146,6 +149,7 @@ public static class AdminLeasingEndpoints
                     x.AdvanceAtStart, x.AdvanceRentMonths, x.DurationMonths, x.LeaseRegime,
                     x.TemporaryPurpose, x.ExtensionRequestedBy, x.LandlordHandoverAt, x.TenantHandoverAt,
                     x.CoTenantHandoverAt, x.PropertyReleasedAt,
+                    x.HandoverDays, x.HandoverDueOn, x.HandoverPausedOn, x.HandoverAssumedAt,
                     ActivationPrice = TrustRent.Modules.Leasing.Services.ServicePricing.Activation(x.DurationMonths,
                         x.AdvanceAtStart.HasValue && x.ServiceTermsVersion != TrustRent.Modules.Leasing.Services.ServicePricing.Version &&
                         x.LeaseRegime != LeaseRegime.OpenEnded, x.AdvanceRentMonths),
@@ -163,7 +167,7 @@ public static class AdminLeasingEndpoints
                     Status = x.Status.ToString(),
                     x.CreatedAt,
                     Disputes = x.Disputes.OrderByDescending(d => d.OpenedAt)
-                        .Select(d => new { d.Id, d.Kind, d.OpenedAt, d.HoldFrom, d.Proposal, d.ReferredAt,
+                        .Select(d => new { d.Id, d.Kind, d.IssueReason, d.DisputedAmount, d.OpenedAt, d.HoldFrom, d.Proposal, d.ReferredAt,
                             d.Resolution, d.ResolvedAt }).ToList(),
                     RenewalDecisions = db.LeaseRenewalNotifications.Where(n => n.LeaseId == x.Id)
                         .OrderByDescending(n => n.NotifiedAt)

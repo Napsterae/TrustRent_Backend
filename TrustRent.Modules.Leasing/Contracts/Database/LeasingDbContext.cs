@@ -35,6 +35,8 @@ public class LeasingDbContext : DbContext
         modelBuilder.Entity<LeaseDispute>(b =>
         {
             b.HasOne<Lease>().WithMany(l => l.Disputes).HasForeignKey(d => d.LeaseId);
+            b.Property(d => d.IssueReason).HasMaxLength(40);
+            b.Property(d => d.DisputedAmount).HasPrecision(12, 2);
             b.Property(d => d.Version).IsConcurrencyToken();
             b.HasIndex(d => d.DecisionId).IsUnique().HasFilter("\"ResolvedAt\" IS NULL");
         });

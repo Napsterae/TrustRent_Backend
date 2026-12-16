@@ -198,6 +198,11 @@ public class ContractGenerationService : IContractGenerationService
                             DrawClause(clausulas, "4. Caução", $"A caução no valor de {lease.Deposit.Value.ToString("C2", ptCulture)} destina-se a garantir a reparação de eventuais danos causados no imóvel ou incumprimento de obrigações contratuais, sendo restituída no termo do contrato caso não se verifiquem tais situações.");
                         if (lease.AdvanceRentMonths > 0)
                             DrawClause(clausulas, "4-A. Rendas Antecipadas", $"No início do contrato, o Segundo Outorgante entregará {lease.AdvanceRentMonths} {(lease.AdvanceRentMonths == 1 ? "renda antecipada" : "rendas antecipadas")}, no valor global de {(lease.MonthlyRent * lease.AdvanceRentMonths).ToString("C2", ptCulture)}, com a seguinte imputação acordada por escrito. {RentSchedule.Allocation(lease)}. Estes meses não voltam a ser cobrados.");
+                        if (lease.HandoverDays is int days)
+                        {
+                            DrawClause(clausulas, "4-B. Entrega do imóvel", HandoverPolicy.Terms(days));
+                            DrawClause(clausulas, "4-C. Acerto de valores", "Na cessação, as partes conferem por escrito as rendas devidas, os períodos já pagos e os valores a devolver. A entrega antecipada das chaves, por si só, não fixa a data de cessação. As deduções à caução devem ser discriminadas e fundamentadas. A WeKaza não decide a quem pertencem os valores em litígio.");
+                        }
                         DrawClause(clausulas, "5. Benfeitorias", "Salvo nos casos previstos na lei, a realização de obras pelo arrendatário exige autorização prévia e escrita do senhorio. As partes documentam o âmbito das obras e a repartição das despesas, sem prejuízo dos direitos legais aplicáveis.");
                         DrawClause(clausulas, "6. Rescisão", "A denúncia ou oposição à renovação do contrato por qualquer das partes obedece aos prazos e formas previstos na lei em vigor (NRAU).");
                         DrawClause(clausulas, "6-A. Declaração do senhorio", TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Clause

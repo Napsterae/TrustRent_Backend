@@ -104,7 +104,7 @@ public class ContractGenerationServiceTests
             var lease = new Lease
             {
                 Id = Guid.NewGuid(), StartDate = start, EndDate = start.AddMonths(months),
-                ContractType = "Official", DurationMonths = months, AllowsRenewal = !temporary,
+                ContractType = "Official", HandoverDays = 14, DurationMonths = months, AllowsRenewal = !temporary,
                 MonthlyRent = 950m, Deposit = 1900m, AdvanceRentMonths = advances, AdvanceAtStart = true,
                 RentDeclarationId = Guid.Parse("12001001-1200-1200-1200-120012001200"),
                 TemporaryPurpose = temporary ? "Formação académica" : null,
@@ -124,6 +124,9 @@ public class ContractGenerationServiceTests
             Assert.Contains("4. Caução", text);
             Assert.Contains("4-A. Rendas Antecipadas", text);
             Assert.Contains(allocation, text);
+            Assert.Contains("14 dias seguidos", text);
+            Assert.Contains("4-C. Acerto de valores", text);
+            Assert.Contains("não autoriza pagamentos", text);
             Assert.Contains("Estes meses não voltam a ser cobrados", text);
             Assert.Contains(lease.RentDeclarationId.Value.ToString(), text.Replace(" ", ""));
             Assert.Contains("Comunicações legais", text);

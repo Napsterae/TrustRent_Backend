@@ -28,6 +28,8 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     private readonly INotificationService _notificationService;
     private readonly IStripePaymentService _paymentService;
     private readonly IMonthlyRentCollectionJob _monthlyRentCollectionJob;
+    private readonly ICatalogAccessService? _catalog;
+    private readonly IEmailService? _email;
     private readonly IArrearsService? _arrearsService;
     private readonly ILogger<DailyMaintenanceJob> _logger;
     private readonly IConfiguration _configuration;
@@ -41,7 +43,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         IMonthlyRentCollectionJob monthlyRentCollectionJob,
         ILogger<DailyMaintenanceJob> logger,
         IConfiguration configuration,
-        IArrearsService? arrearsService = null)
+        IArrearsService? arrearsService = null, ICatalogAccessService? catalog = null, IEmailService? email = null)
     {
         _db = db;
         _reviewService = reviewService;
@@ -51,6 +53,8 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         _logger = logger;
         _configuration = configuration;
         _arrearsService = arrearsService;
+        _catalog = catalog;
+        _email = email;
     }
 
     public async Task ExecuteAsync()
@@ -59,6 +63,8 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
 
         await new LeaseBoundaryProcessor(_db, _notificationService, _logger).ProcessAsync(LeaseDecisionPolicy.Today);
         await new LeaseBoundaryProcessor(_db, _notificationService, _logger).RemindTemporaryAsync(LeaseDecisionPolicy.Today);
+        await HandoverPolicy.ProcessAsync(_db, DateOnly.FromDateTime(LeaseDecisionPolicy.Today), _notificationService,
+            _logger, _catalog, _email);
         await ProcessStuckAwaitingPaymentLeases();
         await ProcessLeaseRenewalNotifications();
         await ProcessQuarterlyLeaseReviews();

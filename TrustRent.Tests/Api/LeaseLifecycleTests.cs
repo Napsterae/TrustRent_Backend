@@ -32,6 +32,58 @@ public partial class LeaseEndpointsIntegrationTests
     }
 
     [Fact]
+    public async Task Lifecycle_DepositChallengePausesHandoverAndOnlyReporterMayClose()
+    {
+        var id = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var path = $"/api/leases/{id}/lifecycle";
+        await using var h = await LeaseEndpointHarness.CreateAsync(tenant);
+        await h.SeedActiveLeaseAsync(id, owner, tenant, 900, durationMonths: 12, allowsRenewal: false);
+        using var scope = h.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+        var lease = await db.Leases.SingleAsync(l => l.Id == id);
+        lease.Status = LeaseStatus.TerminatedEarly;
+        lease.HandoverDays = 14;
+        var today = DateOnly.FromDateTime(LeaseDecisionPolicy.Today);
+        lease.HandoverDueOn = today.AddDays(9);
+        await db.SaveChangesAsync();
+        async Task<HttpStatusCode> Act(string action, Guid? issueId = null, decimal? amount = null)
+        {
+            var current = await h.Client.GetFromJsonAsync<JsonElement>(path);
+            var result = await h.Client.PostAsJsonAsync(path, new
+            {
+                action, confirmed = true, issueId, amount, version = current.GetProperty("version"),
+                termEnd = current.GetProperty("termEnd"), reason = action == "ReportHandover" ? "Keys" : "Deduction"
+            });
+            return result.StatusCode;
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, await Act("ReportDeposit", amount: 2000m));
+        Assert.Equal(HttpStatusCode.OK, await Act("ReportDeposit", amount: 180.45m));
+        var dispute = await db.LeaseDisputes.AsNoTracking().SingleAsync(d => d.LeaseId == id);
+        Assert.Equal(180.45m, dispute.DisputedAmount);
+        Assert.Null(dispute.HoldFrom);
+        await db.Entry(lease).ReloadAsync();
+        Assert.Equal(today, lease.HandoverPausedOn);
+        Assert.Equal(HttpStatusCode.Conflict, await Act("ReportDeposit"));
+        ActAs(h, owner);
+        Assert.Equal(HttpStatusCode.Forbidden, await Act("ResolveIssue", dispute.Id));
+        Assert.Equal(HttpStatusCode.Conflict, await Act("Release"));
+        Assert.Equal(HttpStatusCode.OK, await Act("ReportHandover"));
+        var second = await db.LeaseDisputes.SingleAsync(d => d.LeaseId == id && d.Kind == "Handover");
+        ActAs(h, tenant);
+        Assert.Equal(HttpStatusCode.OK, await Act("ResolveIssue", dispute.Id));
+        await db.Entry(lease).ReloadAsync();
+        Assert.NotNull(lease.HandoverPausedOn);
+        ActAs(h, owner);
+        Assert.Equal(HttpStatusCode.OK, await Act("ResolveIssue", second.Id));
+        await db.Entry(lease).ReloadAsync();
+        Assert.Null(lease.HandoverPausedOn);
+        Assert.Equal(today.AddDays(9), lease.HandoverDueOn);
+        Assert.Empty(db.Payments.Where(p => p.LeaseId == id));
+    }
+
+    [Fact]
     public async Task Lifecycle_RequiresCurrentMutualConfirmation_AndPreservesBilling()
     {
         var id = Guid.NewGuid();

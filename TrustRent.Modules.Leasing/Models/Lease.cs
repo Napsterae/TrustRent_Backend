@@ -33,6 +33,10 @@ public class Lease
     public int DurationMonths { get; set; }
     public Guid? LifecycleVersion { get; set; }
     public Guid? ExtensionRequestedBy { get; set; }
+    public int? HandoverDays { get; set; }
+    public DateOnly? HandoverDueOn { get; set; }
+    public DateOnly? HandoverPausedOn { get; set; }
+    public DateTime? HandoverAssumedAt { get; set; }
     public DateTime? LandlordHandoverAt { get; set; }
     public DateTime? TenantHandoverAt { get; set; }
     public DateTime? CoTenantHandoverAt { get; set; }

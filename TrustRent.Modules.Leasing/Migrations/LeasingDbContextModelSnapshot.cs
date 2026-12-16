@@ -28,6 +28,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<int>("Id")
                         .HasColumnType("integer");
 
+                    b.Property<int>("HandoverDays")
+                        .HasColumnType("integer");
+
                     b.Property<bool>("PermanentAtStart")
                         .HasColumnType("boolean");
 
@@ -52,6 +55,7 @@ namespace TrustRent.Modules.Leasing.Migrations
                         new
                         {
                             Id = 1,
+                            HandoverDays = 14,
                             PermanentAtStart = true,
                             Revision = 0,
                             TemporaryAtStart = true
@@ -152,6 +156,18 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<Guid?>("GuarantorUserId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("HandoverAssumedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("HandoverDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly?>("HandoverDueOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("HandoverPausedOn")
+                        .HasColumnType("date");
 
                     b.Property<string>("HousingPurpose")
                         .HasMaxLength(100)
@@ -326,8 +342,16 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid>("DecisionId")
                         .HasColumnType("uuid");
 
+                    b.Property<decimal?>("DisputedAmount")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
+
                     b.Property<DateTime?>("HoldFrom")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("IssueReason")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
 
                     b.Property<string>("Kind")
                         .IsRequired()

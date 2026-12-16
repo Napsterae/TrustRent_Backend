@@ -47,6 +47,52 @@ public class LeaseBoundaryTests
         Assert.Null(lease.PropertyReleasedAt);
     }
 
+    [Fact]
+    public async Task HandoverClock_UsesInclusiveDeadlineAndPausesWithoutAssumingVacancy()
+    {
+        await using var db = Context();
+        var lease = Active();
+        lease.Status = LeaseStatus.Expired;
+        lease.HandoverDays = new AdvanceRentPolicy().HandoverDays;
+        lease.CoTenantId = Guid.NewGuid();
+        lease.GuarantorUserId = Guid.NewGuid();
+        var legacy = Active();
+        legacy.Status = LeaseStatus.TerminatedEarly;
+        db.AddRange(lease, legacy);
+        await db.SaveChangesAsync();
+        var today = DateOnly.FromDateTime(End);
+        var notices = new Mock<INotificationService>();
+        Task Run(int offset) => HandoverPolicy.ProcessAsync(db, today.AddDays(offset), notices.Object,
+            Mock.Of<ILogger<LeaseBoundaryProcessor>>());
+        await Run(0);
+        await Run(0);
+        Assert.Equal(today.AddDays(14), lease.HandoverDueOn);
+        var issue = new LeaseDispute { LeaseId = lease.Id, Kind = "Deposit", OpenedById = lease.TenantId, DecisionId = Guid.NewGuid() };
+        db.Add(issue);
+        await db.SaveChangesAsync();
+        await Run(5);
+        await Run(21);
+        Assert.Null(lease.HandoverAssumedAt);
+        Assert.Equal(today.AddDays(5), lease.HandoverPausedOn);
+        issue.ResolvedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        await Run(22);
+        Assert.Equal(today.AddDays(31), lease.HandoverDueOn);
+        await Run(31);
+        Assert.Null(lease.HandoverAssumedAt);
+        await Run(32);
+        await Run(33);
+        Assert.NotNull(lease.HandoverAssumedAt);
+        Assert.Null(lease.PropertyReleasedAt);
+        Assert.Null(lease.LandlordHandoverAt);
+        Assert.Null(lease.TenantHandoverAt);
+        Assert.Null(legacy.HandoverDueOn);
+        Assert.Empty(db.Payments);
+        Assert.Single(db.LeaseHistories.Where(h => h.Action == "HandoverAssumed"));
+        foreach (var actor in new[] { lease.LandlordId, lease.TenantId, lease.CoTenantId.Value, lease.GuarantorUserId.Value })
+            notices.Verify(n => n.SendNotificationAsync(actor, "lease", It.IsAny<string>(), lease.Id), Times.Exactly(4));
+    }
+
     private static void Serve(LeasingDbContext db, Lease lease, DateTime date, bool landlord,
         LeaseRenewalNotification? renewal = null, LeaseTerminationRequest? exit = null, bool confirmed = true, DateTime? recordedAt = null)
     {

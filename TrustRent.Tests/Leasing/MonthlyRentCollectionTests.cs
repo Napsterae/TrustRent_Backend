@@ -1989,7 +1989,21 @@ public class MonthlyRentCollectionTests
         context.Payments.Add(initialPayment);
         await context.SaveChangesAsync();
 
-        // Act
+        var objection = new LeaseDispute
+        {
+            LeaseId = lease.Id, DecisionId = Guid.NewGuid(), OpenedById = tenantId,
+            Kind = "Deposit", IssueReason = "Deduction", DisputedAmount = 100
+        };
+        context.Add(objection);
+        await context.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RefundDepositAsync(lease.Id, 1200m, landlordId));
+        Assert.Empty(service.CapturedRefundOptions);
+        objection.ResolvedAt = DateTime.UtcNow;
+        await context.SaveChangesAsync();
+        Assert.Empty(service.CapturedRefundOptions);
+
+        // Only a separate instruction from the landlord may initiate a refund.
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.RefundDepositAsync(lease.Id, 1200m, tenantId));
         var result = await service.RefundDepositAsync(lease.Id, 1200m, landlordId);
 
         // Assert — no fee flag on deposit refunds (fee never charged on deposits).
