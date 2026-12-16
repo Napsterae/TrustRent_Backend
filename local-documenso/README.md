@@ -51,6 +51,8 @@ Set `ElectronicSignature__Documenso__ReturnOrigin` on the API to the public WeKa
 
 ## Hosted deployment checklist
 
+Follow the [Railway configuration and certificate runbook](../Documentation/Documenso/README.md) for the full setup, staging callback checks and key rotation.
+
 - Keep the original documents, signature records and certificate secrets backed up. Review historical in-progress manual or non-Documenso requests before deploying. They cannot silently switch method. Apply the SigningEvidence migration before this release.
 - Deploy API, web and mobile together. PIN verification now returns `signingUrl` and an optional `returnUrl` instead of `embeddedUrl`. Finish pending signing sessions before switching where possible. Earlier sessions lack the new recipient name binding and can require manual review. Preserve any prior signatures. PIN verification requires the versioned electronic signing agreement. The final Documenso confirmation records the signature separately.
 - Configure ElectronicSignature__Provider as Documenso. Set ElectronicSignature__Documenso__BaseUrl to the public HTTPS origin, ApiKey and WebhookSecret under the same prefix, and SealSha256 to the independently verified 64-digit SHA-256 fingerprint of the DER leaf certificate. Use a separate production certificate and credentials. Do not use any local settings or private network exceptions.
