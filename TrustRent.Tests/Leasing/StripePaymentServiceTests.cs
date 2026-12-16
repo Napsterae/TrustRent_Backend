@@ -76,8 +76,13 @@ public class StripePaymentServiceTests
         _stripeAccountMock.VerifyNoOtherCalls();
     }
 
-    [Fact]
-    public async Task Activation_RequiresLandlordAndCurrentConsentAndVerifiedPlatformPayment()
+    [Theory]
+    [InlineData(0, 60)]
+    [InlineData(1, 0)]
+    [InlineData(3, 30)]
+    [InlineData(9, 45)]
+    [InlineData(12, 60)]
+    public async Task Activation_RequiresLandlordAndCurrentConsentAndVerifiedPlatformPayment(int months, int amount)
     {
         var (_, db) = CreateService();
         using var context = db;
@@ -85,7 +90,8 @@ public class StripePaymentServiceTests
         {
             Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), TenantId = Guid.NewGuid(),
             Status = TrustRent.Shared.Models.LeaseStatus.AwaitingServiceActivation, RequiresServiceActivation = true,
-            RentDeclarationId = Guid.NewGuid(), ContractType = "Informal"
+            RentDeclarationId = Guid.NewGuid(), ContractType = "Informal", DurationMonths = months,
+            AdvanceAtStart = months > 0 ? true : null
         };
         db.Add(lease);
         await db.SaveChangesAsync();
@@ -104,7 +110,7 @@ public class StripePaymentServiceTests
         service.SetCreateFunc((options, request) =>
         {
             calls++;
-            Assert.Equal(6000L, options.Amount);
+            Assert.Equal(amount * 100L, options.Amount);
             Assert.Equal("eur", options.Currency);
             Assert.Null(options.TransferData);
             Assert.Null(options.ApplicationFeeAmount);
@@ -114,22 +120,32 @@ public class StripePaymentServiceTests
         });
         service.SetGetResult(intent);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.BeginActivationAsync(lease.Id, lease.TenantId, ServicePricing.Version));
+            service.BeginActivationAsync(lease.Id, lease.TenantId, ServicePricing.VersionFor(lease)));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.BeginActivationAsync(lease.Id, lease.LandlordId, "old"));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.Version));
+            service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease)));
         Assert.Equal(0, calls);
         _stripeAccountMock.Setup(x => x.GetAccountForPropertyAsync(lease.PropertyId)).ReturnsAsync(
             new StripeAccountDto(Guid.NewGuid(), lease.LandlordId, lease.PropertyId, "acct_test", true, true, true, true, DateTime.UtcNow));
+        if (amount == 0)
+        {
+            var result = await service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease));
+            Assert.Equal("activated", result.Status);
+            Assert.Equal(0, calls);
+            Assert.NotNull(lease.ServiceAcceptedAt);
+            Assert.Null(lease.ServicePaidAt);
+            activation.Verify(x => x.CompleteServiceActivationAsync(lease.Id, null), Times.Once);
+            return;
+        }
         for (var i = 0; i < 2; i++)
-            await service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.Version);
+            await service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease));
         Assert.Equal(1, calls);
         Assert.NotNull(lease.ServiceAcceptedAt);
         var pricing = await service.GetServicePricingAsync(lease.Id, lease.LandlordId);
         Assert.Equal(lease.ServiceAcceptedAt, pricing.AcceptedAt);
-        Assert.Contains("rendas antecipadas têm a taxa normal, sem desconto", pricing.Conditions);
-        Assert.Equal(60m, pricing.SetupFee);
+        Assert.Contains("sem desconto", pricing.Conditions);
+        Assert.Equal(amount, pricing.SetupFee);
         Assert.Equal(5m, pricing.MonthlyDiscount);
         Assert.Equal(30m, pricing.MonthlyFee);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GetServicePricingAsync(lease.Id, lease.TenantId));
@@ -138,7 +154,7 @@ public class StripePaymentServiceTests
         intent.AmountReceived = 5999;
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.ConfirmActivationAsync(lease.Id, lease.LandlordId));
         activation.VerifyNoOtherCalls();
-        intent.AmountReceived = 6000;
+        intent.AmountReceived = amount * 100;
         await service.HandlePaymentSucceededAsync(intent.Id);
         activation.Verify(x => x.CompleteServiceActivationAsync(lease.Id, intent.Id), Times.Once);
         Assert.Empty(db.Payments);

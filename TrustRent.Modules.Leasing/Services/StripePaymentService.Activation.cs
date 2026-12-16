@@ -23,18 +23,20 @@ public partial class StripePaymentService
     {
         var lease = await LandlordLeaseAsync(leaseId, actor);
         var balance = await ServicePricing.BalanceAsync(_db, lease);
-        return new(lease.ServiceTermsVersion ?? ServicePricing.Version, lease.RequiresServiceActivation ? ServicePricing.SetupFee : 0,
+        var plan = ServicePricing.Tiered(lease) ? ServicePricing.Preview(lease) : null;
+        return new(lease.ServiceTermsVersion ?? ServicePricing.VersionFor(lease), lease.RequiresServiceActivation ? ServicePricing.Activation(lease) : 0,
             _platformFeePerMonth / 100m, lease.RequiresServiceActivation ? ServicePricing.Discount : 0,
             balance.Used, balance.Reserved, balance.Available, lease.ServicePaidAt, lease.ManagementEndedAt,
-            lease.RequiresServiceActivation ? ServicePricing.Conditions : "",
-            lease.RequiresServiceActivation ? ServicePricing.Consent : "", lease.ServiceAcceptedAt);
+            lease.RequiresServiceActivation ? ServicePricing.TermsFor(lease) : "",
+            lease.RequiresServiceActivation ? (ServicePricing.Activation(lease) == 0 ? ServicePricing.FreeConsent : ServicePricing.Consent) : "", lease.ServiceAcceptedAt,
+            plan?.TotalFees, plan?.TotalDiscount, lease.IsOpenEnded ? null : plan?.RegularMonths);
     }
 
     public async Task<PaymentClientSecretDto> BeginActivationAsync(Guid leaseId, Guid actor, string termsVersion)
     {
         var lease = await LandlordLeaseAsync(leaseId, actor);
         if (!lease.RequiresServiceActivation || lease.Status != LeaseStatus.AwaitingServiceActivation ||
-            lease.ServicePaidAt != null || termsVersion != ServicePricing.Version ||
+            lease.ServicePaidAt != null || termsVersion != ServicePricing.VersionFor(lease) ||
             _platformFeePerMonth != ServicePricing.StandardFee * 100)
             throw new InvalidOperationException("Confirma os preços e o estado da candidatura.");
         var catalog = _catalogAccess ?? throw new InvalidOperationException("Serviço indisponível.");
@@ -57,18 +59,29 @@ public partial class StripePaymentService
         if (account == null || account.UserId != actor || !account.ChargesEnabled || !account.PayoutsEnabled)
             throw new InvalidOperationException("Configura uma conta de recebimento ativa antes de pagar a ativação.");
 
+        if (ServicePricing.Activation(lease) == 0)
+        {
+            var service = _leaseService ?? throw new InvalidOperationException("Serviço indisponível.");
+            lease.ServiceTermsVersion = termsVersion;
+            lease.ServiceAcceptedAt = DateTime.UtcNow;
+            lease.BillingVersion = Guid.NewGuid();
+            // The same scoped context persists consent and transition atomically. No Stripe charge.
+            await service.CompleteServiceActivationAsync(lease.Id, null);
+            return new("", lease.Id, 0, "eur", "activated");
+        }
+
         var intent = lease.ServiceIntentId == null
             ? await StripeCreatePaymentIntentAsync(new PaymentIntentCreateOptions
             {
-                Amount = (long)(ServicePricing.SetupFee * 100), Currency = "eur",
+                Amount = (long)(ServicePricing.Activation(lease) * 100), Currency = "eur",
                 Description = "WeKaza · Ativação da gestão do arrendamento",
                 AutomaticPaymentMethods = new PaymentIntentAutomaticPaymentMethodsOptions { Enabled = true, AllowRedirects = "never" },
                 Metadata = new Dictionary<string, string>
                 {
                     ["type"] = "management_activation", ["lease_id"] = lease.Id.ToString(),
-                    ["landlord_id"] = actor.ToString(), ["terms"] = ServicePricing.Version
+                    ["landlord_id"] = actor.ToString(), ["terms"] = ServicePricing.VersionFor(lease)
                 }
-            }, new RequestOptions { IdempotencyKey = $"management_{leaseId}_{ServicePricing.Version}" })
+            }, new RequestOptions { IdempotencyKey = $"management_{leaseId}_{ServicePricing.VersionFor(lease)}" })
             : await StripeGetPaymentIntentAsync(lease.ServiceIntentId);
         if (lease.ServiceIntentId == null)
         {
@@ -79,21 +92,21 @@ public partial class StripePaymentService
             await _db.SaveChangesAsync();
         }
 
-        return new(intent.ClientSecret, lease.Id, ServicePricing.SetupFee, "eur", intent.Status);
+        return new(intent.ClientSecret, lease.Id, ServicePricing.Activation(lease), "eur", intent.Status);
     }
 
     public async Task<bool> ConfirmActivationAsync(Guid leaseId, Guid actor)
     {
         var lease = await LandlordLeaseAsync(leaseId, actor);
-        if (lease.ServicePaidAt != null) return true;
+        if (ServicePricing.Activated(lease)) return true;
         if (lease.ServiceIntentId == null) throw new InvalidOperationException("Falta iniciar o pagamento.");
         var intent = await StripeGetPaymentIntentAsync(lease.ServiceIntentId);
         if (intent.Status != "succeeded") return false;
-        if (intent.Id != lease.ServiceIntentId || intent.AmountReceived != ServicePricing.SetupFee * 100 ||
+        if (intent.Id != lease.ServiceIntentId || intent.AmountReceived != ServicePricing.Activation(lease) * 100 ||
             intent.Currency != "eur" || intent.Metadata?.GetValueOrDefault("type") != "management_activation" ||
             intent.Metadata.GetValueOrDefault("lease_id") != lease.Id.ToString() ||
             intent.Metadata.GetValueOrDefault("landlord_id") != actor.ToString() ||
-            intent.Metadata.GetValueOrDefault("terms") != ServicePricing.Version)
+            intent.Metadata.GetValueOrDefault("terms") != ServicePricing.VersionFor(lease))
             throw new InvalidOperationException("Os dados da ativação não correspondem à candidatura.");
 
         var service = _leaseService ?? throw new InvalidOperationException("Serviço indisponível.");

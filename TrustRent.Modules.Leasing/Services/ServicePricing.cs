@@ -19,7 +19,87 @@ public static class ServicePricing
 
         Sem recebimento não há taxa mensal nem consumo do desconto. A falta de pagamento do inquilino não dá origem a reembolso da ativação. Podes encerrar a gestão sem penalização. O desconto não é convertível em dinheiro. Mantêm-se os direitos legais aplicáveis.
         """;
+    public const string FreeConsent = "Aceito as condições e peço o início imediato da gestão sem taxa de ativação.";
     public const string Consent = "Aceito estas condições de preço e peço que a prestação do serviço comece logo após o pagamento.";
+
+    public static bool Tiered(Lease lease) => lease.AdvanceAtStart.HasValue && lease.ServiceTermsVersion != Version;
+
+    public static decimal Activation(Lease lease) =>
+        Activation(lease.DurationMonths, Tiered(lease) && !lease.IsOpenEnded, lease.AdvanceRentMonths);
+
+    public static decimal Activation(int months, bool tiered, int advances)
+    {
+        if (!tiered || months <= 0) return SetupFee;
+        var tier = months <= 6 ? 30m : months <= 9 ? 45m : SetupFee;
+        var regular = months - 1 - advances;
+        return regular <= 0 ? 0 : Math.Min(tier, (regular - 1) * Discount + StandardFee);
+    }
+
+    public static bool Activated(Lease lease) => lease.ServicePaidAt.HasValue ||
+        (Activation(lease) == 0 && lease.ServiceAcceptedAt.HasValue && lease.ServiceIntentId == null &&
+         lease.ServiceTermsVersion == VersionFor(lease) &&
+         lease.Status != TrustRent.Shared.Models.LeaseStatus.AwaitingServiceActivation);
+
+    public static string VersionFor(Lease lease) => !Tiered(lease) ? Version :
+        $"management-v2-{lease.DurationMonths}-{lease.AdvanceRentMonths}-{(lease.AdvanceAtStart == true ? "start" : "end")}";
+
+    public record DiscountMonth(int Month, decimal Discount);
+    public record Estimate(int RegularMonths, decimal InitialFees, decimal TotalDiscount, decimal? TotalFees,
+        IReadOnlyList<DiscountMonth> Discounts);
+
+    private static int RegularMonths(Lease lease) => Math.Max(0, lease.DurationMonths - 1 - lease.AdvanceRentMonths);
+
+    private static decimal ForMonth(Lease lease, int index, decimal available)
+    {
+        var last = RentSchedule.FirstRegularIndex(lease) + RegularMonths(lease) - 1;
+        var settle = Tiered(lease) && !lease.IsOpenEnded && index == last;
+        return Math.Min(settle ? StandardFee : Discount, available);
+    }
+
+    public static Estimate Preview(Lease lease)
+    {
+        var months = RegularMonths(lease);
+        var available = Activation(lease);
+        var initial = StandardFee * (1 + lease.AdvanceRentMonths);
+        var rows = new List<DiscountMonth>();
+        for (var i = 0; available > 0 && (lease.IsOpenEnded || i < months); i++)
+        {
+            var index = RentSchedule.FirstRegularIndex(lease) + i;
+            var discount = ForMonth(lease, index, available);
+            rows.Add(new(index + 1, discount));
+            available -= discount;
+        }
+        return new(months, initial, Activation(lease) - available,
+            lease.IsOpenEnded ? null : initial + months * StandardFee + available, rows);
+    }
+
+    public static string TermsFor(Lease lease)
+    {
+        if (!Tiered(lease)) return Conditions;
+        var plan = Preview(lease);
+        var pt = System.Globalization.CultureInfo.GetCultureInfo("pt-PT");
+        string Money(decimal amount) => amount.ToString("C2", pt);
+        var schedule = string.Join(", ", plan.Discounts.Select(m => $"{m.Month}.º mês (−{Money(m.Discount)})"));
+        var timing = lease.IsOpenEnded
+            ? "Sem prazo definido, o desconto mantém-se em 5 € por renda mensal regular até esgotar o saldo."
+            : "Na última renda mensal regular do prazo inicial aplicamos o saldo restante, até 30 €. O preço de ativação já está limitado ao desconto recuperável se todas as rendas forem pagas.";
+        var estimate = plan.TotalFees.HasValue
+            ? $"Para o prazo inicial de {lease.DurationMonths} meses, prevemos {Money(plan.TotalDiscount)} de descontos e {Money(plan.TotalFees.Value)} de encargos totais, incluindo a ativação, se todas as rendas forem pagas."
+            : "O custo total depende da duração da gestão.";
+        var allocation = RentSchedule.Allocation(lease);
+        var prepaid = allocation == null ? "" : $" O adiantamento cobre o período indicado — {allocation.ToLowerInvariant()}.";
+        return $"""
+            A ativação única da gestão custa {Money(Activation(lease))}, com ou sem minuta. Inclui pagamentos, documentos, avisos e histórico. Escolhes o inquilino. A WeKaza não garante o pagamento da renda.
+
+            A taxa normal é de 30 € por mês de renda recebido. O pagamento inicial inclui a primeira renda e {lease.AdvanceRentMonths} rendas antecipadas, sem desconto. Taxa inicial prevista de {Money(plan.InitialFees)}.{prepaid} A caução não tem taxa nem dá desconto.
+
+            Descontamos 5 € por renda mensal regular recebida na WeKaza enquanto houver saldo. {timing} Numa renda partilhada, a taxa e o desconto são proporcionais às quotas pagas.
+
+            {estimate} {(schedule.Length == 0 ? "Não há rendas mensais regulares elegíveis para desconto." : "Descontos previstos por mês do arrendamento — " + schedule + ".")}
+
+            Sem recebimento não há taxa mensal nem consumo definitivo de desconto. Se faltarem pagamentos, pode ficar saldo por utilizar. Os valores podem mudar por falha, atraso ou devolução. Podes encerrar a gestão sem penalização. O saldo não se converte em dinheiro. A falta de pagamento do inquilino não dá origem a reembolso da ativação. Mantêm-se os direitos legais aplicáveis.
+            """;
+    }
 
     public record Balance(decimal Used, decimal Reserved, decimal Available);
 
@@ -33,7 +113,7 @@ public static class ServicePricing
             .Sum(p => p.ActivationDiscount);
         var reserved = payments.Where(p => p.Status is PaymentStatus.Processing or PaymentStatus.Pending)
             .Sum(p => p.ActivationDiscount);
-        return new(used, reserved, Math.Max(0, SetupFee - used - reserved));
+        return new(used, reserved, Math.Max(0, Activation(lease) - used - reserved));
     }
 
     public static async Task<decimal> ReserveMonthlyAsync(LeasingDbContext db, Lease lease, Guid payer, DateTime period)
@@ -46,8 +126,10 @@ public static class ServicePricing
             p.Status != PaymentStatus.Failed && p.Status != PaymentStatus.Refunded).ToListAsync();
         var applied = prior.Where(p => RentSchedule.BillingPeriod(p) == period).ToList();
         if (applied.Any(p => p.TenantId == payer)) return 0;
-        var share = RentSchedule.GetExpectedPayers(lease, Discount).SingleOrDefault(p => p.TenantId == payer);
-        var remaining = Math.Max(0, Discount - applied.Sum(p => p.ActivationDiscount));
+        var allocated = applied.Sum(p => p.ActivationDiscount);
+        var target = ForMonth(lease, RentSchedule.MonthIndex(lease, period), balance.Available + allocated);
+        var share = RentSchedule.GetExpectedPayers(lease, target).SingleOrDefault(p => p.TenantId == payer);
+        var remaining = Math.Max(0, target - allocated);
         return Math.Min(share.Amount, Math.Min(balance.Available, remaining));
     }
 }

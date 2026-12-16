@@ -144,6 +144,9 @@ public static class AdminLeasingEndpoints
                     x.Deposit,
                     x.ContractType,
                     x.AdvanceAtStart, x.AdvanceRentMonths, x.DurationMonths, x.LeaseRegime,
+                    ActivationPrice = TrustRent.Modules.Leasing.Services.ServicePricing.Activation(x.DurationMonths,
+                        x.AdvanceAtStart.HasValue && x.ServiceTermsVersion != TrustRent.Modules.Leasing.Services.ServicePricing.Version &&
+                        x.LeaseRegime != LeaseRegime.OpenEnded, x.AdvanceRentMonths),
                     x.RequiresServiceActivation, x.ServiceTermsVersion, x.ServiceAcceptedAt, x.ServicePaidAt, x.ManagementEndedAt,
                     ActivationCreditUsed = db.Payments.Where(p => p.LeaseId == x.Id && p.Type == PaymentType.MonthlyRent &&
                         (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded))

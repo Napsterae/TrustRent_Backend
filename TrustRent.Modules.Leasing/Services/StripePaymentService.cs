@@ -289,7 +289,7 @@ public partial class StripePaymentService : IStripePaymentService
         }
 
         var fullLease = await _db.Leases.AsNoTracking().SingleOrDefaultAsync(l => l.Id == leaseId);
-        if (fullLease is { RequiresServiceActivation: true, ServicePaidAt: null })
+        if (fullLease is { RequiresServiceActivation: true } && !ServicePricing.Activated(fullLease))
             throw new InvalidOperationException("Falta a ativação da gestão pelo senhorio.");
         var breakdown = CalculateBreakdown(lease.MonthlyRent, lease.AdvanceRentMonths, lease.Deposit ?? 0);
 
@@ -565,7 +565,7 @@ public partial class StripePaymentService : IStripePaymentService
                     Type = PaymentType.MonthlyRent,
                     Amount = (decimal)stripePi.Amount / 100m,
                     ActivationDiscount = int.TryParse(stripePi.Metadata?.GetValueOrDefault("activation_discount_cents"), out var cents)
-                        ? Math.Clamp(cents / 100m, 0m, ServicePricing.Discount) : 0m,
+                        ? Math.Clamp(cents / 100m, 0m, ServicePricing.StandardFee) : 0m,
                     PlatformFee = stripePi.ApplicationFeeAmount.HasValue ? (decimal)stripePi.ApplicationFeeAmount.Value / 100m : 0m,
                     LandlordAmount = (decimal)stripePi.Amount / 100m - (stripePi.ApplicationFeeAmount.HasValue ? (decimal)stripePi.ApplicationFeeAmount.Value / 100m : 0m),
                     RentAmount = customAmount ?? periodRent,
@@ -702,7 +702,7 @@ public partial class StripePaymentService : IStripePaymentService
                 PaymentMethod = paymentMethod.StripePaymentMethodId,
                 OffSession = true,
                 Confirm = true,
-                ApplicationFeeAmount = feeInCents,
+                ApplicationFeeAmount = feeInCents > 0 ? feeInCents : null,
                 TransferData = new PaymentIntentTransferDataOptions { Destination = stripeAccount.StripeAccountId },
                 Metadata = new Dictionary<string, string>
                 {
@@ -1477,7 +1477,7 @@ public partial class StripePaymentService : IStripePaymentService
             PaymentIntent = payment.StripePaymentIntentId,
             Amount = (long)Math.Round(amount * 100m, MidpointRounding.AwayFromZero),
             ReverseTransfer = true,
-            RefundApplicationFee = isFullRefund,
+            RefundApplicationFee = isFullRefund && payment.PlatformFee > 0,
             Metadata = new Dictionary<string, string>
             {
                 ["type"] = "monthly_rent_refund",

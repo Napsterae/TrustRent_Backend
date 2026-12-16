@@ -6,7 +6,7 @@ namespace TrustRent.Modules.Leasing.Contracts.Interfaces;
 public interface ILeaseService
 {
     Task<LeaseDto> InitiateLeaseProcedureAsync(Guid applicationId, Guid userId, InitiateLeaseProcedureDto dto);
-    Task<LeaseDto> CompleteServiceActivationAsync(Guid leaseId, string verifiedIntentId);
+    Task<LeaseDto> CompleteServiceActivationAsync(Guid leaseId, string? verifiedIntentId);
     Task<LeaseDto> CounterProposeStartDateAsync(Guid leaseId, Guid userId, ConfirmLeaseStartDateDto dto);
     Task<LeaseDto> ConfirmLeaseStartDateAsync(Guid leaseId, Guid userId, ConfirmLeaseStartDateDto dto);
     Task<LeaseDto> UploadSignedContractAsync(Guid leaseId, Guid userId, byte[] pdfBytes, string originalFileName);

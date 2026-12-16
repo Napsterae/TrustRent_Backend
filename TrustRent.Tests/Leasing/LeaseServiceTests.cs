@@ -817,7 +817,7 @@ public class LeaseServiceTests
         _bgJobsMock.Verify(j => j.Create(It.IsAny<Hangfire.Common.Job>(), It.IsAny<Hangfire.States.IState>()), Times.Never);
         var saved = await context.Leases.FindAsync(result.Id);
         saved!.ServiceIntentId = "pi_platform";
-        saved.ServiceTermsVersion = ServicePricing.Version;
+        saved.ServiceTermsVersion = ServicePricing.VersionFor(saved);
         saved.ServiceAcceptedAt = DateTime.UtcNow;
         await context.SaveChangesAsync();
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.CompleteServiceActivationAsync(result.Id, "wrong"));

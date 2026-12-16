@@ -275,22 +275,23 @@ public class LeaseService : ILeaseService
         return await StartManagementAsync(lease, appContext, userId);
     }
 
-    public async Task<LeaseDto> CompleteServiceActivationAsync(Guid leaseId, string verifiedIntentId)
+    public async Task<LeaseDto> CompleteServiceActivationAsync(Guid leaseId, string? verifiedIntentId)
     {
         var lease = await _context.Leases.Include(l => l.History).Include(l => l.Signatures)
             .SingleAsync(l => l.Id == leaseId);
-        if (!lease.RequiresServiceActivation || string.IsNullOrEmpty(verifiedIntentId) ||
+        var free = ServicePricing.Activation(lease) == 0;
+        if (!lease.RequiresServiceActivation || (free ? verifiedIntentId != null : string.IsNullOrEmpty(verifiedIntentId)) ||
             lease.ServiceIntentId != verifiedIntentId || lease.ServiceAcceptedAt == null ||
-            lease.ServiceTermsVersion != ServicePricing.Version)
+            lease.ServiceTermsVersion != ServicePricing.VersionFor(lease))
             throw new InvalidOperationException("Não foi possível confirmar a ativação.");
-        if (lease.ServicePaidAt.HasValue) return lease.ToDto();
+        if (ServicePricing.Activated(lease)) return lease.ToDto();
         if (lease.Status != LeaseStatus.AwaitingServiceActivation)
             throw new InvalidOperationException("A ativação já não está pendente.");
         var application = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId)
             ?? throw new KeyNotFoundException("Candidatura não encontrada.");
         LeaseValidator.ValidateDeclaration(lease, application);
         lease.UpdatedAt = DateTime.UtcNow;
-        lease.ServicePaidAt = lease.UpdatedAt;
+        if (!free) lease.ServicePaidAt = lease.UpdatedAt;
         lease.History.Add(new LeaseHistory
         {
             LeaseId = lease.Id, ActorId = lease.LandlordId, Action = "ServiceActivated",

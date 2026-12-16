@@ -42,7 +42,7 @@ public class ContractGenerationJob : IContractGenerationJob
             .Include(l => l.History)
             .FirstOrDefaultAsync(l => l.Id == leaseId);
 
-        if (lease == null || (lease.RequiresServiceActivation && !lease.ServicePaidAt.HasValue) || lease.ContractType != "Official" || lease.Status != LeaseStatus.GeneratingContract)
+        if (lease == null || (lease.RequiresServiceActivation && !Services.ServicePricing.Activated(lease)) || lease.ContractType != "Official" || lease.Status != LeaseStatus.GeneratingContract)
             return;
 
         try
