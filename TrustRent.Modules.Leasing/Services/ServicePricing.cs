@@ -19,8 +19,15 @@ public static class ServicePricing
 
         Sem recebimento não há taxa mensal nem consumo do desconto. A falta de pagamento do inquilino não dá origem a reembolso da ativação. Podes encerrar a gestão sem penalização. O desconto não é convertível em dinheiro. Mantêm-se os direitos legais aplicáveis.
         """;
-    public const string FreeConsent = "Aceito as condições e peço o início imediato da gestão sem taxa de ativação.";
-    public const string Consent = "Aceito estas condições de preço e peço que a prestação do serviço comece logo após o pagamento.";
+    public const string WithdrawalTerms = """
+        Livre resolução do serviço de gestão
+        Se contratares como consumidor, em regra podes resolver o serviço sem indicar motivo nos 14 dias a contar da celebração. Podes usar «Rescindir o contrato de gestão aqui» na candidatura ou em Pagamentos, ou comunicar à WeKaza uma declaração inequívoca. Guarda prova do envio. O pedido de início imediato não elimina por si só este direito.
+
+        Se pedires o início durante esse prazo, pode ser devido o valor proporcional ao serviço já prestado, nos termos legais. Quando aplicável, o reembolso é efetuado no prazo de 14 dias a contar da comunicação, pelo mesmo meio de pagamento, salvo acordo expresso em contrário sem custos. A resolução da gestão não põe fim ao arrendamento nem decide o destino da caução.
+
+        Modelo facultativo para enviar à WeKaza — Comunico que exerço o direito de livre resolução do serviço de gestão contratado em [data], referência [identificador]. Nome e morada do consumidor, data e assinatura (apenas em papel).
+        """;
+
 
     public static bool Tiered(Lease lease) => lease.AdvanceAtStart.HasValue && lease.ServiceTermsVersion != Version;
 

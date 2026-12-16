@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Stripe;
+using System.Text.Json;
+using TrustRent.Modules.Leasing.Jobs;
 using TrustRent.Modules.Leasing.Contracts.DTOs;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
@@ -19,26 +21,50 @@ public partial class StripePaymentService
         return lease;
     }
 
+    private ServicePricingDto Offer(Lease lease)
+    {
+        var plan = ServicePricing.Tiered(lease) ? ServicePricing.Preview(lease) : null;
+        var fee = lease.RequiresServiceActivation ? ServicePricing.Activation(lease) : 0;
+        var version = lease.ServiceTermsVersion ?? ServicePricing.VersionFor(lease);
+        var terms = (ServicePricing.TermsFor(lease) + "\n\n" + ServicePricing.WithdrawalTerms).ReplaceLineEndings("\n");
+        const string consent = "Li e aceito as condições e os preços do serviço de gestão da WeKaza.";
+        var start = "Peço expressamente que a gestão comece " +
+            (fee == 0 ? "após a confirmação" : "após o pagamento") +
+            ", antes de terminar o prazo de livre resolução. Compreendo que posso ter de pagar a parte do serviço já prestada.";
+        var text = string.Join("\n\n", version, terms, consent, start);
+        return new(version, fee, _platformFeePerMonth / 100m, lease.RequiresServiceActivation ? ServicePricing.Discount : 0,
+            0, 0, 0, null, null, lease.RequiresServiceActivation ? terms : "", consent, null, plan?.TotalFees,
+            plan?.TotalDiscount, lease.IsOpenEnded ? null : plan?.RegularMonths, start, text, ManagementDocument.Digest(text));
+    }
+
     public async Task<ServicePricingDto> GetServicePricingAsync(Guid leaseId, Guid actor)
     {
         var lease = await LandlordLeaseAsync(leaseId, actor);
+        var docs = await _db.ManagementDocuments.AsNoTracking().Where(d => d.LeaseId == leaseId && d.LandlordId == actor).ToListAsync();
+        var accepted = docs.SingleOrDefault(d => d.Kind == ManagementDocument.Acceptance);
+        var withdrawn = docs.SingleOrDefault(d => d.Kind == ManagementDocument.Withdrawal);
+        var quote = accepted?.QuoteJson == null ? Offer(lease) : JsonSerializer.Deserialize<ServicePricingDto>(accepted.QuoteJson)!;
         var balance = await ServicePricing.BalanceAsync(_db, lease);
-        var plan = ServicePricing.Tiered(lease) ? ServicePricing.Preview(lease) : null;
-        return new(lease.ServiceTermsVersion ?? ServicePricing.VersionFor(lease), lease.RequiresServiceActivation ? ServicePricing.Activation(lease) : 0,
-            _platformFeePerMonth / 100m, lease.RequiresServiceActivation ? ServicePricing.Discount : 0,
-            balance.Used, balance.Reserved, balance.Available, lease.ServicePaidAt, lease.ManagementEndedAt,
-            lease.RequiresServiceActivation ? ServicePricing.TermsFor(lease) : "",
-            lease.RequiresServiceActivation ? (ServicePricing.Activation(lease) == 0 ? ServicePricing.FreeConsent : ServicePricing.Consent) : "", lease.ServiceAcceptedAt,
-            plan?.TotalFees, plan?.TotalDiscount, lease.IsOpenEnded ? null : plan?.RegularMonths);
+        var owner = _userService == null ? null : await _userService.GetProfileAsync(actor);
+        return quote with
+        {
+            Used = balance.Used, Reserved = balance.Reserved, Available = balance.Available,
+            PaidAt = lease.ServicePaidAt, EndedAt = lease.ManagementEndedAt, AcceptedAt = lease.ServiceAcceptedAt,
+            Acceptance = accepted?.Receipt(), Withdrawal = withdrawn?.Receipt(),
+            AccountName = owner?.Name, AccountEmail = owner?.Email
+        };
     }
 
-    public async Task<PaymentClientSecretDto> BeginActivationAsync(Guid leaseId, Guid actor, string termsVersion)
+    public async Task<PaymentClientSecretDto> BeginActivationAsync(Guid leaseId, Guid actor, string termsVersion, string offerHash)
     {
         var lease = await LandlordLeaseAsync(leaseId, actor);
-        if (!lease.RequiresServiceActivation || lease.Status != LeaseStatus.AwaitingServiceActivation ||
+        var document = await _db.ManagementDocuments.FindAsync(leaseId, ManagementDocument.Acceptance);
+        var quote = document?.QuoteJson == null ? Offer(lease) : JsonSerializer.Deserialize<ServicePricingDto>(document.QuoteJson)!;
+        if (quote.SetupFee != ServicePricing.Activation(lease) || quote.Version != termsVersion ||
+            !lease.RequiresServiceActivation || lease.Status != LeaseStatus.AwaitingServiceActivation ||
             lease.ServicePaidAt != null || termsVersion != ServicePricing.VersionFor(lease) ||
-            _platformFeePerMonth != ServicePricing.StandardFee * 100)
-            throw new InvalidOperationException("Confirma os preços e o estado da candidatura.");
+            quote.OfferHash != offerHash || _platformFeePerMonth != ServicePricing.StandardFee * 100)
+            throw new InvalidOperationException("Atualiza a candidatura e confirma as condições em vigor.");
         var catalog = _catalogAccess ?? throw new InvalidOperationException("Serviço indisponível.");
         var application = await catalog.GetApplicationContextAsync(lease.ApplicationId)
             ?? throw new KeyNotFoundException("Candidatura não encontrada.");
@@ -59,13 +85,35 @@ public partial class StripePaymentService
         if (account == null || account.UserId != actor || !account.ChargesEnabled || !account.PayoutsEnabled)
             throw new InvalidOperationException("Configura uma conta de recebimento ativa antes de pagar a ativação.");
 
+        if (document == null)
+        {
+            var now = DateTime.UtcNow;
+            document = ManagementDocument.Record(lease, now, quote);
+            _db.ManagementDocuments.Add(document);
+            lease.ServiceTermsVersion = termsVersion;
+            lease.ServiceAcceptedAt = now;
+            lease.BillingVersion = Guid.NewGuid();
+            try { await _db.SaveChangesAsync(); }
+            catch (DbUpdateException)
+            {
+                if (!await _db.ManagementDocuments.AsNoTracking().AnyAsync(d => d.LeaseId == leaseId && d.Kind == ManagementDocument.Acceptance)) throw;
+                throw new InvalidOperationException("Aceitação já registada. Atualiza a candidatura para continuar.");
+            }
+        }
+        else if (document.LandlordId != actor || document.QuoteJson == null)
+            throw new InvalidOperationException("As condições não correspondem à aceitação registada.");
+
+        // Do not release a payment secret or start free management before sending the durable copy.
+        if (_userService == null || _emailService == null ||
+            !await ManagementEmailJob.DispatchAsync(_db, document, _userService, _emailService, _logger))
+            throw new InvalidOperationException("Condições guardadas. O envio por email está pendente. Volta a tentar dentro de alguns minutos.");
+
+        await _db.Entry(lease).ReloadAsync();
+        if (lease.Status != LeaseStatus.AwaitingServiceActivation)
+            throw new InvalidOperationException("A ativação já não está pendente.");
         if (ServicePricing.Activation(lease) == 0)
         {
             var service = _leaseService ?? throw new InvalidOperationException("Serviço indisponível.");
-            lease.ServiceTermsVersion = termsVersion;
-            lease.ServiceAcceptedAt = DateTime.UtcNow;
-            lease.BillingVersion = Guid.NewGuid();
-            // The same scoped context persists consent and transition atomically. No Stripe charge.
             await service.CompleteServiceActivationAsync(lease.Id, null);
             return new("", lease.Id, 0, "eur", "activated");
         }
@@ -86,19 +134,27 @@ public partial class StripePaymentService
         if (lease.ServiceIntentId == null)
         {
             lease.ServiceIntentId = intent.Id;
-            lease.ServiceTermsVersion = termsVersion;
-            lease.ServiceAcceptedAt = DateTime.UtcNow;
             lease.BillingVersion = Guid.NewGuid();
             await _db.SaveChangesAsync();
         }
 
-        return new(intent.ClientSecret, lease.Id, ServicePricing.Activation(lease), "eur", intent.Status);
+        return new(intent.ClientSecret, lease.Id, ServicePricing.Activation(lease), "eur", intent.Status, document.Receipt());
+    }
+
+    public async Task CancelWithdrawnActivationAsync(Guid leaseId)
+    {
+        var lease = await _db.Leases.SingleAsync(l => l.Id == leaseId);
+        if (lease.ServiceIntentId == null || lease.ServicePaidAt.HasValue ||
+            !await _db.ManagementDocuments.AnyAsync(d => d.LeaseId == leaseId && d.Kind == ManagementDocument.Withdrawal)) return;
+        var intent = await StripeGetPaymentIntentAsync(lease.ServiceIntentId);
+        if (intent.Status == "succeeded") await ConfirmActivationAsync(leaseId, lease.LandlordId);
+        else if (intent.Status != "canceled") await new PaymentIntentService().CancelAsync(intent.Id);
     }
 
     public async Task<bool> ConfirmActivationAsync(Guid leaseId, Guid actor)
     {
         var lease = await LandlordLeaseAsync(leaseId, actor);
-        if (ServicePricing.Activated(lease)) return true;
+        if (ServicePricing.Activated(lease)) return lease.Status != LeaseStatus.ManagementEnded;
         if (lease.ServiceIntentId == null) throw new InvalidOperationException("Falta iniciar o pagamento.");
         var intent = await StripeGetPaymentIntentAsync(lease.ServiceIntentId);
         if (intent.Status != "succeeded") return false;
@@ -109,6 +165,18 @@ public partial class StripePaymentService
             intent.Metadata.GetValueOrDefault("terms") != ServicePricing.VersionFor(lease))
             throw new InvalidOperationException("Os dados da ativação não correspondem à candidatura.");
 
+        var withdrawal = await _db.ManagementDocuments.FindAsync(leaseId, ManagementDocument.Withdrawal);
+        if (withdrawal != null)
+        {
+            // A payment racing with withdrawal needs reconciliation, never reactivation.
+            lease.ServicePaidAt = DateTime.UtcNow;
+            lease.BillingVersion = Guid.NewGuid();
+            withdrawal.ReviewedAt = null;
+            withdrawal.ReviewedBy = null;
+            withdrawal.ReviewReference = null;
+            await _db.SaveChangesAsync();
+            return false;
+        }
         var service = _leaseService ?? throw new InvalidOperationException("Serviço indisponível.");
         try { await service.CompleteServiceActivationAsync(lease.Id, intent.Id); }
         catch (DbUpdateConcurrencyException)

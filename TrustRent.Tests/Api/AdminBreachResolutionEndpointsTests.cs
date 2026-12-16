@@ -38,6 +38,41 @@ namespace TrustRent.Tests.Api;
 public class AdminBreachResolutionEndpointsTests
 {
     [Fact]
+    public async Task WithdrawalQueue_RequiresAdmin_RecordsReviewOnceWithoutChangingEvidence()
+    {
+        await using var harness = await BreachEndpointHarness.CreateAsync();
+        var lease = CreateThreeMonthsLateLease();
+        lease.ServiceAcceptedAt = DateTime.UtcNow.AddDays(-1);
+        var document = ManagementDocument.Record(lease, DateTime.UtcNow);
+        harness.LeasingDb.AddRange(lease, document);
+        await harness.LeasingDb.SaveChangesAsync();
+        var adminId = Guid.NewGuid();
+        harness.Client.DefaultRequestHeaders.Add(TestAuthHandler.UserIdHeader, adminId.ToString());
+        var path = $"/api/admin/leases/{lease.Id}";
+        var queue = "/api/admin/leases/?page=1&pageSize=10&withdrawals=true";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await harness.Client.GetAsync(queue)).StatusCode);
+        harness.Client.DefaultRequestHeaders.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+        var list = await harness.Client.GetFromJsonAsync<JsonElement>(queue);
+        Assert.Equal(1, list.GetProperty("totalCount").GetInt32());
+        Assert.DoesNotContain(document.Hash, list.GetRawText());
+        var details = await harness.Client.GetAsync(path);
+        Assert.True(details.Headers.CacheControl?.NoStore);
+        Assert.Contains(document.Hash, await details.Content.ReadAsStringAsync());
+        var terms = await harness.Client.GetFromJsonAsync<JsonElement>(path + "/platform-acceptance");
+        Assert.Equal(JsonValueKind.Null, terms.GetProperty("record").ValueKind);
+        Task<HttpResponseMessage> Review(string reason) =>
+            harness.Client.PostAsJsonAsync(path + "/withdrawal-review", new { reason });
+        Assert.Equal(HttpStatusCode.BadRequest, (await Review(" ")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Review("CASE-123")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Review("duplicate")).StatusCode);
+        Assert.Equal(0, (await harness.Client.GetFromJsonAsync<JsonElement>(queue)).GetProperty("totalCount").GetInt32());
+        var reviewed = await harness.LeasingDb.ManagementDocuments.AsNoTracking().SingleAsync();
+        Assert.Equal(document.Body, reviewed.Body);
+        Assert.Equal(adminId, reviewed.ReviewedBy);
+        Assert.Equal("CASE-123", (await harness.AdminDb.AuditLogs.SingleAsync()).Reason);
+    }
+
+    [Fact]
     public async Task AdminLeaseDetail_OnlyExposesDeclarationMetadata()
     {
         await using var harness = await BreachEndpointHarness.CreateAsync();
@@ -203,6 +238,8 @@ public class AdminBreachResolutionEndpointsTests
             builder.WebHost.UseTestServer();
 
             var dbSuffix = Guid.NewGuid().ToString();
+            builder.Services.AddDbContext<TrustRent.Modules.Communications.Contracts.Database.CommunicationsDbContext>(
+                o => o.UseInMemoryDatabase($"communications-{dbSuffix}"));
             builder.Services.AddDbContext<LeasingDbContext>(o => o.UseInMemoryDatabase($"leasing-{dbSuffix}"));
             builder.Services.AddDbContext<CatalogDbContext>(o => o.UseInMemoryDatabase($"catalog-{dbSuffix}"));
             builder.Services.AddDbContext<AdminDbContext>(o => o.UseInMemoryDatabase($"admin-{dbSuffix}"));

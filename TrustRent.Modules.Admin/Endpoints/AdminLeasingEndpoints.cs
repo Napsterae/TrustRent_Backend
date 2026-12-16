@@ -14,6 +14,7 @@ using TrustRent.Modules.Admin.Contracts;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Admin.Models;
 using TrustRent.Modules.Catalog.Contracts.Database;
+using TrustRent.Modules.Communications.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
@@ -108,26 +109,32 @@ public static class AdminLeasingEndpoints
         // ===== Leases =====
         var leases = app.MapGroup("/api/admin/leases");
 
-        leases.MapGet("/", async ([FromQuery] Guid? partyId, [FromQuery] int page, [FromQuery] int pageSize, LeasingDbContext db) =>
+        leases.MapGet("/", async ([FromQuery] Guid? partyId, [FromQuery] bool? withdrawals, [FromQuery] int page, [FromQuery] int pageSize, LeasingDbContext db) =>
         {
             page = page < 1 ? 1 : page;
             pageSize = pageSize < 1 ? 25 : (pageSize > 200 ? 200 : pageSize);
             var query = db.Leases.AsNoTracking().AsQueryable();
+            var pending = db.ManagementDocuments.Where(d => d.Kind == ManagementDocument.Withdrawal && d.ReviewedAt == null);
+            if (withdrawals == true)
+                query = query.Where(l => pending.Any(d => d.LeaseId == l.Id));
             if (partyId.HasValue)
                 query = query.Where(l => l.TenantId == partyId.Value
                     || l.LandlordId == partyId.Value
                     || l.CoTenantId == partyId.Value
                     || l.GuarantorUserId == partyId.Value);
             var total = await query.CountAsync();
-            var items = await query.OrderByDescending(l => l.StartDate)
+            var items = await query.OrderBy(l => pending.Where(d => d.LeaseId == l.Id).Select(d => (DateTime?)d.RecordedAt).FirstOrDefault() ?? DateTime.MaxValue)
+                .ThenByDescending(l => l.StartDate).ThenBy(l => l.Id)
                 .Skip((page - 1) * pageSize).Take(pageSize)
-                .Select(l => new { l.Id, l.PropertyId, l.TenantId, l.LandlordId, l.StartDate, l.EndDate, l.MonthlyRent, l.ContractType, l.IsRegisteredWithTaxAuthority })
+                .Select(l => new { l.Id, l.PropertyId, l.TenantId, l.LandlordId, l.StartDate, l.EndDate, l.MonthlyRent, l.ContractType, l.IsRegisteredWithTaxAuthority,
+                    WithdrawalAt = pending.Where(d => d.LeaseId == l.Id).Select(d => (DateTime?)d.RecordedAt).FirstOrDefault() })
                 .ToListAsync();
             return Results.Ok(new { items, page, pageSize, totalCount = total });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead));
 
-        leases.MapGet("/{id:guid}", async (Guid id, LeasingDbContext db) =>
+        leases.MapGet("/{id:guid}", async (Guid id, LeasingDbContext db, HttpResponse response) =>
         {
+            response.Headers.CacheControl = "private, no-store";
             var l = await db.Leases
                 .AsNoTracking()
                 .Where(x => x.Id == id)
@@ -153,6 +160,12 @@ public static class AdminLeasingEndpoints
                     ActivationPrice = TrustRent.Modules.Leasing.Services.ServicePricing.Activation(x.DurationMonths,
                         x.AdvanceAtStart.HasValue && x.ServiceTermsVersion != TrustRent.Modules.Leasing.Services.ServicePricing.Version &&
                         x.LeaseRegime != LeaseRegime.OpenEnded, x.AdvanceRentMonths),
+                    ManagementDocuments = db.ManagementDocuments.Where(d => d.LeaseId == x.Id)
+                        .OrderBy(d => d.RecordedAt).Select(d => new
+                        {
+                            d.Kind, d.LandlordId, d.RecordedAt, d.Body, d.Hash, d.SentAt, d.Attempts,
+                            d.ReviewedAt, d.ReviewedBy, d.ReviewReference
+                        }).ToList(),
                     x.RequiresServiceActivation, x.ServiceTermsVersion, x.ServiceAcceptedAt, x.ServicePaidAt, x.ManagementEndedAt,
                     ActivationCreditUsed = db.Payments.Where(p => p.LeaseId == x.Id && p.Type == PaymentType.MonthlyRent &&
                         (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded))
@@ -212,6 +225,42 @@ public static class AdminLeasingEndpoints
                 ? Results.NotFound(new { error = "Contrato não encontrado." })
                 : Results.Ok(l);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead));
+
+        leases.MapGet("/{id:guid}/platform-acceptance", async (Guid id, LeasingDbContext db,
+            [FromServices] CommunicationsDbContext communications, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            var lease = await db.Leases.AsNoTracking().SingleOrDefaultAsync(l => l.Id == id);
+            if (lease?.ServiceAcceptedAt == null) return Results.NotFound();
+            var record = await communications.PlatformTermsAcceptances.AsNoTracking()
+                .Where(a => a.UserId == lease.LandlordId && a.AcceptedAt <= lease.ServiceAcceptedAt.Value)
+                .OrderByDescending(a => a.AcceptedAt)
+                .Select(a => new { a.Id, a.AcceptanceCycle, a.AcceptedAt, a.Version, a.ContentHash, a.BodyHtml })
+                .FirstOrDefaultAsync();
+            return Results.Ok(new { record });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead),
+            AdminAuthorizationExtensions.PolicyName(PermissionCodes.UsersRead),
+            AdminAuthorizationExtensions.PolicyName(PermissionCodes.CommunicationsTemplatesEdit));
+
+        leases.MapPost("/{id:guid}/withdrawal-review", async (Guid id, [FromBody] ReasonRequest request,
+            LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        {
+            var reference = request.Reason?.Trim();
+            if (string.IsNullOrEmpty(reference) || reference.Length > 120 || reference.Any(char.IsControl))
+                return Results.BadRequest(new { error = "Indica a referência da análise, até 120 caracteres." });
+            var document = await db.ManagementDocuments.FindAsync(id, ManagementDocument.Withdrawal);
+            if (document == null) return Results.NotFound();
+            if (document.ReviewedAt != null) return Results.Conflict();
+            document.ReviewedAt = DateTime.UtcNow;
+            document.ReviewedBy = GetAdminId(ctx);
+            document.ReviewReference = reference;
+            try { await db.SaveChangesAsync(); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
+            await audit.WriteAsync(GetAdminId(ctx), "lease.review_management_withdrawal", "Lease", id.ToString(),
+                null, JsonSerializer.Serialize(new { document.ReviewedAt, document.Hash }), reference, ctx);
+            return Results.Ok(new { document.ReviewedAt });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead),
+            AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesEdit));
 
         // GET /api/admin/leases/{id}/arrears — Arrears ledger (mora) for a lease
         leases.MapGet("/{id:guid}/arrears", async (Guid id, [FromServices] IArrearsService arrearsService) =>

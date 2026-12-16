@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.DTOs;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
@@ -19,6 +20,7 @@ namespace TrustRent.Modules.Leasing.Services;
 
 public class LeaseService : ILeaseService
 {
+    private readonly ILogger<LeaseService> _managementLogger;
     private readonly LeasingDbContext _context;
     private readonly ICatalogAccessService _catalogAccess;
     private readonly INotificationService _notificationService;
@@ -44,8 +46,10 @@ public class LeaseService : ILeaseService
         IEmailService emailService,
         IBackgroundJobClient backgroundJobs,
         IConfiguration? configuration = null,
-        IIneCoefficientService? ineCoefficientService = null)
+        IIneCoefficientService? ineCoefficientService = null,
+        ILogger<LeaseService>? logger = null)
     {
+        _managementLogger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<LeaseService>.Instance;
         _context = context;
         _catalogAccess = catalogAccess;
         _notificationService = notificationService;
@@ -725,6 +729,63 @@ public class LeaseService : ILeaseService
             throw new InvalidOperationException("O contrato ainda não foi gerado.");
 
         return await _contractGenerationService.GetContractBytesAsync(lease.ContractFilePath);
+    }
+
+    public async Task<ManagementReceiptDto> WithdrawManagementAsync(Guid leaseId, Guid userId)
+    {
+        var lease = await _context.Leases.SingleOrDefaultAsync(l => l.Id == leaseId)
+            ?? throw new KeyNotFoundException();
+        if (lease.LandlordId != userId) throw new UnauthorizedAccessException();
+        if (!lease.RequiresServiceActivation || !lease.ServiceAcceptedAt.HasValue)
+            throw new InvalidOperationException("Não há uma aceitação de gestão registada.");
+        var existing = await _context.ManagementDocuments.FindAsync(leaseId, ManagementDocument.Withdrawal);
+        if (existing != null) return existing.Receipt();
+
+        // Record even late declarations. Eligibility and financial settlement need individual review.
+        var now = DateTime.UtcNow;
+        var document = ManagementDocument.Record(lease, now);
+        _context.ManagementDocuments.Add(document);
+        var stop = lease.Status is not (LeaseStatus.ManagementEnded or LeaseStatus.Cancelled
+            or LeaseStatus.Expired or LeaseStatus.TerminatedEarly);
+        const string message = "A gestão na WeKaza foi encerrada pelo senhorio. Não haverá novas cobranças automáticas. " +
+            "O encerramento não termina o arrendamento nem decide o destino da caução. " +
+            "Verifiquem os movimentos em curso e acordem por escrito como proceder.";
+        lease.BillingVersion = Guid.NewGuid();
+        lease.UpdatedAt = now;
+        if (stop)
+        {
+            lease.Status = LeaseStatus.ManagementEnded;
+            lease.ManagementEndedAt = now;
+            _context.LeaseHistories.Add(new LeaseHistory
+            {
+                LeaseId = leaseId, ActorId = userId, Action = "ManagementEnded", Message = message
+            });
+        }
+        try { await _context.SaveChangesAsync(); }
+        catch (DbUpdateException)
+        {
+            var concurrent = await _context.ManagementDocuments.AsNoTracking().SingleOrDefaultAsync(d =>
+                d.LeaseId == leaseId && d.LandlordId == userId && d.Kind == ManagementDocument.Withdrawal);
+            if (concurrent == null) throw;
+            return concurrent.Receipt();
+        }
+
+        await ManagementEmailJob.DispatchAsync(_context, document, _userService, _emailService, _managementLogger);
+        if (lease.ServiceIntentId != null && !lease.ServicePaidAt.HasValue)
+        {
+            try { _backgroundJobs.Enqueue<IStripePaymentService>(p => p.CancelWithdrawnActivationAsync(leaseId)); }
+            catch (Exception ex) { _managementLogger.LogError(ex, "Pending activation requires review for {LeaseId}", leaseId); }
+        }
+        if (stop)
+        {
+            try
+            {
+                await _notificationService.SendNotificationAsync(lease.TenantId, "lease", message, lease.Id);
+                await NotifyExtraPartiesAsync(lease, userId, "lease", message);
+            }
+            catch (Exception ex) { _managementLogger.LogWarning(ex, "Management closure notification failed for {LeaseId}", leaseId); }
+        }
+        return document.Receipt();
     }
 
     public async Task<LeaseDto> EndManagementAsync(Guid leaseId, Guid userId)

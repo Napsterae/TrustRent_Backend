@@ -820,6 +820,61 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("LegalCommunicationLogs", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.ManagementDocument", b =>
+                {
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .HasColumnType("text");
+
+                    b.Property<int>("Attempts")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Hash")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("LandlordId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("QuoteJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("RetryAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReviewReference")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReviewedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("SentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("LeaseId", "Kind");
+
+                    b.HasIndex("SentAt", "RetryAt");
+
+                    b.HasIndex("Kind", "ReviewedAt", "RecordedAt");
+
+                    b.ToTable("ManagementDocuments", "leasing");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.NoticeDelivery", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1407,6 +1462,15 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsRequired();
 
                     b.Navigation("Lease");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.ManagementDocument", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany()
+                        .HasForeignKey("LeaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.NoticeDelivery", b =>

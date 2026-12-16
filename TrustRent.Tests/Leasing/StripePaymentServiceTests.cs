@@ -102,9 +102,18 @@ public class StripePaymentServiceTests
             EnergyClass = "B", EnergyCertificateNumber = "SCE-123456", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1)
         });
         var activation = new Mock<ILeaseService>();
+        var email = new Mock<IEmailService>();
+        var users = new Mock<TrustRent.Modules.Identity.Contracts.Interfaces.IUserService>();
+        users.Setup(x => x.GetProfileAsync(lease.LandlordId)).ReturnsAsync(new TrustRent.Modules.Identity.Models.User
+            { Id = lease.LandlordId, Email = "owner@example.test" });
         var service = new TestableStripePaymentService(db, _leaseAccessMock.Object, _leaseActivationMock.Object,
             _stripeAccountMock.Object, _notificationMock.Object, new ConfigurationBuilder().Build(),
-            Mock.Of<ILogger<StripePaymentService>>(), _backgroundJobMock.Object, catalogAccess: catalog.Object, leaseService: activation.Object);
+            Mock.Of<ILogger<StripePaymentService>>(), _backgroundJobMock.Object, emailService: email.Object,
+            userService: users.Object, catalogAccess: catalog.Object, leaseService: activation.Object);
+        var offer = await service.GetServicePricingAsync(lease.Id, lease.LandlordId);
+        var hash = offer.OfferHash!;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.BeginActivationAsync(lease.Id, lease.LandlordId, offer.Version, "stale"));
         var intent = new PaymentIntent { Id = "pi_activation", Status = "requires_payment_method", Currency = "eur" };
         var calls = 0;
         service.SetCreateFunc((options, request) =>
@@ -120,18 +129,28 @@ public class StripePaymentServiceTests
         });
         service.SetGetResult(intent);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            service.BeginActivationAsync(lease.Id, lease.TenantId, ServicePricing.VersionFor(lease)));
+            service.BeginActivationAsync(lease.Id, lease.TenantId, ServicePricing.VersionFor(lease), hash));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.BeginActivationAsync(lease.Id, lease.LandlordId, "old"));
+            service.BeginActivationAsync(lease.Id, lease.LandlordId, "old", hash));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease)));
+            service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease), hash));
         Assert.Equal(0, calls);
         _stripeAccountMock.Setup(x => x.GetAccountForPropertyAsync(lease.PropertyId)).ReturnsAsync(
             new StripeAccountDto(Guid.NewGuid(), lease.LandlordId, lease.PropertyId, "acct_test", true, true, true, true, DateTime.UtcNow));
         if (amount == 0)
         {
-            var result = await service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease));
+            email.SetupSequence(e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<EmailSendOptions>())).ThrowsAsync(new IOException()).Returns(Task.CompletedTask);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease), hash));
+            activation.VerifyNoOtherCalls();
+            var pending = await db.ManagementDocuments.SingleAsync(d => d.LeaseId == lease.Id);
+            Assert.Null(pending.SentAt);
+            pending.RetryAt = DateTime.UtcNow.AddSeconds(-1);
+            await db.SaveChangesAsync();
+            var result = await service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease), hash);
             Assert.Equal("activated", result.Status);
+            Assert.NotNull((await db.ManagementDocuments.SingleAsync()).SentAt);
             Assert.Equal(0, calls);
             Assert.NotNull(lease.ServiceAcceptedAt);
             Assert.Null(lease.ServicePaidAt);
@@ -139,11 +158,20 @@ public class StripePaymentServiceTests
             return;
         }
         for (var i = 0; i < 2; i++)
-            await service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease));
+            await service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease), hash);
         Assert.Equal(1, calls);
         Assert.NotNull(lease.ServiceAcceptedAt);
         var pricing = await service.GetServicePricingAsync(lease.Id, lease.LandlordId);
         Assert.Equal(lease.ServiceAcceptedAt, pricing.AcceptedAt);
+        Assert.Contains(offer.OfferText!, pricing.Acceptance!.Body);
+        Assert.Equal(ManagementDocument.Digest(pricing.Acceptance.Body), pricing.Acceptance.Hash);
+        email.Verify(x => x.SendEmailAsync("owner@example.test", It.IsAny<string>(), It.Is<string>(body =>
+            body.Contains(pricing.Acceptance.Hash)), It.Is<EmailSendOptions>(o => o.BypassUserNotificationPreferences)), Times.Once);
+        lease.DurationMonths += 12;
+        var archived = await service.GetServicePricingAsync(lease.Id, lease.LandlordId);
+        Assert.Equal(pricing.Conditions, archived.Conditions);
+        Assert.Equal(pricing.SetupFee, archived.SetupFee);
+        lease.DurationMonths -= 12;
         Assert.Contains("sem desconto", pricing.Conditions);
         Assert.Equal(amount, pricing.SetupFee);
         Assert.Equal(5m, pricing.MonthlyDiscount);
@@ -155,6 +183,21 @@ public class StripePaymentServiceTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.ConfirmActivationAsync(lease.Id, lease.LandlordId));
         activation.VerifyNoOtherCalls();
         intent.AmountReceived = amount * 100;
+        if (months == 9)
+        {
+            lease.Status = TrustRent.Shared.Models.LeaseStatus.ManagementEnded;
+            lease.ManagementEndedAt = DateTime.UtcNow;
+            var withdrawn = ManagementDocument.Record(lease, DateTime.UtcNow);
+            withdrawn.ReviewedAt = DateTime.UtcNow;
+            db.Add(withdrawn);
+            await db.SaveChangesAsync();
+            await service.HandlePaymentSucceededAsync(intent.Id);
+            Assert.NotNull(lease.ServicePaidAt);
+            Assert.Null(withdrawn.ReviewedAt);
+            Assert.Equal(TrustRent.Shared.Models.LeaseStatus.ManagementEnded, lease.Status);
+            activation.VerifyNoOtherCalls();
+            return;
+        }
         await service.HandlePaymentSucceededAsync(intent.Id);
         activation.Verify(x => x.CompleteServiceActivationAsync(lease.Id, intent.Id), Times.Once);
         Assert.Empty(db.Payments);

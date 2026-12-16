@@ -18,6 +18,7 @@ public interface ILeaseService
     Task<LeaseDto?> GetLeaseByApplicationIdAsync(Guid applicationId, Guid userId);
     Task<LeaseSignatureStatusDto?> GetSignatureStatusAsync(Guid leaseId, Guid userId);
     Task<byte[]> GenerateContractAsync(Guid leaseId, Guid userId);
+    Task<ManagementReceiptDto> WithdrawManagementAsync(Guid leaseId, Guid userId);
     Task<LeaseDto> EndManagementAsync(Guid leaseId, Guid userId);
     Task<LeaseDto> CancelLeaseAsync(Guid leaseId, Guid userId, CancelLeaseDto dto);
     Task<IEnumerable<LeaseDto>> GetLeasesForTenantAsync(Guid tenantId);

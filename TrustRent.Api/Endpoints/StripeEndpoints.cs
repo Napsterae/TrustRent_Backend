@@ -12,7 +12,7 @@ namespace TrustRent.Api.Endpoints;
 
 public static class StripeEndpoints
 {
-    public record ServiceConsent(string Version, bool Accepted);
+    public record ServiceConsent(string Version, bool Accepted, bool StartNow, string OfferHash);
 
     public static void MapStripeEndpoints(this WebApplication app)
     {
@@ -200,14 +200,27 @@ public static class StripeEndpoints
         {
             response.Headers.CacheControl = "private, no-store";
             if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
-            if (!consent.Accepted) return Results.BadRequest();
-            try { return Results.Ok(await service.BeginActivationAsync(leaseId, actor, consent.Version)); }
+            if (!consent.Accepted || !consent.StartNow || string.IsNullOrEmpty(consent.OfferHash)) return Results.BadRequest();
+            try { return Results.Ok(await service.BeginActivationAsync(leaseId, actor, consent.Version, consent.OfferHash)); }
             catch (KeyNotFoundException) { return Results.NotFound(); }
             catch (UnauthorizedAccessException) { return Results.Forbid(); }
             catch (ArgumentException e) { return Results.Conflict(new { error = e.Message }); }
             catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
             catch (StripeException) { return Results.StatusCode(502); }
+        }).RequireAuthorization();
+
+        payments.MapPost("/lease/{leaseId:guid}/service/withdraw", async (Guid leaseId, LeaseEndpoints.EndManagementRequest request,
+            ClaimsPrincipal user, [FromServices] ILeaseService service, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+            if (!request.Confirmed) return Results.BadRequest();
+            try { return Results.Ok(await service.WithdrawManagementAsync(leaseId, actor)); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
         }).RequireAuthorization();
 
         payments.MapPost("/lease/{leaseId:guid}/service/confirm", async (Guid leaseId, ClaimsPrincipal user,

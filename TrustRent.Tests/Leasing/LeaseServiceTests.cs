@@ -535,6 +535,47 @@ public class LeaseServiceTests
         context.Dispose();
     }
 
+    [Theory]
+    [InlineData(LeaseStatus.Active)]
+    [InlineData(LeaseStatus.AwaitingSignatures)]
+    [InlineData(LeaseStatus.Expired)]
+    public async Task Withdrawal_IsPrivateAndIdempotent_PreservesLeaseAndRetriesFailedReceipt(LeaseStatus status)
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var lease = CreateTestLease(status: status);
+        var end = lease.EndDate;
+        db.Add(lease);
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.WithdrawManagementAsync(lease.Id, lease.LandlordId));
+        lease.RequiresServiceActivation = true;
+        lease.ServiceAcceptedAt = lease.ServicePaidAt = DateTime.UtcNow.AddDays(-30);
+        await db.SaveChangesAsync();
+        _userServiceMock.Setup(u => u.GetProfileAsync(lease.LandlordId)).ReturnsAsync(
+            new TrustRent.Modules.Identity.Models.User { Id = lease.LandlordId, Email = "owner@example.test" });
+        _emailMock.SetupSequence(m => m.SendEmailAsync("owner@example.test", It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<EmailSendOptions>())).ThrowsAsync(new IOException()).Returns(Task.CompletedTask);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.WithdrawManagementAsync(lease.Id, lease.TenantId));
+        var receipt = await service.WithdrawManagementAsync(lease.Id, lease.LandlordId);
+        Assert.Null(receipt.SentAt);
+        Assert.Equal(receipt, await service.WithdrawManagementAsync(lease.Id, lease.LandlordId));
+        Assert.Equal(status == LeaseStatus.Expired ? status : LeaseStatus.ManagementEnded, lease.Status);
+        Assert.Equal(end, lease.EndDate);
+        Assert.NotNull(lease.ServicePaidAt);
+        var document = await db.ManagementDocuments.SingleAsync();
+        document.RetryAt = DateTime.UtcNow.AddMinutes(-1);
+        await db.SaveChangesAsync();
+        var job = new TrustRent.Modules.Leasing.Jobs.ManagementEmailJob(db, _userServiceMock.Object,
+            _emailMock.Object, Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustRent.Modules.Leasing.Jobs.ManagementEmailJob>.Instance);
+        await job.RetryAsync();
+        await job.RetryAsync();
+        Assert.NotNull(document.SentAt);
+        Assert.Equal(2, document.Attempts);
+        Assert.Equal(receipt.Hash, ManagementDocument.Digest(document.Body));
+        Assert.Empty(db.Payments);
+        _catalogAccessMock.VerifyNoOtherCalls();
+    }
+
     [Fact]
     public async Task EndManagement_LandlordOnly_RetainsLeaseAndHistory_NotifiesBothTenantsOnce()
     {

@@ -14,6 +14,7 @@ public class LeasingDbContext : DbContext
     public DbSet<StripeAccount> StripeAccounts { get; set; }
     public DbSet<TenantPaymentMethod> TenantPaymentMethods { get; set; }
     public DbSet<AdvanceRentPolicy> AdvanceRentPolicies => Set<AdvanceRentPolicy>();
+    public DbSet<ManagementDocument> ManagementDocuments => Set<ManagementDocument>();
     public DbSet<Lease> Leases { get; set; }
     public DbSet<LeaseDispute> LeaseDisputes { get; set; }
     public DbSet<LeaseHistory> LeaseHistories { get; set; }
@@ -31,6 +32,19 @@ public class LeasingDbContext : DbContext
         modelBuilder.HasDefaultSchema("leasing");
         modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.Id).ValueGeneratedNever();
         modelBuilder.Entity<AdvanceRentPolicy>().HasData(new AdvanceRentPolicy());
+
+        modelBuilder.Entity<ManagementDocument>(b =>
+        {
+            b.HasKey(d => new { d.LeaseId, d.Kind });
+            b.HasOne<Lease>().WithMany().HasForeignKey(d => d.LeaseId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(d => new { d.SentAt, d.RetryAt });
+            b.HasIndex(d => new { d.Kind, d.ReviewedAt, d.RecordedAt });
+            b.Property(d => d.Attempts).IsConcurrencyToken();
+            b.Property(d => d.ReviewedAt).IsConcurrencyToken();
+            b.Property(d => d.ReviewReference).HasMaxLength(120);
+            foreach (var name in new[] { "LandlordId", "RecordedAt", "Body", "Hash", "QuoteJson" })
+                b.Property(name).Metadata.SetAfterSaveBehavior(Microsoft.EntityFrameworkCore.Metadata.PropertySaveBehavior.Throw);
+        });
 
         modelBuilder.Entity<LeaseDispute>(b =>
         {
