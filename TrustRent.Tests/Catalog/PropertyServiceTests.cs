@@ -451,6 +451,22 @@ public class PropertyServiceTests
         _uowMock.Verify(u => u.SaveChangesAsync(), Times.Once);
     }
 
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    public async Task Publication_RejectsAdvancesExceedingShortestOfferedTerm(int shortest, int advances)
+    {
+        var dto = CreateValidPropertyDto();
+        dto.LeaseRegime = "NonPermanentHousing";
+        dto.NonPermanentReason = "Formação académica";
+        dto.IsPublic = true;
+        dto.AdvanceRentMonths = advances;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            CreateService().CreatePropertyAsync(Guid.NewGuid(), dto, [], [], 0, [],
+                acceptedPeriodicities: [shortest, 6]));
+        Assert.Contains("duração mais curta", error.Message);
+    }
+
     [Fact]
     public async Task CreatePropertyAsync_AdvanceRentTooHigh_ThrowsException()
     {

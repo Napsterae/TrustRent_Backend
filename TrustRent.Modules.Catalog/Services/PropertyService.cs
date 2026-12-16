@@ -554,6 +554,9 @@ public class PropertyService : IPropertyService
         if (nonPositivePeriods.Count > 0)
             throw new InvalidOperationException("As periodicidades de arrendamento tem de ser superiores a 0 meses.");
 
+        if (dto.IsPublic && acceptedPeriodicities.Any(months => months <= dto.AdvanceRentMonths))
+            throw new InvalidOperationException("A primeira renda e as rendas antecipadas não podem ultrapassar a duração mais curta anunciada.");
+
         // Lei do Arrendamento (Art. 1095.º/2 CC): Habitacao Permanente requer duracao minima de 12 meses (1 ano).
         if (regime == LeaseRegime.PermanentHousing)
         {
