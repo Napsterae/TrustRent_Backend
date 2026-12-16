@@ -255,7 +255,7 @@ builder.Services.AddSingleton<TrustRent.Modules.Leasing.Contracts.Interfaces.ISi
     return new TrustRent.Modules.Leasing.Services.DocumensoSigningProvider(
         config["ElectronicSignature:Documenso:BaseUrl"]!,
         config["ElectronicSignature:Documenso:ApiKey"]!,
-        logger);
+        logger, returnOrigin: config["ElectronicSignature:Documenso:ReturnOrigin"]);
 });
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.ISigningProviderService, TrustRent.Modules.Leasing.Services.SigningProviderService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.DocumentSigningPinService>();

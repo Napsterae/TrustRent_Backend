@@ -5,6 +5,7 @@ $apiKey = (Get-Content -LiteralPath "$PSScriptRoot/.local/apikey.txt" -Raw -Erro
 if (!$apiKey -or !$settings.WEBHOOK_SECRET -or !$settings.SEAL_SHA256) { throw 'Missing local signing configuration.' }
 $env:ElectronicSignature__Provider = 'Documenso'
 $env:ElectronicSignature__Documenso__BaseUrl = 'http://localhost:4311'
+$env:ElectronicSignature__Documenso__ReturnOrigin = 'http://localhost:5173'
 $env:ElectronicSignature__Documenso__ApiKey = $apiKey
 $env:ElectronicSignature__Documenso__WebhookSecret = $settings.WEBHOOK_SECRET
 $env:ElectronicSignature__Documenso__SealSha256 = $settings.SEAL_SHA256

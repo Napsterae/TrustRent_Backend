@@ -166,14 +166,15 @@ public class SigningProviderService : ISigningProviderService
         }
 
         if (tx != null) await tx.CommitAsync();
-        var email = (await RecipientAsync(lease, signature)).Email;
+        var (email, name) = await RecipientAsync(lease, signature);
         var link = await _provider.GetEmbeddedUrlAsync(lease.ExternalSigningRequestId, email);
-        if (string.IsNullOrEmpty(signature.ExternalSignerId) || link.RecipientId != signature.ExternalSignerId ||
+        if ((_provider is DocumensoSigningProvider && link.RecipientName != name) ||
+            string.IsNullOrEmpty(signature.ExternalSignerId) || link.RecipientId != signature.ExternalSignerId ||
             (link.OriginalHash != null && link.OriginalHash != lease.ContractFileHash) ||
             link.ExpiresAt <= DateTime.UtcNow || !Uri.TryCreate(link.EmbeddedUrl, UriKind.Absolute, out var url) ||
             !(url.Scheme == "https" || url.IsLoopback && url.Scheme == "http"))
             throw new InvalidOperationException("A sessão de assinatura expirou ou não corresponde ao signatário.");
-        signature.ChallengeId = Session(lease, signature, email);
+        signature.ChallengeId = Session(lease, signature, email, link.RecipientName);
         lease.History.Add(new LeaseHistory
         {
             LeaseId = lease.Id, ActorId = userId, Action = "SigningSessionOpened",
@@ -185,7 +186,7 @@ public class SigningProviderService : ISigningProviderService
             })
         });
         await SaveAsync(lease);
-        return new EmbeddedSigningDto { EmbeddedUrl = link.EmbeddedUrl, Provider = _provider.Name, ExpiresAt = link.ExpiresAt };
+        return new EmbeddedSigningDto { SigningUrl = link.EmbeddedUrl, ReturnUrl = link.ReturnUrl, Provider = _provider.Name, ExpiresAt = link.ExpiresAt };
     }
 
     private async Task<byte[]> ReadOriginalAsync(Lease lease)
@@ -197,9 +198,10 @@ public class SigningProviderService : ISigningProviderService
         return original;
     }
 
-    internal static string Session(Lease lease, LeaseSignature signer, string email) =>
+    internal static string Session(Lease lease, LeaseSignature signer, string email, string? name = null) =>
         ContractEvidence.Hash(System.Text.Encoding.UTF8.GetBytes(
-            $"{lease.Id}|{lease.ContractFileHash}|{lease.ExternalSigningRequestId}|{signer.ExternalSignerId}|{signer.UserId}|{signer.SequenceOrder}|{email.Trim().ToLowerInvariant()}"));
+            $"{lease.Id}|{lease.ContractFileHash}|{lease.ExternalSigningRequestId}|{signer.ExternalSignerId}|{signer.UserId}|{signer.SequenceOrder}|{email.Trim().ToLowerInvariant()}" +
+            (name == null ? "" : "|" + name)));
 
     private async Task SaveAsync(Lease lease)
     {
@@ -273,7 +275,7 @@ public class SigningProviderService : ISigningProviderService
                 if (person.ExternalSignerId != remote.Id || remote.Order != person.SequenceOrder ||
                     (person.Signed && person.SignedAt != remote.SignedAt) ||
                     (remote.SignedAt != null && (previous > remote.SignedAt || person.SequenceOrder > current.SequenceOrder ||
-                     person.ChallengeId != Session(lease, person, remote.Email))))
+                     person.ChallengeId != Session(lease, person, remote.Email, remote.Name))))
                     throw new InvalidOperationException("Não foi possível confirmar a ordem e a identidade dos signatários.");
                 previous = remote.SignedAt;
             }
@@ -421,7 +423,8 @@ public class SigningProviderService : ISigningProviderService
 
 public class EmbeddedSigningDto
 {
-    public string EmbeddedUrl { get; set; } = string.Empty;
+    public string SigningUrl { get; set; } = string.Empty;
+    public string? ReturnUrl { get; set; }
     public string Provider { get; set; } = string.Empty;
     public DateTime ExpiresAt { get; set; }
 }

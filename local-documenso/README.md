@@ -41,10 +41,18 @@ dotnet run --project ../TrustRent.Api --launch-profile http
 
 The helper overrides the development simulator on port 4310 for this terminal only. Keep the simulator available for repeatable negative tests. Switch the webhook back to 15482 for the isolated integration test.
 
+## WeKaza branding and return path
+
+In the team used by the API key, open Settings → Branding, enable branding and upload [the WeKaza logo](../TrustRent.Modules.Leasing/Contracts/Assets/WeKazaLogo.png). Set Primary to `#12625c`, Primary Foreground to `#ffffff` and Ring to `#19766d`. Leave each colour field before closing the picker. Save changes, reload and verify the logo on a test signing page. These settings live in the provider database. Apply them separately to each environment.
+
+The app handles review, consent, PIN and status. The browser navigates to the standard Documenso signing page. This uses the [Community API integration](https://docs.documenso.com/docs/policies/enterprise-edition) and preserves provider disclosures. Check [the licensing FAQ](https://docs.documenso.com/docs/policies/licenses) before considering an iframe, SDK or source changes.
+
+Set `ElectronicSignature__Documenso__ReturnOrigin` on the API to the public WeKaza web origin, e.g. `https://staging.wekaza.pt` for staging. The local helper uses `http://localhost:5173`. Serve `/assinatura/regresso` on direct browser requests. New envelopes share this fixed return address. Only the original authenticated application tab remembers the application path until expiry. Guest links, signing tokens and application IDs stay out of the return address. Guests, missing browser storage and envelopes without a matching return address use a separate tab. On mobile, close the in-app browser to refresh. Always confirm completion through the API.
+
 ## Hosted deployment checklist
 
 - Keep the original documents, signature records and certificate secrets backed up. Review historical in-progress manual or non-Documenso requests before deploying. They cannot silently switch method. Apply the SigningEvidence migration before this release.
-- Deploy API, web and mobile together. PIN verification requires the versioned electronic signing agreement. The final Documenso confirmation records the signature separately.
+- Deploy API, web and mobile together. PIN verification now returns `signingUrl` and an optional `returnUrl` instead of `embeddedUrl`. Finish pending signing sessions before switching where possible. Earlier sessions lack the new recipient name binding and can require manual review. Preserve any prior signatures. PIN verification requires the versioned electronic signing agreement. The final Documenso confirmation records the signature separately.
 - Configure ElectronicSignature__Provider as Documenso. Set ElectronicSignature__Documenso__BaseUrl to the public HTTPS origin, ApiKey and WebhookSecret under the same prefix, and SealSha256 to the independently verified 64-digit SHA-256 fingerprint of the DER leaf certificate. Use a separate production certificate and credentials. Do not use any local settings or private network exceptions.
-- Configure the same v1 events on the public HTTPS API endpoint. Match the deployed Documenso version and export settings. Validate the real iframe, user identities, PIN channels, sequential signing and return of the matching PDF using test users before enabling customer contracts.
+- Configure the same v1 events on the public HTTPS API endpoint. Match the deployed Documenso version and export settings. Validate the standard signing link, branding, return page, user identities, PIN channels, sequential signing and return of the matching PDF using test users before enabling customer contracts.
 - Keep the certificate attachment enabled. Do not remove verification checks to accommodate an unknown format. Confirm the deployment's signing disclosure with Portuguese counsel before launch. The service seal does not establish a qualified signature for any participant.

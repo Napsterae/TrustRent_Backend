@@ -10,16 +10,26 @@ namespace TrustRent.Modules.Leasing.Services;
 public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
 {
     private readonly HttpClient _http;
+    private readonly string? _returnUrl;
     public string Name => "Documenso";
     internal bool IsLocal => _http.BaseAddress!.IsLoopback;
 
     public DocumensoSigningProvider(string baseUrl, string apiKey, ILogger<DocumensoSigningProvider> logger,
-        HttpMessageHandler? handler = null)
+        HttpMessageHandler? handler = null, string? returnOrigin = null)
     {
         var origin = new Uri(baseUrl.TrimEnd('/') + "/");
         if (!(origin.Scheme == "https" || origin.Scheme == "http" && origin.IsLoopback) ||
             origin.UserInfo.Length != 0 || origin.Query.Length != 0 || origin.Fragment.Length != 0)
             throw new InvalidOperationException("O serviço de assinatura requer um endereço HTTPS.");
+        if (!string.IsNullOrWhiteSpace(returnOrigin))
+        {
+            if (!Uri.TryCreate(returnOrigin, UriKind.Absolute, out var web) ||
+                !(web.Scheme == "https" || web.IsLoopback && web.Scheme == "http") ||
+                web.UserInfo.Length != 0 || web.PathAndQuery != "/" || web.Fragment.Length != 0)
+                throw new InvalidOperationException("A origem de regresso à WeKaza é inválida.");
+            // Shared by all recipients. Never send a guest token or participant identifiers.
+            _returnUrl = new Uri(web, "/assinatura/regresso").AbsoluteUri;
+        }
         _http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
         {
             BaseAddress = origin,
@@ -37,7 +47,7 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
         var payload = new
         {
             title = documentName, type = "DOCUMENT", externalId = ContractEvidence.Hash(contractPdf),
-            meta = new { signingOrder = "SEQUENTIAL", distributionMethod = "NONE", language = "pt-BR" },
+            meta = new { signingOrder = "SEQUENTIAL", distributionMethod = "NONE", language = "pt-BR", redirectUrl = _returnUrl },
             recipients = signers.Select((s, index) =>
             {
                 var a = areas[index];
@@ -54,7 +64,10 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
             })
         };
         using var form = new MultipartFormDataContent();
-        var content = new StringContent(JsonSerializer.Serialize(payload));
+        var content = new StringContent(JsonSerializer.Serialize(payload, new JsonSerializerOptions
+        {
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+        }));
         content.Headers.ContentDisposition = new("form-data") { Name = "\"payload\"" };
         form.Add(content);
         // Browser multipart parsers expect a plain filename, without the filename* extension.
@@ -97,16 +110,14 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
         var token = recipient.GetProperty("token").GetString();
         if (string.IsNullOrWhiteSpace(token)) throw new InvalidOperationException("A sessão de assinatura está indisponível.");
         var originalHash = await CheckOriginalAsync(envelope);
-        // The self-hosted embed supports Brazilian Portuguese only. Lock the prefilled
-        // recipient fields in the UI and independently reconcile the provider records.
-        var options = JsonSerializer.Serialize(new
-        {
-            language = "pt-BR", lockName = true, lockEmail = true, allowDocumentRejection = true
-        });
-        var fragment = Convert.ToBase64String(Encoding.UTF8.GetBytes(Uri.EscapeDataString(options)));
-        var link = new Uri(_http.BaseAddress!, "embed/sign/" + Uri.EscapeDataString(token));
-        return new(link.AbsoluteUri + "#" + fragment, expires,
-            recipient.GetProperty("id").ToString(), originalHash);
+        if (token is "." or ".." || token.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_')))
+            throw new InvalidOperationException("A ligação de assinatura é inválida.");
+        var link = new Uri(_http.BaseAddress!, "sign/" + token);
+        var metadata = envelope.GetProperty("documentMeta");
+        var returnsHere = _returnUrl != null && metadata.TryGetProperty("redirectUrl", out var redirect) &&
+            redirect.GetString() == _returnUrl;
+        return new(link.AbsoluteUri, expires, recipient.GetProperty("id").ToString(), originalHash,
+            returnsHere ? _returnUrl : null, recipient.GetProperty("name").GetString());
     }
 
     public async Task<byte[]> DownloadSignedDocumentAsync(string externalRequestId)
@@ -148,7 +159,7 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
             if (r.GetProperty("role").GetString() != "SIGNER") throw new InvalidOperationException("Interveniente inválido.");
             return new RecipientEvidence(r.GetProperty("id").ToString(), r.GetProperty("email").GetString()!,
                 r.GetProperty("signingOrder").GetInt32(), r.GetProperty("signingStatus").GetString() == "SIGNED"
-                    ? r.GetProperty("signedAt").GetDateTime().ToUniversalTime() : null);
+                    ? r.GetProperty("signedAt").GetDateTime().ToUniversalTime() : null, r.GetProperty("name").GetString());
         }).ToList();
         return new(externalRequestId, status, evidence, envelope.GetProperty("externalId").GetString());
     }

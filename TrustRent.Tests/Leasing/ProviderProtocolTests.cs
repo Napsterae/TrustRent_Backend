@@ -31,6 +31,7 @@ public class ProviderProtocolTests
                     var upload = Assert.IsType<MultipartFormDataContent>(request.Content);
                     Assert.Equal(pdf, await upload.Last().ReadAsByteArrayAsync());
                     var payload = JsonSerializer.Deserialize<JsonElement>(await upload.First().ReadAsStringAsync());
+                    Assert.Equal("https://web.example.test/assinatura/regresso", payload.GetProperty("meta").GetProperty("redirectUrl").GetString());
                     Assert.Equal(hash, payload.GetProperty("externalId").GetString());
                     Assert.Equal("SEQUENTIAL", payload.GetProperty("meta").GetProperty("signingOrder").GetString());
                     Assert.Equal(2, payload.GetProperty("recipients")[1].GetProperty("signingOrder").GetInt32());
@@ -44,10 +45,10 @@ public class ProviderProtocolTests
                     return JsonContent.Create(new
                     {
                         id = "envelope_test", externalId = hash, status = completed ? "COMPLETED" : "PENDING",
-                        documentMeta = new { signingOrder = "SEQUENTIAL" }, envelopeItems = new[] { new { id = "item" } },
+                        documentMeta = new { signingOrder = "SEQUENTIAL", redirectUrl = "https://web.example.test/assinatura/regresso" }, envelopeItems = new[] { new { id = "item" } },
                         recipients = Enumerable.Range(1, 2).Select(i => new
                         {
-                            id = i, role = "SIGNER", email = $"{i}@example.test", token = $"token{i}", signingOrder = i,
+                            id = i, role = "SIGNER", name = i == 1 ? "One" : "Two", email = $"{i}@example.test", token = $"token{i}", signingOrder = i,
                             signingStatus = completed ? "SIGNED" : "NOT_SIGNED", expired = (string?)null,
                             signedAt = completed ? DateTime.UtcNow.AddMinutes(i - 3) : (DateTime?)null
                         })
@@ -58,20 +59,15 @@ public class ProviderProtocolTests
             }
         });
         using var provider = new DocumensoSigningProvider("https://sign.example.test", "test-key",
-            NullLogger<DocumensoSigningProvider>.Instance, handler);
+            NullLogger<DocumensoSigningProvider>.Instance, handler, "https://web.example.test");
         var started = await provider.InitiateSigningAsync(pdf, "Teste", [
             new(Guid.NewGuid(), "1@example.test", "One", LeaseSignatoryRole.Landlord, 1),
             new(Guid.NewGuid(), "2@example.test", "Two", LeaseSignatoryRole.Tenant, 2)]);
         Assert.Equal("2", started.RecipientIds!["2@example.test"]);
         var link = await provider.GetEmbeddedUrlAsync(started.ExternalRequestId, "1@example.test");
-        var parts = link.EmbeddedUrl.Split('#');
-        Assert.Equal("https://sign.example.test/embed/sign/token1", parts[0]);
-        var options = JsonSerializer.Deserialize<JsonElement>(Uri.UnescapeDataString(
-            System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]))));
-        Assert.Equal("pt-BR", options.GetProperty("language").GetString());
-        Assert.True(options.GetProperty("lockName").GetBoolean());
-        Assert.True(options.GetProperty("lockEmail").GetBoolean());
-        Assert.True(options.GetProperty("allowDocumentRejection").GetBoolean());
+        Assert.Equal("https://sign.example.test/sign/token1", link.EmbeddedUrl);
+        Assert.Equal("https://web.example.test/assinatura/regresso", link.ReturnUrl);
+        Assert.Equal("One", link.RecipientName);
         await Assert.ThrowsAsync<InvalidOperationException>(() => provider.DownloadSignedDocumentAsync(started.ExternalRequestId));
         completed = true;
         const string body = """{"event":"DOCUMENT_COMPLETED","payload":{"id":12,"envelopeId":"envelope_test"}}""";

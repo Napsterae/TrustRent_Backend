@@ -132,7 +132,7 @@ public class SigningProviderServiceTests
 
             // And the flow itself completed cleanly with real profile data + recipient ids.
             Assert.Equal("TestProvider", result.Provider);
-            Assert.Equal("https://sign.example.test/", result.EmbeddedUrl);
+            Assert.Equal("https://sign.example.test/", result.SigningUrl);
 
             var stored = await leasingDb.Leases.AsNoTracking().Include(l => l.Signatures).SingleAsync(l => l.Id == leaseId);
             Assert.Equal("TestProvider", stored.SignatureProvider);
@@ -154,6 +154,7 @@ public class SigningProviderServiceTests
     private sealed class Scenario
     {
         public int Count { get; set; }
+        public string LandlordName { get; set; } = "Landlord";
         public required IConfiguration Config { get; init; }
         public required IContractGenerationService Contracts { get; init; }
     }
@@ -176,12 +177,13 @@ public class SigningProviderServiceTests
         var at = DateTime.UtcNow.AddHours(-1);
         string Email(LeaseSignature s) => s.Role == LeaseSignatoryRole.Landlord ? "landlord@trustrent.local" : "tenant@trustrent.local";
         foreach (var s in lease.Signatures)
-            s.ChallengeId = SigningProviderService.Session(lease, s, Email(s));
+            s.ChallengeId = SigningProviderService.Session(lease, s, Email(s), s.Role.ToString());
         provider.Setup(p => p.DownloadSignedDocumentAsync("test-request-1")).ReturnsAsync(seal.Bytes);
         provider.Setup(p => p.InspectAsync("test-request-1")).ReturnsAsync(() => new SigningSnapshot(
             "test-request-1", scenario.Count == 2 ? ProviderSigningStatus.Completed : ProviderSigningStatus.Pending,
             lease.Signatures.Select(s => new RecipientEvidence(s.ExternalSignerId!, Email(s), s.SequenceOrder,
-                s.SequenceOrder <= scenario.Count ? at.AddMinutes(s.SequenceOrder) : null)).ToList(), lease.ContractFileHash));
+                s.SequenceOrder <= scenario.Count ? at.AddMinutes(s.SequenceOrder) : null,
+                s.Role == LeaseSignatoryRole.Landlord ? scenario.LandlordName : s.Role.ToString())).ToList(), lease.ContractFileHash));
         return scenario;
     }
 
@@ -273,6 +275,13 @@ public class SigningProviderServiceTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
             signing.HandleWebhookAsync("TestProvider", "{}", "header"));
 
+        // The standard page lets a recipient edit their name after PIN verification.
+        evidence.Count = 1;
+        evidence.LandlordName = "Changed name";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => signing.RefreshAsync(leaseId, landlordId));
+        Assert.All(lease.Signatures, s => Assert.False(s.Signed));
+        Assert.Equal("Review", lease.Signatures.Single(s => s.UserId == landlordId).VerificationError);
+        evidence.LandlordName = "Landlord";
         evidence.Count = 2;
         await Assert.ThrowsAsync<InvalidOperationException>(() => signing.RefreshAsync(leaseId, landlordId));
         Assert.All(lease.Signatures, s => Assert.False(s.Signed));

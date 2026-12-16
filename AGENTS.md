@@ -73,7 +73,7 @@ Lease flow:
 - Tax registration is a lease flow with document extraction, not a free text toggle.
 
 Embedded signing:
-- Default signing method is embedded in-browser signing via `ISigningProvider` abstraction.
+- Use Documenso’s standard signing page via `ISigningProvider`. The client receives `signingUrl` and an optional `returnUrl`. The return address contains no user data.
 - Documenso is the only provider. The API no longer accepts manual signing uploads. Management acknowledgments remain separate.
 - `DocumentSigningPinService` uses a lease-specific PIN. Authenticated and guest verify endpoints require the current `consentVersion`. Consent opens a session, and the final provider confirmation signs.
 - Authenticate Documenso v1 webhook deliveries, then re-read the envelope. Verify the source hash, expected participant, order, final PDF content and pinned certificate. A provider seal is separate from individual signature verification.

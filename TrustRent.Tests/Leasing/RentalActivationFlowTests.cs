@@ -194,7 +194,8 @@ public class RentalActivationFlowTests
             config["ElectronicSignature:Documenso:SealSha256"] = settings["SEAL_SHA256"];
             config["ElectronicSignature:Documenso:WebhookSecret"] = settings["WEBHOOK_SECRET"];
             using var provider = new DocumensoSigningProvider("http://localhost:4311",
-                File.ReadAllText(Path.Combine(real, "apikey.txt")).Trim(), NullLogger<DocumensoSigningProvider>.Instance);
+                File.ReadAllText(Path.Combine(real, "apikey.txt")).Trim(), NullLogger<DocumensoSigningProvider>.Instance,
+                returnOrigin: "http://localhost:5173");
             var job = new ContractGenerationJob(db, bridge, documents, users.Object, notifications, provider);
             await job.GenerateContractAsync(lease.Id);
             var signing = new SigningProviderService(provider, db, bridge, documents,
@@ -223,7 +224,9 @@ public class RentalActivationFlowTests
                     try
                     {
                         var session = await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
-                        await File.WriteAllTextAsync(link, session.EmbeddedUrl);
+                        Assert.Equal("http://localhost:5173/assinatura/regresso", session.ReturnUrl);
+                        Assert.StartsWith("http://localhost:4311/sign/", session.SigningUrl, StringComparison.Ordinal);
+                        await File.WriteAllTextAsync(link, session.SigningUrl);
                     }
                     finally { gate.Release(); }
                     var party = lease.Signatures.Single(s => s.UserId == id);
@@ -300,7 +303,7 @@ public class RentalActivationFlowTests
                 var session = await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
                 request ??= lease.ExternalSigningRequestId;
                 Assert.Equal(request, lease.ExternalSigningRequestId);
-                using var page = await qa.GetAsync(session.EmbeddedUrl);
+                using var page = await qa.GetAsync(session.SigningUrl);
                 page.EnsureSuccessStatusCode();
                 using var step = await qa.PostAsJsonAsync("/qa/sign-next", new { envelopeId = request, interrupt = id == tenant });
                 step.EnsureSuccessStatusCode();
