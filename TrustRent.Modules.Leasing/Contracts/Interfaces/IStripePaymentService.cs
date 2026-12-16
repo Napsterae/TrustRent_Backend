@@ -36,7 +36,8 @@ public interface IStripePaymentService
     Task HandlePaymentRequiresActionAsync(string paymentIntentId);
     Task HandlePaymentProcessingAsync(string paymentIntentId);
     Task HandlePaymentCanceledAsync(string paymentIntentId);
-    Task HandleChargeRefundedAsync(string chargeId, long amountRefunded);
+    Task<string> ReconcileIntentAsync(string intentId);
+    Task ReconcileChargeAsync(string chargeId);
 
     // Client secret for 3DS
     Task<string?> GetPaymentClientSecretAsync(Guid paymentId, Guid userId);

@@ -20,6 +20,14 @@ public class TestableStripePaymentService : StripePaymentService
     private StripeException? _searchException;
     private Func<PaymentIntentCreateOptions, RequestOptions, Task<PaymentIntent>>? _createFunc;
     private Func<string, Task<PaymentIntent>>? _getFunc;
+    public Charge? ChargeResult { get; set; }
+    public List<Refund> Refunds { get; } = new();
+    public List<Dispute> Disputes { get; } = new();
+    protected override Task<Charge> ReadChargeAsync(string id) =>
+        Task.FromResult(ChargeResult ?? throw new InvalidOperationException("Set a test charge."));
+    protected override Task<List<Refund>> ReadRefundsAsync(string chargeId) => Task.FromResult(Refunds);
+    protected override Task<List<Dispute>> ReadDisputesAsync(string chargeId) => Task.FromResult(Disputes);
+
     private Refund? _refundResult;
     private Func<RefundCreateOptions, Task<Refund>>? _refundFunc;
     private readonly List<RefundCreateOptions> _capturedRefundOptions = new();

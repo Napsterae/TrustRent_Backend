@@ -137,6 +137,14 @@ public class LeasingDbContext : DbContext
             builder.HasKey(p => p.Id);
             builder.Property(p => p.StripePaymentIntentId).IsRequired().HasMaxLength(200);
             builder.Property(p => p.StripeTransferId).HasMaxLength(200);
+            builder.Property(p => p.StripeDestination).HasMaxLength(200);
+            builder.Property(p => p.RefundedAmount).HasPrecision(18, 2);
+            builder.Property(p => p.TransferReversed).HasPrecision(18, 2);
+            builder.Property(p => p.FeeRefunded).HasPrecision(18, 2);
+            builder.Property(p => p.DisputeStatus).HasMaxLength(60);
+            builder.Property(p => p.DisputedAmount).HasPrecision(18, 2);
+            builder.Property(p => p.DisputeDebits).HasPrecision(18, 2);
+            builder.Property(p => p.UpdatedAt).IsConcurrencyToken();
             builder.Property(p => p.Type).HasConversion<string>().HasMaxLength(50);
             builder.Property(p => p.Status).HasConversion<string>().HasMaxLength(50);
             builder.Property(p => p.Currency).HasMaxLength(10);

@@ -228,6 +228,21 @@ public class ArrearsServiceTests
             It.Is<string>(msg => msg.Contains("fiador") == expected), lease.Id), Times.Once);
     }
 
+    [Theory]
+    [InlineData(PaymentStatus.Refunded)]
+    [InlineData(PaymentStatus.PartiallyRefunded)]
+    public void ReturnedRent_DoesNotAutomaticallyCreateArrears(PaymentStatus status)
+    {
+        using var db = CreateContext();
+        var service = CreateService(db);
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 900m);
+        var original = CreateMonthlyPayment(lease, 2026, 2, status);
+        original.PaidAt = lease.StartDate.AddMonths(1);
+        var ledger = service.ComputeLedger(lease, new[] { original }, original.PaidAt.Value.AddDays(12));
+        Assert.False(ledger.IsLate);
+        Assert.Equal(0m, ledger.TotalArrearsAmount);
+    }
+
     [Fact]
     public async Task UpdateLateStatesAsync_Day8DoesNotMarkLate_Day9MarksLeaseAndPaymentLate()
     {

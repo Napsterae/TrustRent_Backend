@@ -554,43 +554,18 @@ public static class AdminLeasingEndpoints
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsRead));
 
         // POST /api/admin/payments/{id}/reconcile — Sync payment status with Stripe
-        payments.MapPost("/{id:guid}/reconcile", async (Guid id, LeasingDbContext db, IConfiguration config) =>
+        payments.MapPost("/{id:guid}/reconcile", async (Guid id, LeasingDbContext db, IStripePaymentService paymentService) =>
         {
             var payment = await db.Payments.FindAsync(id);
             if (payment == null) return Results.NotFound();
 
-            if (string.IsNullOrEmpty(payment.StripePaymentIntentId) || payment.StripePaymentIntentId.StartsWith("pending_"))
-                return Results.BadRequest("Payment has no valid Stripe PaymentIntent ID.");
+            if (!payment.StripePaymentIntentId.StartsWith("pi_", StringComparison.Ordinal))
+                return Results.BadRequest("Concilia a cobrança original com uma referência Stripe válida.");
 
             try
             {
-                StripeConfiguration.ApiKey = config["Stripe:SecretKey"];
-                var pi = await new PaymentIntentService().GetAsync(payment.StripePaymentIntentId);
-
-                if (pi.Id != payment.StripePaymentIntentId || pi.Currency != payment.Currency ||
-                    pi.Amount != payment.Amount * 100 || (pi.Status == "succeeded" && pi.AmountReceived != pi.Amount))
-                    return Results.Conflict("O movimento não corresponde ao pagamento.");
-                if (payment.Status is PaymentStatus.Refunded or PaymentStatus.PartiallyRefunded)
-                    return Results.Conflict("O movimento já tem um reembolso registado.");
-                var stripeStatus = pi.Status;
                 var previousStatus = payment.Status;
-
-                payment.Status = stripeStatus switch
-                {
-                    "succeeded" => PaymentStatus.Succeeded,
-                    "processing" => PaymentStatus.Processing,
-                    "requires_action" => PaymentStatus.Pending,
-                    "requires_payment_method" => PaymentStatus.Failed,
-                    "canceled" => PaymentStatus.Failed,
-                    _ => payment.Status
-                };
-
-                if (payment.Status == PaymentStatus.Succeeded && payment.PaidAt == null)
-                    payment.PaidAt = DateTime.UtcNow;
-
-                payment.UpdatedAt = DateTime.UtcNow;
-                await db.SaveChangesAsync();
-
+                var stripeStatus = await paymentService.ReconcileIntentAsync(payment.StripePaymentIntentId);
                 return Results.Ok(new
                 {
                     PreviousStatus = previousStatus.ToString(),
@@ -601,6 +576,7 @@ public static class AdminLeasingEndpoints
                     payment.StripePaymentIntentId
                 });
             }
+            catch (InvalidOperationException ex) { return Results.Conflict(ex.Message); }
             catch (StripeException)
             {
                 return Results.BadRequest("Erro ao comunicar com o Stripe. Verifica o ID do pagamento e tenta novamente.");
@@ -983,36 +959,14 @@ public static class AdminLeasingEndpoints
             {
                 var objectId = webhookEvent.PayloadSummary ?? string.Empty;
 
-                switch (webhookEvent.EventType)
+                if (!await StripePaymentEvents.DispatchAsync(webhookEvent.EventType, objectId, paymentService, accountService))
                 {
-                    case EventTypes.PaymentIntentSucceeded:
-                        await paymentService.HandlePaymentSucceededAsync(objectId);
-                        break;
-                    case EventTypes.PaymentIntentPaymentFailed:
-                        await paymentService.HandlePaymentFailedAsync(objectId, null);
-                        break;
-                    case EventTypes.PaymentIntentRequiresAction:
-                        await paymentService.HandlePaymentRequiresActionAsync(objectId);
-                        break;
-                    case EventTypes.AccountUpdated:
-                        await accountService.HandleAccountUpdatedWebhookAsync(objectId);
-                        break;
-                    case EventTypes.PaymentIntentProcessing:
-                        await paymentService.HandlePaymentProcessingAsync(objectId);
-                        break;
-                    case EventTypes.PaymentIntentCanceled:
-                        await paymentService.HandlePaymentCanceledAsync(objectId);
-                        break;
-                    case EventTypes.ChargeRefunded:
-                        await paymentService.HandleChargeRefundedAsync(objectId, 0);
-                        break;
-                    default:
-                        webhookEvent.Status = "failed";
-                        webhookEvent.Error = $"Tipo de evento desconhecido: {webhookEvent.EventType}";
-                        await adminDb.SaveChangesAsync();
-                        return Results.BadRequest(new { error = webhookEvent.Error });
+                    webhookEvent.Status = "failed";
+                    webhookEvent.Error = $"Tipo de evento desconhecido: {webhookEvent.EventType}";
+                    await adminDb.SaveChangesAsync();
+                    return Results.BadRequest(new { error = webhookEvent.Error });
                 }
-
+                webhookEvent.Error = null;
                 webhookEvent.Status = "processed";
                 webhookEvent.ProcessedAt = DateTime.UtcNow;
                 await adminDb.SaveChangesAsync();

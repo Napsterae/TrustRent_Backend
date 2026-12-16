@@ -365,6 +365,7 @@ public partial class StripePaymentService : IStripePaymentService
             LandlordId = lease.LandlordId,
             StripePaymentIntentId = paymentIntent.Id,
             IdempotencyKey = initialKey,
+            StripeDestination = stripeAccount.StripeAccountId,
             Type = PaymentType.InitialPayment,
             Amount = breakdown.Total,
             PlatformFee = breakdown.PlatformFee!.Value,
@@ -668,6 +669,7 @@ public partial class StripePaymentService : IStripePaymentService
             LandlordId = lease.LandlordId,
             StripePaymentIntentId = $"pending_{Guid.NewGuid()}", // updated with real PI ID after Stripe call
             IdempotencyKey = idempotencyKey,
+            StripeDestination = stripeAccount.StripeAccountId,
             Type = PaymentType.MonthlyRent,
             Amount = rent,
             ActivationDiscount = discount,
@@ -1253,85 +1255,6 @@ public partial class StripePaymentService : IStripePaymentService
         _logger.LogWarning("Payment {PaymentId} was canceled", payment.Id);
     }
 
-    public async Task HandleChargeRefundedAsync(string chargeId, long amountRefunded)
-    {
-        // The charge.refunded webhook sends a Charge object, not a PaymentIntent.
-        // We need to retrieve the charge to get its PaymentIntentId, then find our Payment record.
-        try
-        {
-            var chargeService = new ChargeService();
-            var charge = await chargeService.GetAsync(chargeId);
-
-            if (string.IsNullOrEmpty(charge.PaymentIntentId))
-            {
-                _logger.LogWarning("Charge {ChargeId} has no PaymentIntentId — cannot match to payment", chargeId);
-                return;
-            }
-
-            var payment = await _db.Payments.FirstOrDefaultAsync(p => p.StripePaymentIntentId == charge.PaymentIntentId);
-            if (payment == null)
-            {
-                _logger.LogWarning("Charge {ChargeId} refunded but no matching payment found for PI {PiId}", chargeId, charge.PaymentIntentId);
-                return;
-            }
-
-            // Don't overwrite if already in a terminal refund state
-            if (payment.Status == PaymentStatus.Refunded || payment.Status == PaymentStatus.PartiallyRefunded)
-            {
-                _logger.LogInformation("Payment {PaymentId} already in {Status} — ignoring charge.refunded", payment.Id, payment.Status);
-                return;
-            }
-
-            // The authorized deposit request already owns its ledger record. Never create
-            // another refund or infer success from the aggregate charge amount.
-            if (payment.Type == PaymentType.InitialPayment && await _db.Payments.AnyAsync(p =>
-                p.IdempotencyKey == $"deposit_return_{payment.Id:N}")) return;
-
-            // Determine if this is a full or partial refund
-            var originalAmountCents = (long)(payment.Amount * 100);
-            var refundAmountEuros = amountRefunded / 100m;
-            payment.Status = amountRefunded >= originalAmountCents
-                ? PaymentStatus.Refunded
-                : PaymentStatus.PartiallyRefunded;
-            payment.UpdatedAt = DateTime.UtcNow;
-
-            // Create a separate refund Payment record for audit trail (mirrors RefundMonthlyRentPaymentAsync pattern)
-            var refundPayment = new Payment
-            {
-                Id = Guid.NewGuid(),
-                LeaseId = payment.LeaseId,
-                TenantId = payment.TenantId,
-                LandlordId = payment.LandlordId,
-                StripePaymentIntentId = $"refund_{payment.Id:N}",
-                StripeTransferId = chargeId,
-                Type = payment.Type == PaymentType.MonthlyRent ? PaymentType.MonthlyRentRefund : PaymentType.DepositRefund,
-                Amount = -refundAmountEuros,
-                // TODO(out-of-band refunds): PlatformFee/LandlordAmount are hardcoded here
-                // (pre-existing behavior). If the out-of-band refund returned the
-                // application fee, these should mirror the full-refund ledger values
-                // fixed in RefundMonthlyRentPaymentAsync (PlatformFee = -payment.PlatformFee,
-                // LandlordAmount = -(amount - payment.PlatformFee)). Align in a follow-up.
-                PlatformFee = 0,
-                LandlordAmount = -refundAmountEuros,
-                RentAmount = 0,
-                Currency = "eur",
-                Status = PaymentStatus.Refunded,
-                PaidAt = DateTime.UtcNow,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow
-            };
-            _db.Payments.Add(refundPayment);
-            await _db.SaveChangesAsync();
-
-            _logger.LogInformation("Payment {PaymentId} updated to {Status} from charge.refunded webhook (charge {ChargeId}, refunded {Amount} cents)",
-                payment.Id, payment.Status, chargeId, amountRefunded);
-        }
-        catch (StripeException ex)
-        {
-            _logger.LogWarning(ex, "Failed to process charge.refunded for charge {ChargeId}", chargeId);
-        }
-    }
-
     #endregion
 
     #region Refunds
@@ -1353,6 +1276,8 @@ public partial class StripePaymentService : IStripePaymentService
             ?? throw new InvalidOperationException("Confirma o pagamento inicial e as devoluções já registadas antes de avançar.");
 
         if (amount <= 0 || decimal.Round(amount, 2) != amount) throw new InvalidOperationException("Valor inválido.");
+        if (initialPayment.RequiresReconciliation)
+            throw new InvalidOperationException("Confirma a situação da cobrança antes de devolver a caução.");
         if (amount > initialPayment.DepositAmount)
             throw new InvalidOperationException($"O valor de reembolso ({amount}€) excede a caução ({initialPayment.DepositAmount}€).");
 
@@ -1396,6 +1321,8 @@ public partial class StripePaymentService : IStripePaymentService
 
         _db.Payments.Add(refundPayment);
         agreement.LifecycleVersion = Guid.NewGuid();
+        initialPayment.RequiresReconciliation = true;
+        initialPayment.UpdatedAt = DateTime.UtcNow;
         _db.LeaseHistories.Add(new LeaseHistory
         {
             LeaseId = leaseId, ActorId = userId, Action = "DepositRefundAuthorized",
@@ -1408,6 +1335,7 @@ public partial class StripePaymentService : IStripePaymentService
             throw new InvalidOperationException("Já existe uma devolução registada.");
         }
 
+        refundOptions.Metadata["wekaza_refund_id"] = refundPayment.Id.ToString();
         Refund refund;
         try { refund = await StripeCreateRefundAsync(refundOptions); }
         catch (StripeException ex)
@@ -1426,6 +1354,8 @@ public partial class StripePaymentService : IStripePaymentService
         }
         refundPayment.Status = PaymentStatus.Succeeded;
         refundPayment.PaidAt = DateTime.UtcNow;
+        initialPayment.RefundedAmount = amount;
+        initialPayment.TransferReversed = amount;
         initialPayment.Status = amount >= initialPayment.Amount ? PaymentStatus.Refunded : PaymentStatus.PartiallyRefunded;
         initialPayment.UpdatedAt = DateTime.UtcNow;
 
@@ -1520,8 +1450,11 @@ public partial class StripePaymentService : IStripePaymentService
         if (payment.Type != PaymentType.MonthlyRent)
             throw new InvalidOperationException("Apenas pagamentos de renda mensal podem ser reembolsados.");
 
-        if (payment.Status != PaymentStatus.Succeeded)
-            throw new InvalidOperationException("Apenas pagamentos concluídos podem ser reembolsados.");
+        if (payment.Status != PaymentStatus.Succeeded || payment.RequiresReconciliation)
+            throw new InvalidOperationException("Apenas pagamentos concluídos e conciliados podem ser reembolsados.");
+        var reservationKey = $"rent_return_{payment.Id:N}";
+        if (await _db.Payments.AnyAsync(p => p.IdempotencyKey == reservationKey))
+            throw new InvalidOperationException("Já existe uma devolução registada para esta cobrança.");
 
         if (amount <= 0 || decimal.Round(amount, 2) != amount) throw new InvalidOperationException("Valor inválido.");
         if (amount > payment.Amount)
@@ -1548,8 +1481,6 @@ public partial class StripePaymentService : IStripePaymentService
             }
         };
 
-        var refund = await StripeCreateRefundAsync(refundOptions);
-
         var refundPayment = new Payment
         {
             Id = Guid.NewGuid(),
@@ -1557,7 +1488,7 @@ public partial class StripePaymentService : IStripePaymentService
             TenantId = payment.TenantId,
             LandlordId = payment.LandlordId,
             StripePaymentIntentId = $"refund_{payment.Id:N}",
-            StripeTransferId = refund.Id,
+            IdempotencyKey = reservationKey,
             Type = PaymentType.MonthlyRentRefund,
             Amount = -amount,
             // Full refund: Stripe executes RefundApplicationFee=true, so the platform
@@ -1568,14 +1499,42 @@ public partial class StripePaymentService : IStripePaymentService
             LandlordAmount = isFullRefund ? -(amount - payment.PlatformFee) : -amount,
             RentAmount = 0,
             Currency = "eur",
-            Status = PaymentStatus.Refunded,
-            PaidAt = DateTime.UtcNow,
+            Status = PaymentStatus.Processing,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
         };
 
+        // Reserve before issuing the refund. A timeout is not proof of failure.
         _db.Payments.Add(refundPayment);
-
+        payment.RequiresReconciliation = true;
+        payment.UpdatedAt = DateTime.UtcNow;
+        try { await _db.SaveChangesAsync(); }
+        catch (DbUpdateException ex) when (ex is DbUpdateConcurrencyException ||
+            ex.InnerException is Npgsql.PostgresException { SqlState: "23505" })
+        {
+            throw new InvalidOperationException("O pagamento mudou. Confirma os movimentos antes de avançar.");
+        }
+        refundOptions.Metadata["wekaza_refund_id"] = refundPayment.Id.ToString();
+        Refund refund;
+        try { refund = await StripeCreateRefundAsync(refundOptions); }
+        catch (StripeException ex)
+        {
+            throw new InvalidOperationException("A devolução aguarda confirmação da Stripe.", ex);
+        }
+        refundPayment.StripeTransferId = refund.Id;
+        refundPayment.UpdatedAt = DateTime.UtcNow;
+        if (refund.Status != "succeeded" || refund.PaymentIntentId != payment.StripePaymentIntentId ||
+            refund.Amount != refundOptions.Amount || refund.Currency != "eur" || string.IsNullOrWhiteSpace(refund.Id))
+        {
+            if (refund.Status is "failed" or "canceled") refundPayment.Status = PaymentStatus.Failed;
+            await _db.SaveChangesAsync();
+            throw new InvalidOperationException("Devolução ainda sem confirmação. Revê os movimentos com o apoio.");
+        }
+        refundPayment.Status = PaymentStatus.Refunded;
+        refundPayment.PaidAt = DateTime.UtcNow;
+        payment.RefundedAmount = amount;
+        payment.FeeRefunded = -refundPayment.PlatformFee;
+        payment.TransferReversed = amount;
         if (amount >= payment.Amount)
             payment.Status = PaymentStatus.Refunded;
         else

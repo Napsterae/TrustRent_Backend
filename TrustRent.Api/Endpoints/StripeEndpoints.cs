@@ -380,120 +380,67 @@ public static class StripeEndpoints
         #region Webhook
 
         // POST /api/stripe/webhook — NÃO requer autenticação JWT
-        app.MapPost("/api/stripe/webhook",
-            async (HttpContext httpContext, IStripePaymentService paymentService,
-                   IStripeAccountService accountService, IConfiguration configuration,
-                   AdminDbContext adminDb) =>
-            {
-                var json = await new StreamReader(httpContext.Request.Body).ReadToEndAsync();
-                var webhookSecret = configuration["Stripe:WebhookSecret"];
-
-                Event stripeEvent;
-                try
-                {
-                    stripeEvent = EventUtility.ConstructEvent(json,
-                        httpContext.Request.Headers["Stripe-Signature"],
-                        webhookSecret);
-                }
-                catch (StripeException)
-                {
-                    return Results.BadRequest("Assinatura do webhook inválida.");
-                }
-
-                // Idempotency: check if this Stripe event was already received
-                var existingEvent = await adminDb.WebhookEvents
-                    .FirstOrDefaultAsync(w => w.StripeEventId == stripeEvent.Id);
-                if (existingEvent != null)
-                {
-                    // Already processed or being processed — return 200 to stop Stripe retries
-                    return Results.Ok();
-                }
-
-                // Extract the actual Stripe object ID for replay purposes
-                string payloadObjectId = "unknown";
-                if (stripeEvent.Data?.Object is PaymentIntent pi)
-                    payloadObjectId = pi.Id;
-                else if (stripeEvent.Data?.Object is Account acct)
-                    payloadObjectId = acct.Id;
-                else if (stripeEvent.Data?.Object is Charge ch)
-                    payloadObjectId = ch.Id;
-
-                // Log webhook event with "received" status (will be updated after processing)
-                var webhookEvent = new TrustRent.Modules.Admin.Models.WebhookEvent
-                {
-                    Id = Guid.NewGuid(),
-                    StripeEventId = stripeEvent.Id,
-                    EventType = stripeEvent.Type,
-                    Status = "received",
-                    PayloadSummary = payloadObjectId,
-                    CreatedAt = DateTime.UtcNow
-                };
-                adminDb.WebhookEvents.Add(webhookEvent);
-                await adminDb.SaveChangesAsync();
-
-                try
-                {
-                    switch (stripeEvent.Type)
-                    {
-                        case EventTypes.PaymentIntentSucceeded:
-                            var piSucceeded = stripeEvent.Data.Object as PaymentIntent;
-                            if (piSucceeded != null)
-                                await paymentService.HandlePaymentSucceededAsync(piSucceeded.Id);
-                            break;
-
-                        case EventTypes.PaymentIntentPaymentFailed:
-                            var piFailed = stripeEvent.Data.Object as PaymentIntent;
-                            if (piFailed != null)
-                                await paymentService.HandlePaymentFailedAsync(piFailed.Id,
-                                    piFailed.LastPaymentError?.Message);
-                            break;
-
-                        case EventTypes.PaymentIntentRequiresAction:
-                            var piAction = stripeEvent.Data.Object as PaymentIntent;
-                            if (piAction != null)
-                                await paymentService.HandlePaymentRequiresActionAsync(piAction.Id);
-                            break;
-
-                        case EventTypes.AccountUpdated:
-                            var account = stripeEvent.Data.Object as Account;
-                            if (account != null)
-                                await accountService.HandleAccountUpdatedWebhookAsync(account.Id);
-                            break;
-
-                        case EventTypes.PaymentIntentProcessing:
-                            var piProcessing = stripeEvent.Data.Object as PaymentIntent;
-                            if (piProcessing != null)
-                                await paymentService.HandlePaymentProcessingAsync(piProcessing.Id);
-                            break;
-
-                        case EventTypes.PaymentIntentCanceled:
-                            var piCanceled = stripeEvent.Data.Object as PaymentIntent;
-                            if (piCanceled != null)
-                                await paymentService.HandlePaymentCanceledAsync(piCanceled.Id);
-                            break;
-
-                        case EventTypes.ChargeRefunded:
-                            var charge = stripeEvent.Data.Object as Charge;
-                            if (charge != null)
-                                await paymentService.HandleChargeRefundedAsync(charge.Id, charge.AmountRefunded);
-                            break;
-                    }
-
-                    webhookEvent.Status = "processed";
-                    webhookEvent.ProcessedAt = DateTime.UtcNow;
-                }
-                catch (Exception ex)
-                {
-                    webhookEvent.Status = "failed";
-                    webhookEvent.Error = ex.Message;
-                }
-
-                await adminDb.SaveChangesAsync();
-
-                return Results.Ok();
-            });
+        app.MapPost("/api/stripe/webhook", HandleStripeWebhookAsync);
 
         #endregion
+    }
+
+    public static async Task<IResult> HandleStripeWebhookAsync(HttpContext httpContext, IStripePaymentService paymentService,
+        IStripeAccountService accountService, IConfiguration configuration, AdminDbContext adminDb)
+    {
+        var json = await new StreamReader(httpContext.Request.Body).ReadToEndAsync();
+        var webhookSecret = configuration["Stripe:WebhookSecret"];
+
+        if (webhookSecret?.StartsWith("whsec_", StringComparison.Ordinal) != true)
+            return Results.StatusCode(503);
+
+        Event stripeEvent;
+        try
+        {
+            stripeEvent = EventUtility.ConstructEvent(json,
+                httpContext.Request.Headers["Stripe-Signature"],
+                webhookSecret);
+        }
+        catch (StripeException)
+        {
+            return Results.BadRequest("Assinatura do webhook inválida.");
+        }
+
+        var now = DateTime.UtcNow;
+        var entry = await adminDb.WebhookEvents.SingleOrDefaultAsync(w => w.StripeEventId == stripeEvent.Id);
+        if (entry?.Status == "processed") return Results.Ok();
+        if (entry is { Status: "received" or "processing" } && entry.CreatedAt > now.AddMinutes(-5))
+            return Results.StatusCode(503);
+        if (entry == null)
+        {
+            entry = new TrustRent.Modules.Admin.Models.WebhookEvent
+            {
+                Id = Guid.NewGuid(), StripeEventId = stripeEvent.Id, EventType = stripeEvent.Type, CreatedAt = now
+            };
+            adminDb.WebhookEvents.Add(entry);
+        }
+
+        entry.PayloadSummary = StripePaymentEvents.Reference(stripeEvent.Data?.Object);
+        entry.Status = "processing";
+        entry.Error = null;
+        try { await adminDb.SaveChangesAsync(); }
+        catch (DbUpdateException) { return Results.StatusCode(503); }
+
+        try
+        {
+            await StripePaymentEvents.DispatchAsync(entry.EventType, entry.PayloadSummary, paymentService, accountService);
+            entry.Status = "processed";
+            entry.ProcessedAt = DateTime.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            entry.Status = "failed";
+            entry.Error = $"Falha na reconciliação ({ex.GetType().Name}).";
+            await adminDb.SaveChangesAsync();
+            return Results.StatusCode(503);
+        }
+        await adminDb.SaveChangesAsync();
+        return Results.Ok();
     }
 
     private static bool TryGetUserId(ClaimsPrincipal user, out Guid userId)

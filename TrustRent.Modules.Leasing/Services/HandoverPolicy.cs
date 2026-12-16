@@ -28,7 +28,7 @@ public static class HandoverPolicy
         if (await db.Payments.AnyAsync(p => p.LeaseId == id && p.Type == PaymentType.DepositRefund))
             return null;
         var paid = await db.Payments.Where(p => p.LeaseId == id && p.Type == PaymentType.InitialPayment &&
-            p.Status == PaymentStatus.Succeeded && p.DepositAmount > 0).Take(2).ToListAsync();
+            p.Status == PaymentStatus.Succeeded && !p.RequiresReconciliation && p.DepositAmount > 0).Take(2).ToListAsync();
         return paid.Count == 1 && paid[0].StripePaymentIntentId.StartsWith("pi_", StringComparison.Ordinal) &&
             paid[0].DepositAmount <= paid[0].Amount ? paid[0] : null;
     }

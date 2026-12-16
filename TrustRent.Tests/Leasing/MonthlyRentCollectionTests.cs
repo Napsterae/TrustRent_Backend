@@ -104,6 +104,97 @@ public class MonthlyRentCollectionTests
         Assert.Empty(db.Payments);
     }
 
+    private static Charge Collected(Payment p) => new()
+    {
+        Id = "ch_sandbox", PaymentIntentId = p.StripePaymentIntentId, Amount = 85000, AmountCaptured = 85000,
+        Currency = "eur", ApplicationFeeAmount = 3000, Paid = true,
+        Transfer = new Transfer { Id = "tr_sandbox", Amount = 85000 },
+        ApplicationFee = new ApplicationFee { Id = "fee_sandbox", Amount = 3000 }
+    };
+
+    [Fact]
+    public async Task MonthlyRefund_WaitsForProviderAndReplaysCumulativeAdjustmentsOnce()
+    {
+        var (service, db) = CreateTestableService();
+        var original = CreateTestPayment(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), PaymentStatus.Succeeded);
+        db.Payments.Add(original);
+        await db.SaveChangesAsync();
+        var refund = new Refund { Id = "re_one", Amount = 14000, Currency = "eur", Status = "pending",
+            PaymentIntentId = original.StripePaymentIntentId };
+        service.SetRefundResult(refund);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.RefundMonthlyRentPaymentAsync(original.Id, 140, original.LandlordId));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.RefundMonthlyRentPaymentAsync(original.Id, 140, original.LandlordId));
+        Assert.Single(service.CapturedRefundOptions);
+        var row = await db.Payments.SingleAsync(p => p.Type == PaymentType.MonthlyRentRefund);
+        Assert.Equal(PaymentStatus.Processing, row.Status);
+        Assert.Null(row.PaidAt);
+        Assert.Equal(PaymentStatus.Succeeded, original.Status);
+
+        var charge = service.ChargeResult = Collected(original);
+        charge.Transfer.AmountReversed = 14000;
+        refund.Status = "succeeded";
+        refund.Created = DateTime.UtcNow;
+        service.Refunds.Add(refund);
+        await service.ReconcileChargeAsync(charge.Id);
+        await service.ReconcileChargeAsync(charge.Id);
+        Assert.Equal(PaymentStatus.PartiallyRefunded, original.Status);
+        Assert.Equal(140, original.RefundedAmount);
+        Assert.False(original.RequiresReconciliation);
+        Assert.NotNull(row.PaidAt);
+        service.Refunds.Add(new Refund { Id = "re_dashboard", Amount = 71000, Currency = "eur",
+            Status = "succeeded", PaymentIntentId = original.StripePaymentIntentId });
+        await service.ReconcileChargeAsync(charge.Id);
+        Assert.Equal(PaymentStatus.Refunded, original.Status);
+        Assert.True(original.RequiresReconciliation);
+        Assert.Equal(850, original.RefundedAmount);
+        Assert.Equal(2, db.Payments.Count());
+    }
+
+    [Fact]
+    public async Task Chargeback_IsSeparateFromRentAndUsesCurrentProviderStateOnReplay()
+    {
+        var (service, db) = CreateTestableService();
+        var original = CreateTestPayment(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), PaymentStatus.Succeeded);
+        db.Payments.Add(original);
+        await db.SaveChangesAsync();
+        var charge = service.ChargeResult = Collected(original);
+        charge.Disputed = true;
+        var dispute = new Dispute { ChargeId = charge.Id, Amount = 20000, Currency = "eur", Status = "needs_response",
+            BalanceTransactions = new() { new BalanceTransaction { Currency = "eur", Net = -21500 } } };
+        service.Disputes.Add(dispute);
+        var reference = StripePaymentEvents.Reference(dispute);
+        await StripePaymentEvents.DispatchAsync("charge.dispute.created", reference, service, _stripeAccountMock.Object);
+        Assert.Equal((200m, 215m, true), (original.DisputedAmount, original.DisputeDebits, original.RequiresReconciliation));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.RefundMonthlyRentPaymentAsync(original.Id, 200, original.LandlordId));
+        dispute.Status = "won";
+        dispute.BalanceTransactions.Add(new BalanceTransaction { Currency = "eur", Net = 21500 });
+        await StripePaymentEvents.DispatchAsync("charge.dispute.created", reference, service, _stripeAccountMock.Object);
+        Assert.Equal((0m, 0m, false), (original.DisputedAmount, original.DisputeDebits, original.RequiresReconciliation));
+        Assert.Equal(PaymentStatus.Succeeded, original.Status);
+        Assert.Single(db.Payments);
+    }
+
+    [Fact]
+    public async Task Webhook_ValidatesProviderAmountBeforeMarkingPaid()
+    {
+        var (service, db) = CreateTestableService();
+        var p = CreateTestPayment(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), PaymentStatus.Pending);
+        db.Payments.Add(p);
+        await db.SaveChangesAsync();
+        var intent = CreateSucceededPaymentIntent(id: p.StripePaymentIntentId);
+        intent.ApplicationFeeAmount = 3000;
+        intent.AmountReceived = intent.Amount - 1;
+        service.SetGetResult(intent);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ReconcileIntentAsync(intent.Id));
+        Assert.Equal(PaymentStatus.Pending, p.Status);
+        intent.AmountReceived = intent.Amount;
+        await StripePaymentEvents.DispatchAsync("payment_intent.payment_failed", intent.Id, service, _stripeAccountMock.Object);
+        Assert.Equal(PaymentStatus.Succeeded, p.Status);
+    }
+
     // ===== Helper methods =====
 
     private static Lease CreateTestLease(Guid? tenantId = null, Guid? landlordId = null)

@@ -93,7 +93,8 @@ public class ArrearsService : IArrearsService
         var asOf = asOfUtc.Date;
         var isSplitConfigured = lease.CoTenantId.HasValue && lease.TenantSharePercentage.HasValue;
         var history = increases?.Where(r => r.Applied && r.LeaseId == lease.Id).OrderBy(r => r.EffectiveDate).ToList();
-        var settled = monthlyPayments.Where(p => p.Status == PaymentStatus.Succeeded
+        // Returning collected rent does not by itself establish a new tenant default.
+        var settled = monthlyPayments.Where(p => (p.Status is PaymentStatus.Succeeded or PaymentStatus.PartiallyRefunded or PaymentStatus.Refunded)
             && (p.PaidAt ?? p.CreatedAt).Date <= asOf).ToLookup(RentSchedule.BillingPeriod);
 
         var ledger = new ArrearsLedgerDto
@@ -368,7 +369,7 @@ public class ArrearsService : IArrearsService
                     var periodStart = new DateTime(period.Year, period.Month, 1, 0, 0, 0, DateTimeKind.Utc);
 
                     foreach (var payment in leasePayments.Where(p =>
-                        p.Status != PaymentStatus.Succeeded
+                        p.Status is not (PaymentStatus.Succeeded or PaymentStatus.PartiallyRefunded or PaymentStatus.Refunded)
                         && p.MarkedLateAt == null
                         && RentSchedule.BillingPeriod(p) == periodStart))
                     {

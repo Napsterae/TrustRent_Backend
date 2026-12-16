@@ -115,6 +115,12 @@ public class StripeTestModeTests
 
         await service.CreateInitialPaymentAsync(lease.Id, lease.TenantId, null);
         var paid = await db.Payments.SingleAsync(p => p.LeaseId == lease.Id && p.Status == PaymentStatus.Pending);
+        await Assert.ThrowsAsync<StripeException>(() => intents.ConfirmAsync(paid.StripePaymentIntentId,
+            new PaymentIntentConfirmOptions { PaymentMethod = "pm_card_chargeDeclined", ReturnUrl = "https://example.test/return" }));
+        await service.ReconcileIntentAsync(paid.StripePaymentIntentId);
+        Assert.Equal(PaymentStatus.Failed, paid.Status);
+        await service.CreateInitialPaymentAsync(lease.Id, lease.TenantId, null);
+        Assert.Equal(2, await db.Payments.CountAsync(p => p.LeaseId == lease.Id));
         await intents.ConfirmAsync(paid.StripePaymentIntentId, new PaymentIntentConfirmOptions
         {
             PaymentMethod = "pm_card_visa", ReturnUrl = "https://example.test/return"
@@ -122,6 +128,9 @@ public class StripeTestModeTests
         await service.HandlePaymentSucceededAsync(paid.StripePaymentIntentId);
         await service.HandlePaymentSucceededAsync(paid.StripePaymentIntentId);
         await VerifyAsync(paid.Id, 2700, 60, 0);
+        await service.ReconcileIntentAsync(paid.StripePaymentIntentId);
+        Assert.NotNull(paid.StripeTransferId);
+        Assert.False(paid.RequiresReconciliation);
         lease.Status = LeaseStatus.Active;
         await db.SaveChangesAsync();
         Assert.Null(await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, start.AddMonths(1)));
@@ -149,5 +158,56 @@ public class StripeTestModeTests
             Assert.Null(await service.CreateMonthlyRentPaymentAsync(lease.Id, id, start.AddMonths(2), 1));
         }
         Assert.Equal(new ServicePricing.Balance(5, 0, 55), await ServicePricing.BalanceAsync(db, lease));
+
+        foreach (var original in await db.Payments.Where(p => p.LeaseId == lease.Id && p.Type == PaymentType.MonthlyRent).ToListAsync())
+        {
+            var full = original.TenantId == lease.TenantId;
+            var amount = full ? original.Amount : 60m;
+            await service.RefundMonthlyRentPaymentAsync(original.Id, amount, lease.LandlordId);
+            await service.ReconcileIntentAsync(original.StripePaymentIntentId);
+            await service.ReconcileIntentAsync(original.StripePaymentIntentId);
+            Assert.Equal(full ? PaymentStatus.Refunded : PaymentStatus.PartiallyRefunded, original.Status);
+            Assert.Equal(amount, original.TransferReversed);
+            Assert.Equal(amount, original.RefundedAmount);
+            Assert.Equal(full ? 15 : 0, original.FeeRefunded);
+            Assert.False(original.RequiresReconciliation);
+        }
+        Assert.Equal(new ServicePricing.Balance(2, 0, 58), await ServicePricing.BalanceAsync(db, lease));
+        await service.RefundDepositAsync(lease.Id, 900m, lease.LandlordId);
+        await service.ReconcileIntentAsync(paid.StripePaymentIntentId);
+        Assert.Equal((900m, 0m, 900m), (paid.RefundedAmount, paid.FeeRefunded, paid.TransferReversed));
+        Assert.False(paid.RequiresReconciliation);
+
+        // A separate lease allocates its advance to the last month.
+        var second = new Lease
+        {
+            Id = Guid.NewGuid(), ApplicationId = Guid.NewGuid(), PropertyId = lease.PropertyId,
+            LandlordId = lease.LandlordId, TenantId = Guid.NewGuid(), MonthlyRent = 900,
+            DurationMonths = 12, StartDate = start, EndDate = start.AddMonths(12),
+            AdvanceAtStart = false, AdvanceRentMonths = 1, Status = LeaseStatus.AwaitingPayment
+        };
+        db.Leases.Add(second);
+        await db.SaveChangesAsync();
+        await service.CreateInitialPaymentAsync(second.Id, second.TenantId, null);
+        var disputed = await db.Payments.SingleAsync(p => p.LeaseId == second.Id);
+        await intents.ConfirmAsync(disputed.StripePaymentIntentId, new PaymentIntentConfirmOptions
+        {
+            PaymentMethod = "pm_card_createDisputeProductNotReceived", ReturnUrl = "https://example.test/return"
+        });
+        var charge = await VerifyAsync(disputed.Id, 1800, 60, 0);
+        await service.ReconcileIntentAsync(disputed.StripePaymentIntentId);
+        second.Status = LeaseStatus.Active;
+        await db.SaveChangesAsync();
+        Assert.Null(await service.CreateMonthlyRentPaymentAsync(second.Id, second.TenantId, start.AddMonths(11)));
+        for (var i = 0; i < 12 && disputed.DisputeStatus == null; i++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            await service.ReconcileChargeAsync(charge.Id);
+        }
+        Assert.NotNull(disputed.DisputeStatus);
+        Assert.Equal(1800, disputed.DisputedAmount);
+        Assert.True(disputed.RequiresReconciliation);
+        Assert.Equal(PaymentStatus.Succeeded, disputed.Status);
+        Assert.Single(await db.Payments.Where(p => p.LeaseId == second.Id).ToListAsync());
     }
 }
