@@ -84,6 +84,11 @@ public class CatalogLeaseActivationServiceTests
         await context.SaveChangesAsync();
 
         var catalogAccessMock = new Mock<ICatalogAccessService>();
+        catalogAccessMock.Setup(c => c.GetApplicationContextAsync(lease.ApplicationId)).ReturnsAsync(new ApplicationContext
+        {
+            Status = (int)ApplicationStatus.AwaitingPayment, PropertyId = lease.PropertyId,
+            TenantId = lease.TenantId, LandlordId = lease.LandlordId
+        });
         var notificationMock = new Mock<INotificationService>();
 
         var sut = new CatalogLeaseActivationService(context, catalogAccessMock.Object, notificationMock.Object);
@@ -104,6 +109,11 @@ public class CatalogLeaseActivationServiceTests
         await context.SaveChangesAsync();
 
         var catalogAccessMock = new Mock<ICatalogAccessService>();
+        catalogAccessMock.Setup(c => c.GetApplicationContextAsync(lease.ApplicationId)).ReturnsAsync(new ApplicationContext
+        {
+            Status = (int)ApplicationStatus.AwaitingPayment, PropertyId = lease.PropertyId,
+            TenantId = lease.TenantId, LandlordId = lease.LandlordId
+        });
         var notificationMock = new Mock<INotificationService>();
 
         var sut = new CatalogLeaseActivationService(context, catalogAccessMock.Object, notificationMock.Object);

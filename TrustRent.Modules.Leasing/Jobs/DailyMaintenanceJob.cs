@@ -206,15 +206,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
 
         foreach (var lease in activeLeases)
         {
-            var monthsSinceStart = (int)((DateTime.UtcNow - lease.StartDate).TotalDays / 30.44);
-            if (monthsSinceStart < 3) continue;
-
-            // Check if it's time for a quarterly review (every 3 months)
-            var quartersPassed = monthsSinceStart / 3;
-            var nextReviewDate = lease.StartDate.AddMonths(quartersPassed * 3);
-
-            // Only create if we're within the current quarter window (± 7 days)
-            if (Math.Abs((DateTime.UtcNow - nextReviewDate).TotalDays) > 7) continue;
+            if (!ReviewService.QuarterlyReviewDue(lease, DateTime.UtcNow)) continue;
 
             try
             {

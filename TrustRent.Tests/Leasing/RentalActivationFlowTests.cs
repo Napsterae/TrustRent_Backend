@@ -25,6 +25,20 @@ namespace TrustRent.Tests.Leasing;
 
 public class RentalActivationFlowTests
 {
+    [Fact]
+    public void QuarterlyReviews_UseCalendarAnniversariesAndExcludeClosedManagement()
+    {
+        var start = new DateTime(2028, 1, 31, 0, 0, 0, DateTimeKind.Utc);
+        var lease = new Lease { Status = LeaseStatus.Active, StartDate = start, EndDate = start.AddYears(1) };
+        var first = start.AddMonths(3);
+        Assert.False(ReviewService.QuarterlyReviewDue(lease, first.AddDays(-1)));
+        Assert.True(ReviewService.QuarterlyReviewDue(lease, first));
+        Assert.False(ReviewService.QuarterlyReviewDue(lease, first.AddDays(8)));
+        Assert.False(ReviewService.QuarterlyReviewDue(lease, lease.EndDate));
+        lease.ManagementEndedAt = first;
+        Assert.False(ReviewService.QuarterlyReviewDue(lease, first));
+    }
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
@@ -219,7 +233,21 @@ public class RentalActivationFlowTests
         var checkout = await payments.CreateInitialPaymentAsync(lease.Id, tenant, null);
         Assert.Equal(2700, checkout.Amount);
         Assert.Equal(LeaseStatus.AwaitingPayment, lease.Status);
+        if (guest)
+        {
+            // Simulate interruption just after the payment was persisted.
+            var paid = await db.Payments.SingleAsync(p => p.StripePaymentIntentId == initial);
+            paid.Status = PaymentStatus.Succeeded;
+            paid.PaidAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+        }
         await payments.HandlePaymentSucceededAsync(initial);
+        if (!guest)
+        {
+            // Simulate interruption before the catalog acknowledged activation.
+            app.Status = ApplicationStatus.AwaitingPayment;
+            await catalog.SaveChangesAsync();
+        }
         await payments.HandlePaymentSucceededAsync(initial);
         Assert.Equal(LeaseStatus.Active, lease.Status);
         Assert.Equal(official, lease.ContractSignedAt.HasValue);
@@ -227,5 +255,24 @@ public class RentalActivationFlowTests
         Assert.False(property.IsPublic);
         Assert.Equal(tenant, property.TenantId);
         Assert.Single(lease.History, h => h.Action == "LeaseActivatedAfterPayment");
+
+        var clock = new Mock<TimeProvider>();
+        var reviews = new ReviewService(db, users.Object, notifications, NullLogger<ReviewService>.Instance, clock: clock.Object);
+        var due = new DateTimeOffset(lease.StartDate.AddMonths(3));
+        clock.Setup(x => x.GetUtcNow()).Returns(due.AddDays(-1));
+        await reviews.CreateLeaseReviewPairAsync(lease.Id);
+        Assert.False(await db.Reviews.AnyAsync(r => r.LeaseId == lease.Id));
+        clock.Setup(x => x.GetUtcNow()).Returns(due);
+        await reviews.CreateLeaseReviewPairAsync(lease.Id);
+        var pair = await db.Reviews.Where(r => r.LeaseId == lease.Id).ToListAsync();
+        Assert.Equal(2, pair.Count);
+        Assert.Single(pair.Select(r => r.PairId).Distinct());
+        Assert.Contains(pair, r => r.ReviewerId == owner && r.ReviewedUserId == tenant);
+        Assert.Contains(pair, r => r.ReviewerId == tenant && r.ReviewedUserId == owner);
+        foreach (var reviewer in new[] { owner, tenant })
+            await reviews.SubmitReviewAsync(reviewer, new CreateReviewRequest { PairId = pair[0].PairId, Rating = 5 });
+        Assert.All(pair, r => Assert.Equal(ReviewStatus.Published, r.Status));
+        await reviews.CreateLeaseReviewPairAsync(lease.Id);
+        Assert.Equal(2, await db.Reviews.CountAsync(r => r.LeaseId == lease.Id));
     }
 }

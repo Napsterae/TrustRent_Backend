@@ -33,24 +33,31 @@ public class CatalogLeaseActivationService : ILeaseActivationService
             .FirstOrDefaultAsync(l => l.Id == leaseId)
             ?? throw new InvalidOperationException($"Lease {leaseId} não encontrado.");
 
-        if (lease.Status != LeaseStatus.AwaitingPayment)
-            return; // Já está ativo ou noutro estado
+        if (lease.ManagementEndedAt != null || lease.Status is not (LeaseStatus.AwaitingPayment or LeaseStatus.Active))
+            return;
 
-        var now = DateTime.UtcNow;
+        var app = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId);
+        if (app == null || app.Status != (int)ApplicationStatus.AwaitingPayment ||
+            app.PropertyId != lease.PropertyId || app.TenantId != lease.TenantId || app.LandlordId != lease.LandlordId)
+            return;
 
-        // Ativar o lease
-        lease.Status = LeaseStatus.Active;
-        lease.UpdatedAt = now;
-
-        lease.History.Add(new LeaseHistory
+        await _catalogAccess.SetPropertyTenantAsync(lease.PropertyId, lease.TenantId);
+        if (lease.Status == LeaseStatus.AwaitingPayment)
         {
-            LeaseId = lease.Id,
-            ActorId = Guid.Empty,
-            Action = "LeaseActivatedAfterPayment",
-            Message = "Arrendamento ativado após confirmação do pagamento inicial."
-        });
+            lease.Status = LeaseStatus.Active;
+            lease.UpdatedAt = DateTime.UtcNow;
+            lease.History.Add(new LeaseHistory
+            {
+                LeaseId = lease.Id,
+                ActorId = Guid.Empty,
+                Action = "LeaseActivatedAfterPayment",
+                Message = "Arrendamento ativado após confirmação do pagamento inicial."
+            });
+            await _leasingDbContext.SaveChangesAsync();
+        }
 
-        await _leasingDbContext.SaveChangesAsync();
+        // Only the final catalog write marks the activation as complete on a retry.
+        await _catalogAccess.RejectOtherApplicationsAsync(lease.PropertyId, lease.ApplicationId, _notificationService);
 
         // Atualizar a candidatura no módulo Catalog
         await _catalogAccess.UpdateApplicationStatusAsync(
@@ -59,12 +66,6 @@ public class CatalogLeaseActivationService : ILeaseActivationService
             Guid.Empty,
             "Arrendamento Ativo",
             $"Pagamento confirmado. O arrendamento está ativo a partir de {lease.StartDate:dd/MM/yyyy}.");
-
-        // Atualizar TenantId no imóvel e deslistar
-        await _catalogAccess.SetPropertyTenantAsync(lease.PropertyId, lease.TenantId);
-
-        // Rejeitar outras candidaturas ativas para o mesmo imóvel
-        await _catalogAccess.RejectOtherApplicationsAsync(lease.PropertyId, lease.ApplicationId, _notificationService);
 
         // Notificar ambas as partes
         await _notificationService.SendNotificationAsync(lease.TenantId, "lease",

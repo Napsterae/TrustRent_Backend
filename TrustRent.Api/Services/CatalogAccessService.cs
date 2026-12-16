@@ -243,7 +243,9 @@ public class CatalogAccessService : ICatalogAccessService
     public async Task SetPropertyTenantAsync(Guid propertyId, Guid tenantId)
     {
         var property = await _catalogDb.Properties.FindAsync(propertyId);
-        if (property == null) return;
+        if (property == null || property.TenantId.HasValue && property.TenantId != tenantId)
+            throw new InvalidOperationException("O imóvel já não está disponível para este arrendamento.");
+        if (property.TenantId == tenantId && !property.IsPublic) return;
 
         property.TenantId = tenantId;
         property.IsPublic = false;
@@ -257,8 +259,11 @@ public class CatalogAccessService : ICatalogAccessService
         var otherApplications = await _catalogDb.Applications
             .Where(a => a.PropertyId == propertyId
                      && a.Id != excludeApplicationId
-                     && a.Status != ApplicationStatus.Rejected
-                     && a.Status != ApplicationStatus.LeaseActive)
+                     && a.LeaseId == null
+                     && (a.Status == ApplicationStatus.Pending || a.Status == ApplicationStatus.VisitAccepted ||
+                         a.Status == ApplicationStatus.VisitCounterProposed || a.Status == ApplicationStatus.InterestConfirmed ||
+                         a.Status == ApplicationStatus.IncomeValidationRequested || a.Status == ApplicationStatus.GuarantorRequested ||
+                         a.Status == ApplicationStatus.GuarantorReview || a.Status == ApplicationStatus.GuarantorRejected))
             .ToListAsync();
 
         foreach (var other in otherApplications)

@@ -1047,6 +1047,9 @@ public partial class StripePaymentService : IStripePaymentService
 
         if (payment.Status is PaymentStatus.Succeeded or PaymentStatus.PartiallyRefunded or PaymentStatus.Refunded)
         {
+            // A crash can separate the persisted payment, lease and catalog writes.
+            if (payment.Status == PaymentStatus.Succeeded && payment.Type == PaymentType.InitialPayment)
+                await _leaseActivationService.ActivateLeaseAfterPaymentAsync(payment.LeaseId);
             _logger.LogInformation("Webhook duplicado payment_intent.succeeded ignorado para pagamento {PaymentId}", payment.Id);
             return;
         }
