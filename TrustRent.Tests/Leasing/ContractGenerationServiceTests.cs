@@ -139,7 +139,8 @@ public class ContractGenerationServiceTests
             Assert.Contains(temporary ? "Formação académica" : "Habitação Permanente", text);
             Assert.DoesNotContain("Obras na residência habitual", text);
             Assert.Contains(temporary ? "Sem renovação" : "por períodos de 36 meses, salvo oposição válida", text);
-            Assert.Contains(temporary ? "01/04/2027" : "01/01/2028", text);
+            Assert.Contains(temporary ? "31/03/2027, inclusive" : "31/12/2027, inclusive", text);
+            Assert.Contains("6. Cessação do contrato", text);
             Assert.Contains("4. Caução", text);
             Assert.Contains("4-A. Rendas Antecipadas", text);
             Assert.Contains(allocation, text);
@@ -240,7 +241,8 @@ public class ContractGenerationServiceTests
                 });
             var bytes = await File.ReadAllBytesAsync(file);
             var text = ExtractAllPdfText(bytes);
-            Assert.Equal(guest, text.Contains("31/12/2027"));
+            Assert.Equal(guest, text.Contains("O limite é único"));
+            Assert.Contains("31/12/2027", text);
             Assert.Equal(guest, text.Contains("limite total acumulado"));
             Assert.Equal(joint, text.Contains("dos dois arrendatários"));
             using var doc = DocLib.Instance.GetDocReader(bytes, new PageDimensions(1));

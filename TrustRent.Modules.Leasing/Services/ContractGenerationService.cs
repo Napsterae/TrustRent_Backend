@@ -104,12 +104,20 @@ public class ContractGenerationService : IContractGenerationService
                         if (additional.Count == 2)
                             TwoColumns(col.Item(), c => Identity(c, additional[0]), c => Identity(c, additional[1]));
                         else Identity(col.Item(), additional[0]);
+                        col.Item().Height(12);
                         if (lease.CoTenantId.HasValue)
                             DrawClause(col, "Coarrendamento", "Ambos os arrendatários destinam o imóvel à sua habitação. As referências ao arrendatário aplicam-se a ambos. A renda e a caução indicadas são os totais do arrendamento. A repartição dos pagamentos na plataforma não altera, por si só, a responsabilidade de cada um.");
                         if (lease.GuaranteeLimit is decimal cap)
+                        {
+                            col.Item().PaddingBottom(12).Background(Tint).Padding(12).Row(row =>
+                            {
+                                Expense(row.RelativeItem(), "LIMITE TOTAL DA FIANÇA", cap.ToString("C2", Portuguese));
+                                Expense(row.RelativeItem(), "COBERTURA ATÉ, INCLUSIVE", $"{lease.GuaranteeThrough:dd/MM/yyyy}");
+                            });
                             DrawClause(col, "Declaração expressa de fiança limitada",
                                 $"Ao assinar como fiador, declaro expressamente que garanto ao senhorio apenas o pagamento das rendas deste arrendamento vencidas e não pagas de {lease.StartDate:dd/MM/yyyy} a {lease.GuaranteeThrough:dd/MM/yyyy}, inclusive, até ao limite total acumulado de {cap.ToString("C2", Portuguese)}. " +
-                                "A fiança não abrange caução, danos, despesas, juros, penalizações, renovações ou prorrogações. Não renuncio ao benefício da excussão prévia. A assinatura não autoriza débitos automáticos ao fiador.");
+                                "A fiança não abrange caução, danos, despesas, juros, penalizações, renovações ou prorrogações. Não renuncio ao benefício da excussão prévia. O limite é único para todo o período indicado. Cada pagamento efetuado pelo fiador reduz o saldo disponível. A assinatura não autoriza débitos automáticos ao fiador.");
+                        }
                     }
                     col.Item().ShowEntire().Column(block =>
                     {
@@ -284,7 +292,7 @@ public class ContractGenerationService : IContractGenerationService
         });
         Detail(col, "Início", lease.StartDate.ToString("dd 'de' MMMM 'de' yyyy", Portuguese));
         Detail(col, "Duração inicial", lease.IsOpenEnded ? "Duração indeterminada (sem prazo)"
-            : $"{lease.DurationMonths} {(lease.DurationMonths == 1 ? "mês" : "meses")}   ·   Termo em {lease.EndDate:dd/MM/yyyy}");
+            : $"{lease.DurationMonths} {(lease.DurationMonths == 1 ? "mês" : "meses")}   ·   Até {lease.EndDate.AddDays(-1):dd/MM/yyyy}, inclusive");
         Detail(col, "Renovação", lease.IsOpenEnded
             ? "Sem renovação automática — denúncia nos termos legais (Arts. 1099.º a 1102.º CC)."
             : lease.AllowsRenewal
@@ -388,10 +396,10 @@ public class ContractGenerationService : IContractGenerationService
     private static void RemainingTerms(ColumnDescriptor clauses, Lease lease)
     {
         DrawClause(clauses, "5. Benfeitorias", "Salvo nos casos previstos na lei, a realização de obras pelo arrendatário exige autorização prévia e escrita do senhorio. As partes documentam o âmbito das obras e a repartição das despesas, sem prejuízo dos direitos legais aplicáveis.");
-        DrawClause(clauses, "6. Rescisão", "A denúncia ou oposição à renovação do contrato por qualquer das partes obedece aos prazos e formas previstos na lei em vigor (NRAU).");
+        DrawClause(clauses, "6. Cessação do contrato", "A denúncia, a oposição à renovação e a resolução obedecem aos fundamentos, prazos e formas aplicáveis. Quando a lei permite a cessação por iniciativa de uma das partes, esta não depende da aceitação da outra. O registo de um pedido na WeKaza não substitui a comunicação exigida por lei.");
         DrawClause(clauses, "6-A. Declaração do senhorio", RentalDeclaration.Clause
             + (lease.RentDeclarationId is Guid id ? $" Referência da declaração — {id}." : ""));
-        DrawClause(clauses, "7. Foro Competente", "A competência para apreciar os litígios relativos a este contrato é determinada nos termos da lei.");
+        DrawClause(clauses, "7. Foro competente", "A competência para apreciar os litígios relativos a este contrato é determinada nos termos da lei.");
     }
 
     private static void Notices(ColumnDescriptor comms)

@@ -308,11 +308,22 @@ public class CatalogAccessServiceTests
     }
 
     [Fact]
-    public async Task SetPropertyTenantAsync_NonExistent_DoesNotThrow()
+    public async Task SetPropertyTenantAsync_MissingOrReassignedProperty_BlocksActivation()
     {
         using var context = CreateContext();
         var sut = new CatalogAccessService(context);
 
-        await sut.SetPropertyTenantAsync(Guid.NewGuid(), Guid.NewGuid());
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            sut.SetPropertyTenantAsync(Guid.NewGuid(), Guid.NewGuid()));
+
+        var property = CreateTestProperty();
+        var current = Guid.NewGuid();
+        property.TenantId = current;
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            sut.SetPropertyTenantAsync(property.Id, Guid.NewGuid()));
+        Assert.Equal(current, property.TenantId);
     }
 }

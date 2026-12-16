@@ -220,8 +220,13 @@ public static class LeaseValidator
         if (lease.TermAcceptances.Any(t => t.UserId == userId))
             throw new InvalidOperationException("Já confirmaste os dados da gestão.");
 
-        EnsureNextSigner(lease, userId);
+        if (NextConfirmation(lease) != userId)
+            throw new InvalidOperationException("As confirmações têm de seguir a ordem dos intervenientes.");
     }
+
+    internal static Guid? NextConfirmation(Lease lease) =>
+        new Guid?[] { lease.LandlordId, lease.TenantId, lease.CoTenantId, lease.GuarantorUserId ?? lease.GuarantorRecordId }
+            .FirstOrDefault(id => id.HasValue && !lease.TermAcceptances.Any(a => a.UserId == id));
 
     public static void ValidateCancel(Lease lease, Guid userId)
     {

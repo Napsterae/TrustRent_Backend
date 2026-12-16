@@ -212,7 +212,7 @@ public class LeaseServiceTests
     }
 
     [Fact]
-    public async Task GetSignatureStatusAsync_LegacyLeaseWithoutSignatureRows_UsesAcceptedTermsForExtraPartiesAndSynthesizesRequiredCount()
+    public async Task GetSignatureStatusAsync_LegacyLeaseWithoutSignatureRows_KeepsConfirmationsSeparateAndSynthesizesRequiredCount()
     {
         var (service, context) = CreateService();
         var tenantId = Guid.NewGuid();
@@ -238,9 +238,9 @@ public class LeaseServiceTests
 
         Assert.NotNull(result);
         Assert.Equal(3, result!.RequiredSignaturesCount);
-        Assert.Equal(1, result.SignedCount);
+        Assert.Equal(0, result.SignedCount);
         Assert.Equal(new[] { "Landlord", "Tenant", "CoTenant" }, result.Signatories.Select(s => s.Role).ToArray());
-        Assert.True(result.Signatories[2].Signed);
+        Assert.False(result.Signatories[2].Signed);
         Assert.NotNull(result.Signatories[2].AcceptedTermsAt);
 
         context.Dispose();
@@ -254,6 +254,7 @@ public class LeaseServiceTests
         var landlordId = Guid.NewGuid();
 
         var lease = CreateTestLease(tenantId: tenantId, landlordId: landlordId, status: LeaseStatus.AwaitingSignatures);
+        lease.ContractType = "Official";
         lease.RequiredSignaturesCount = 2;
         lease.Signatures.Add(new LeaseSignature
         {

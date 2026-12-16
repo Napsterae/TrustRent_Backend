@@ -34,11 +34,11 @@ public static class ManagementAcknowledgment
         var pt = CultureInfo.GetCultureInfo("pt-PT");
         string Money(decimal amount) => amount.ToString("C2", pt);
         var address = string.Join(", ", new[] { property.Street, property.DoorNumber, property.PostalCode, property.Parish,
-            property.Municipality, property.District }.Where(x => !string.IsNullOrWhiteSpace(x)));
+            property.Municipality, property.District }.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct());
         var purpose = (lease.HousingPurpose ?? lease.LeaseRegime) == LeaseRegime.NonPermanentHousing
             ? $"Habitação não permanente · {lease.TemporaryPurpose}" : "Habitação permanente";
         var term = lease.IsOpenEnded ? "Duração indeterminada, sem data de termo." :
-            $"{lease.DurationMonths} meses, com termo em {lease.EndDate:dd/MM/yyyy}. " +
+            $"{lease.DurationMonths} meses, até {lease.EndDate.AddDays(-1):dd/MM/yyyy}, inclusive. " +
             (lease.AllowsRenewal ? $"Renovação prevista por períodos de {LeaseValidator.RenewalMonths(lease)} meses, salvo oposição válida."
                                  : "Sem renovação automática.");
         var firstRegular = lease.StartDate.AddMonths(RentSchedule.FirstRegularIndex(lease));
@@ -64,8 +64,10 @@ public static class ManagementAcknowledgment
             $"4. Despesas previstas\nCondomínio · {lease.CondominiumFeesPaidBy}\nÁgua · {lease.WaterPaidBy}\nEletricidade · {lease.ElectricityPaidBy}\nGás e internet · {lease.GasPaidBy}",
             "5. Conservação e entrega\nAs partes registam o estado do imóvel à entrega das chaves, comunicam anomalias e documentam obras e encargos. Conferem os valores em dívida e já pagos e fundamentam eventuais deduções à caução. A WeKaza não decide a quem pertencem valores em litígio." +
             (lease.HandoverDays is int days ? "\n" + HandoverPolicy.Terms(days) : ""),
-            "6. Comunicações e alterações\n" + RentalDeclaration.Communications + " A denúncia, a oposição à renovação e as alterações das condições dependem do acordo e das regras legais aplicáveis. Um registo na aplicação não altera, por si só, o contrato.",
-            "7. Gestão e responsabilidade\nO senhorio escolhe o inquilino. Cada interveniente deve verificar a exatidão dos seus dados. A WeKaza não garante o pagamento da renda. Durante a gestão, os pagamentos de renda são processados pelos meios disponibilizados na WeKaza. Encerrar a gestão não termina o arrendamento. As partes devem acordar por escrito como continuar a pagar e verificar os movimentos em curso. Mantêm-se as obrigações legais e fiscais."
+            "6. Comunicações e alterações\n" + RentalDeclaration.Communications + " A denúncia, a oposição à renovação e a resolução seguem as formas e os prazos aplicáveis. Quando a lei permite a cessação por iniciativa de uma das partes, esta não depende da aceitação da outra. Um registo na aplicação não altera o contrato nem substitui uma comunicação legal.",
+            "7. Responsabilidade pelos dados\nO senhorio responde pela legitimidade para arrendar e pelas informações que presta sobre o imóvel e a renda. A confirmação dos outros intervenientes não certifica estes elementos." +
+            (lease.RentDeclarationId is Guid id ? $" Referência da declaração do senhorio — {id}." : ""),
+            "8. Gestão e responsabilidade\nO senhorio escolhe o inquilino. Cada interveniente deve verificar a exatidão dos seus dados. A WeKaza não garante o pagamento da renda. Durante a gestão, os pagamentos de renda são processados pelos meios disponibilizados na WeKaza. Encerrar a gestão não termina o arrendamento. Se a gestão terminar ou a plataforma ficar indisponível, as partes devem acordar por escrito como continuar a pagar e verificar os movimentos em curso. Mantêm-se as obrigações legais e fiscais."
         };
         return string.Join("\n\n", sections);
     }

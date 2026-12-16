@@ -223,7 +223,9 @@ public class RentalActivationFlowTests
             Assert.All(record.ManagementConfirmations, c => Assert.Equal(hash, c.AcceptedDocumentHash));
             Assert.Equal(4, lease.TermAcceptances.Count);
             Assert.All(lease.TermAcceptances, a => Assert.Equal(hash, a.AcceptedDocumentHash));
-            Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
+            Assert.False(lease.LandlordSigned);
+            Assert.False(lease.TenantSigned);
+            Assert.All(lease.Signatures, s => { Assert.False(s.Signed); Assert.Null(s.SignedAt); Assert.False(s.SignatureVerified); });
         }
 
         Assert.Equal(LeaseStatus.AwaitingPayment, lease.Status);

@@ -575,18 +575,6 @@ public class LeaseService : ILeaseService
             throw new InvalidOperationException("As confirmações têm de corresponder à mesma versão.");
         lease.BillingVersion = Guid.NewGuid();
 
-        // Legacy progress flags are also used by existing clients.
-        if (userId == lease.LandlordId)
-        {
-            lease.LandlordSigned = true;
-            lease.LandlordSignedAt = now;
-        }
-        else if (userId == lease.TenantId)
-        {
-            lease.TenantSigned = true;
-            lease.TenantSignedAt = now;
-        }
-
         // Resolve role
         var role = userId == lease.LandlordId ? LeaseSignatoryRole.Landlord
             : userId == lease.TenantId ? LeaseSignatoryRole.Tenant
@@ -603,16 +591,6 @@ public class LeaseService : ILeaseService
             AcceptedDocumentHash = RentalDeclaration.Hash(lease.AgreementText)
         });
 
-        // Reuse the participant sequence for management consent without verifying a signature.
-        var sig = lease.Signatures.FirstOrDefault(s => s.UserId == userId);
-        if (sig != null)
-        {
-            sig.Signed = true;
-            sig.SignedAt = now;
-            sig.SignatureVerified = false; // Acceptance is tracked separately from certificate verification.
-            sig.UpdatedAt = now;
-        }
-
         lease.History.Add(new LeaseHistory
         {
             LeaseId = lease.Id,
@@ -623,17 +601,15 @@ public class LeaseService : ILeaseService
 
         lease.UpdatedAt = now;
 
-        var allSigned = lease.Signatures.Count > 0
-            ? lease.Signatures.All(s => s.Signed)
-            : (lease.LandlordSigned && lease.TenantSigned);
-        if (allSigned)
+        if (LeaseValidator.NextConfirmation(lease) == null)
             await ActivateLeaseAsync(lease);
 
         await _context.SaveChangesAsync();
 
         if (lease.Status != LeaseStatus.AwaitingPayment)
         {
-            var nextSignature = GetNextPendingSignature(lease);
+            var next = LeaseValidator.NextConfirmation(lease);
+            var nextSignature = lease.Signatures.SingleOrDefault(s => s.UserId == next);
             if (nextSignature != null)
             {
                 await NotifySignaturePendingAsync(lease, nextSignature,
@@ -1161,8 +1137,7 @@ public class LeaseService : ILeaseService
                 signature.SignatureVerified,
                 signature.SignatureCertSubject,
                 userId,
-                appContext,
-                useAcceptedTermsAsSignatureFallback: false));
+                appContext));
         }
 
         return signatories;
@@ -1183,8 +1158,7 @@ public class LeaseService : ILeaseService
             lease.LandlordSignatureVerified,
             lease.LandlordSignatureCertSubject,
             userId,
-            appContext,
-            useAcceptedTermsAsSignatureFallback: true));
+            appContext));
 
         signatories.Add(await BuildSignatoryDtoAsync(
             lease,
@@ -1196,8 +1170,7 @@ public class LeaseService : ILeaseService
             lease.TenantSignatureVerified,
             lease.TenantSignatureCertSubject,
             userId,
-            appContext,
-            useAcceptedTermsAsSignatureFallback: true));
+            appContext));
 
         if (lease.CoTenantId.HasValue)
         {
@@ -1211,8 +1184,7 @@ public class LeaseService : ILeaseService
                 false,
                 null,
                 userId,
-                appContext,
-                useAcceptedTermsAsSignatureFallback: true));
+                appContext));
         }
 
         var guarantorId = lease.GuarantorUserId ?? lease.GuarantorRecordId;
@@ -1228,8 +1200,7 @@ public class LeaseService : ILeaseService
                 false,
                 null,
                 userId,
-                appContext,
-                useAcceptedTermsAsSignatureFallback: true));
+                appContext));
         }
 
         return signatories;
@@ -1245,8 +1216,7 @@ public class LeaseService : ILeaseService
         bool signatureVerified,
         string? signatureCertSubject,
         Guid userId,
-        ApplicationContext? appContext,
-        bool useAcceptedTermsAsSignatureFallback = false)
+        ApplicationContext? appContext)
     {
         var acceptedTermsAt = lease.TermAcceptances.FirstOrDefault(t => t.UserId == signatoryUserId)?.AcceptedAt;
         var isGuestGuarantor = role == LeaseSignatoryRole.Guarantor
@@ -1254,8 +1224,8 @@ public class LeaseService : ILeaseService
             && lease.GuarantorRecordId.Value == signatoryUserId
             && !lease.GuarantorUserId.HasValue;
         var profile = isGuestGuarantor ? null : await _userService.GetPublicProfileAsync(signatoryUserId, userId);
-        var effectiveSigned = signed || (useAcceptedTermsAsSignatureFallback && acceptedTermsAt.HasValue);
-        var effectiveSignedAt = effectiveSigned ? signedAt ?? acceptedTermsAt : null;
+        var effectiveSigned = lease.ContractType == "Official" && signed;
+        var effectiveSignedAt = effectiveSigned ? signedAt : null;
         var effectiveSignatureVerified = lease.ContractType == "Official" && signatureVerified;
 
         return new LeaseSignatoryDto
