@@ -91,7 +91,7 @@ public class CatalogLeaseActivationServiceTests
 
         var updated = await context.Leases.Include(l => l.History).FirstAsync(l => l.Id == lease.Id);
         Assert.Equal(LeaseStatus.Active, updated.Status);
-        Assert.NotNull(updated.ContractSignedAt);
+        Assert.Null(updated.ContractSignedAt);
         Assert.Single(updated.History);
     }
 

@@ -28,6 +28,8 @@ public class RentalActivationFlowTests
     [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
     public async Task FourParties_OnlyReachActiveAfterConfirmedPayment(bool official, bool guest)
     {
         var folder = Directory.CreateTempSubdirectory("wekaza-flow-");
@@ -176,6 +178,30 @@ public class RentalActivationFlowTests
             Assert.Equal(original, await leases.GenerateContractAsync(lease.Id, tenant));
         }
 
+        else
+        {
+            Assert.Null(lease.ContractFilePath);
+            Assert.Null(lease.GuaranteeLimit);
+            Assert.Contains("não constitui uma fiança", lease.AgreementText);
+            Assert.Contains("Coarrendatário", lease.AgreementText);
+            Assert.Contains("Total inicial", lease.AgreementText);
+            Assert.Contains("Segundo mês", lease.AgreementText);
+            var hash = TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Hash(lease.AgreementText!);
+            var consent = new AcceptLeaseTermsDto { AcceptTerms = true, AcceptedDocumentHash = hash };
+            await Assert.ThrowsAsync<InvalidOperationException>(() => leases.AcceptLeaseTermsAsync(lease.Id, guarantor, consent));
+            foreach (var id in people)
+            {
+                await leases.AcceptLeaseTermsAsync(lease.Id, id, consent);
+                if (id != guarantor) Assert.Equal(LeaseStatus.AwaitingSignatures, lease.Status);
+            }
+            var record = await new LeasingAccessService(db).GetLeaseByApplicationIdAsync(app.Id);
+            Assert.Equal(4, record!.ManagementConfirmations.Count);
+            Assert.All(record.ManagementConfirmations, c => Assert.Equal(hash, c.AcceptedDocumentHash));
+            Assert.Equal(4, lease.TermAcceptances.Count);
+            Assert.All(lease.TermAcceptances, a => Assert.Equal(hash, a.AcceptedDocumentHash));
+            Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
+        }
+
         Assert.Equal(LeaseStatus.AwaitingPayment, lease.Status);
         Assert.Equal(ApplicationStatus.AwaitingPayment, app.Status);
         var initial = "pi_rent_" + lease.Id;
@@ -186,6 +212,7 @@ public class RentalActivationFlowTests
         await payments.HandlePaymentSucceededAsync(initial);
         await payments.HandlePaymentSucceededAsync(initial);
         Assert.Equal(LeaseStatus.Active, lease.Status);
+        Assert.Equal(official, lease.ContractSignedAt.HasValue);
         Assert.Equal(ApplicationStatus.LeaseActive, app.Status);
         Assert.False(property.IsPublic);
         Assert.Equal(tenant, property.TenantId);

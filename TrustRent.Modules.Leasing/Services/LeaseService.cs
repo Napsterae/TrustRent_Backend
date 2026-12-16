@@ -323,7 +323,7 @@ public class LeaseService : ILeaseService
         }
         else
         {
-            lease.AgreementText = BuildServiceAcknowledgment(lease, appContext);
+            lease.AgreementText = await ManagementAcknowledgment.BuildAsync(lease, appContext, _userService);
             lease.Status = LeaseStatus.AwaitingSignatures;
         }
 
@@ -547,24 +547,6 @@ public class LeaseService : ILeaseService
         return lease.ToDto();
     }
 
-    private static string BuildServiceAcknowledgment(Lease lease, ApplicationContext property)
-    {
-        var pt = System.Globalization.CultureInfo.GetCultureInfo("pt-PT");
-        var duration = lease.IsOpenEnded ? "duração indeterminada" : $"{lease.DurationMonths} meses, até {lease.EndDate:dd/MM/yyyy}";
-        return string.Join("\n\n",
-            $"Gestão do arrendamento na WeKaza · {lease.Id}",
-            $"Imóvel em {property.Street}, {property.DoorNumber}, {property.PostalCode} {property.Municipality}.",
-            $"Início previsto em {lease.StartDate:dd/MM/yyyy}, {duration}." +
-                (lease.TemporaryPurpose == null ? "" : $" Confirmo a finalidade transitória — {lease.TemporaryPurpose}." +
-                    (lease.IsOpenEnded ? "" : " Sem renovação automática.")),
-            $"Renda mensal de {lease.MonthlyRent.ToString("C2", pt)}. A primeira renda integra o pagamento inicial. As seguintes estão previstas para o dia {lease.StartDate.Day} de cada mês ou o último dia de um mês mais curto.",
-            $"Caução de {(lease.Deposit ?? 0).ToString("C2", pt)}. Rendas antecipadas — {lease.AdvanceRentMonths}. {RentSchedule.Allocation(lease)}",
-            "Confirmo os dados para a gestão de pagamentos, pedidos de manutenção, comunicações e avaliações na WeKaza. A plataforma não gera uma minuta nesta modalidade. Cabe ao senhorio e ao arrendatário celebrar o contrato por escrito e cumprir as obrigações legais e fiscais. Esta confirmação não substitui o contrato de arrendamento nem constitui uma fiança.",
-            "O senhorio escolhe o inquilino. A WeKaza não garante o pagamento da renda. Durante a gestão, os pagamentos de renda são processados pelos meios disponibilizados na WeKaza. Encerrar a gestão não termina o arrendamento. As partes devem acordar por escrito como continuar a pagar e verificar os movimentos em curso.",
-            "As comunicações na plataforma não dispensam as formalidades legais aplicáveis às notificações." +
-                (lease.HandoverDays is int days ? "\n\n" + HandoverPolicy.Terms(days) : ""));
-    }
-
     public async Task<LeaseDto> AcceptLeaseTermsAsync(Guid leaseId, Guid userId, AcceptLeaseTermsDto dto)
     {
         using var activity = Telemetry.Source.StartActivity("LeaseStateTransition");
@@ -589,7 +571,11 @@ public class LeaseService : ILeaseService
 
         var now = DateTime.UtcNow;
 
-        // Legacy fields
+        if (lease.TermAcceptances.Any(a => a.AcceptedDocumentHash != dto.AcceptedDocumentHash))
+            throw new InvalidOperationException("As confirmações têm de corresponder à mesma versão.");
+        lease.BillingVersion = Guid.NewGuid();
+
+        // Legacy progress flags are also used by existing clients.
         if (userId == lease.LandlordId)
         {
             lease.LandlordSigned = true;
@@ -662,6 +648,7 @@ public class LeaseService : ILeaseService
     {
         var lease = await _context.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .FirstOrDefaultAsync(l => l.Id == leaseId);
 
         if (lease == null) return null;
@@ -675,6 +662,7 @@ public class LeaseService : ILeaseService
     {
         var lease = await _context.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .FirstOrDefaultAsync(l => l.ApplicationId == applicationId);
 
         if (lease == null) return null;
@@ -832,6 +820,7 @@ public class LeaseService : ILeaseService
         activity?.SetTag("lease.new_status", "Cancelled");
         var lease = await _context.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .FirstOrDefaultAsync(l => l.Id == leaseId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
 
@@ -874,6 +863,7 @@ public class LeaseService : ILeaseService
     {
         var leases = await _context.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .Where(l => l.TenantId == tenantId
                         || l.CoTenantId == tenantId
                         || l.GuarantorUserId == tenantId)
@@ -1054,14 +1044,16 @@ public class LeaseService : ILeaseService
             Message = lease.ContractType == "Official" ? "Contrato assinado. Aguarda pagamento inicial." : "Gestão confirmada. Aguarda pagamento inicial."
         });
 
+        // The catalog must never offer payment before the last acceptance is durable.
+        await _context.SaveChangesAsync();
         await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.AwaitingPayment, Guid.Empty,
             "Aguarda Pagamento",
             "O inquilino deve efetuar o pagamento inicial para ativar a gestão do arrendamento.");
 
         await _notificationService.SendNotificationAsync(lease.TenantId, "payment",
-            "O contrato foi aceite por ambas as partes. Efetua o pagamento inicial para ativar o arrendamento.", lease.Id);
+            "Todos os intervenientes concluíram a etapa de confirmação. Efetua o pagamento inicial para ativar a gestão.", lease.Id);
         await _notificationService.SendNotificationAsync(lease.LandlordId, "payment",
-            "O contrato foi aceite por ambas as partes. Aguarda o pagamento inicial do inquilino.", lease.Id);
+            "Aguarda o pagamento inicial do inquilino para ativar a gestão.", lease.Id);
 
         // Check if tenant has a saved payment method — if not, send a dedicated notification
         var hasPaymentMethod = await _context.TenantPaymentMethods

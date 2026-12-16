@@ -2,8 +2,11 @@ using TrustRent.Shared.Models;
 
 namespace TrustRent.Shared.Contracts.DTOs;
 
+public record ManagementConfirmationDto(string Role, DateTime AcceptedAt, string? AcceptedDocumentHash);
+
 public class LeaseDto
 {
+    public List<ManagementConfirmationDto> ManagementConfirmations { get; set; } = new();
     public string? AgreementText { get; set; }
     public string? AgreementHash { get; set; }
     public Guid Id { get; set; }

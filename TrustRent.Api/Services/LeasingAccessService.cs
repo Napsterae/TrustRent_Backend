@@ -23,6 +23,7 @@ public class LeasingAccessService : ILeasingAccessService
     {
         var lease = await _leasingDb.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .FirstOrDefaultAsync(l => l.ApplicationId == applicationId);
 
         return lease?.ToDto();
@@ -33,6 +34,7 @@ public class LeasingAccessService : ILeasingAccessService
         var ids = applicationIds.ToList();
         var leases = await _leasingDb.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .Where(l => ids.Contains(l.ApplicationId))
             .ToListAsync();
 
@@ -43,6 +45,7 @@ public class LeasingAccessService : ILeasingAccessService
     {
         var leases = await _leasingDb.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .Where(l => l.PropertyId == propertyId)
             .OrderByDescending(l => l.CreatedAt)
             .ToListAsync();

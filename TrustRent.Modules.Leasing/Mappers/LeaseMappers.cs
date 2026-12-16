@@ -12,6 +12,8 @@ public static class LeaseMappers
         return new LeaseDto
         {
             Id = lease.Id,
+            ManagementConfirmations = lease.TermAcceptances.OrderBy(a => a.AcceptedAt)
+                .Select(a => new ManagementConfirmationDto(a.Role.ToString(), a.AcceptedAt, a.AcceptedDocumentHash)).ToList(),
             AgreementText = lease.AgreementText,
             AgreementHash = lease.AgreementText == null ? null : RentalDeclaration.Hash(lease.AgreementText),
             PropertyId = lease.PropertyId,

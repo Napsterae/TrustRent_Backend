@@ -40,7 +40,6 @@ public class CatalogLeaseActivationService : ILeaseActivationService
 
         // Ativar o lease
         lease.Status = LeaseStatus.Active;
-        lease.ContractSignedAt ??= now;
         lease.UpdatedAt = now;
 
         lease.History.Add(new LeaseHistory

@@ -206,6 +206,9 @@ public static class AdminLeasingEndpoints
                             d.ServedOn, SenderRole = d.ActorId == x.LandlordId ? "Landlord" : "Tenant",
                             Status = "SenderDeclared"
                         }).ToList(),
+                    x.AgreementText,
+                    ManagementConfirmations = x.TermAcceptances.OrderBy(t => t.AcceptedAt)
+                        .Select(t => new { Role = t.Role.ToString(), t.AcceptedAt, t.AcceptedDocumentHash }).ToList(),
                     Signatures = x.Signatures
                         .OrderBy(s => s.SequenceOrder)
                         .Select(s => new
