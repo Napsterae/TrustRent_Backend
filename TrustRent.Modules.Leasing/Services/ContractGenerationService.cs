@@ -57,7 +57,7 @@ public class ContractGenerationService : IContractGenerationService
         var leaseDir = Path.Combine(_storagePath, lease.Id.ToString());
         Directory.CreateDirectory(leaseDir);
         var issued = DateTime.UtcNow;
-        var filePath = Path.Combine(leaseDir, $"contract_{issued:yyyyMMddHHmmss}.pdf");
+        var filePath = Path.Combine(leaseDir, $"contract_{issued:yyyyMMddHHmmss}_{Guid.NewGuid():N}.pdf");
         var owner = new Party("PRIMEIRO OUTORGANTE", "Senhorio", landlordName, landlordNif, landlordAddress,
             lease.LandlordSignedAt, lease.LandlordSignatureRef);
         var tenant = new Party("SEGUNDO OUTORGANTE", "Arrendatário", tenantName, tenantNif, tenantAddress,

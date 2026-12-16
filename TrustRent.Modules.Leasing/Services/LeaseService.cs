@@ -335,12 +335,11 @@ public class LeaseService : ILeaseService
 
         if (lease.ContractType == "Official")
         {
-            // Enqueue PDF generation as a background job
-            _backgroundJobs.Enqueue<IContractGenerationJob>(job => job.GenerateContractAsync(lease.Id));
-
             await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.GeneratingContract, userId,
                 "Data de Início Confirmada",
                 $"{periodHistoryLabel}. A gerar contrato...");
+            // Publish the generating status before the worker can finish and move past it.
+            _backgroundJobs.Enqueue<IContractGenerationJob>(job => job.GenerateContractAsync(lease.Id));
 
             var recipientId = userId == lease.LandlordId ? lease.TenantId : lease.LandlordId;
             await _notificationService.SendNotificationAsync(recipientId, "lease",

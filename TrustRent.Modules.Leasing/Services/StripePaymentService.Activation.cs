@@ -51,7 +51,8 @@ public partial class StripePaymentService
             Used = balance.Used, Reserved = balance.Reserved, Available = balance.Available,
             PaidAt = lease.ServicePaidAt, EndedAt = lease.ManagementEndedAt, AcceptedAt = lease.ServiceAcceptedAt,
             Acceptance = accepted?.Receipt(), Withdrawal = withdrawn?.Receipt(),
-            AccountName = owner?.Name, AccountEmail = owner?.Email
+            AccountName = owner?.Name, AccountEmail = owner?.Email,
+            PaymentStarted = lease.ServiceIntentId != null, GuaranteeLimit = lease.GuaranteeLimit, GuaranteeThrough = lease.GuaranteeThrough
         };
     }
 

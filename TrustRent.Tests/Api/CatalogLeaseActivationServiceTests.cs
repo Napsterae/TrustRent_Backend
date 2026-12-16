@@ -1,5 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Moq;
+using Hangfire;
+using TrustRent.Modules.Catalog.Contracts.Database;
+using TrustRent.Modules.Leasing.Jobs;
 using TrustRent.Api.Services;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
@@ -16,6 +19,46 @@ public class CatalogLeaseActivationServiceTests
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options;
         return new LeasingDbContext(options);
+    }
+
+    [Fact]
+    public async Task Recovery_RequeuesOnlyInterruptedActivatedGenerationAndRepairsSignatureStatus()
+    {
+        using var leasing = CreateContext();
+        using var catalog = new CatalogDbContext(new DbContextOptionsBuilder<CatalogDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var jobs = new Mock<IBackgroundJobClient>();
+        var access = new CatalogAccessService(catalog);
+        var recovery = new ActivationRecoveryJob(leasing, catalog, access, jobs.Object);
+        var lease = CreateAwaitingPaymentLease();
+        lease.ContractType = "Official";
+        lease.Status = LeaseStatus.GeneratingContract;
+        lease.RequiresServiceActivation = true;
+        lease.UpdatedAt = DateTime.UtcNow.AddMinutes(-10);
+        var app = new TrustRent.Modules.Catalog.Models.Application
+        {
+            Id = lease.ApplicationId, TenantId = lease.TenantId, PropertyId = lease.PropertyId,
+            Status = ApplicationStatus.LeaseStartDateConfirmed
+        };
+        catalog.Add(app);
+        leasing.Add(lease);
+        await catalog.SaveChangesAsync();
+        await leasing.SaveChangesAsync();
+        await recovery.ExecuteAsync();
+        jobs.VerifyNoOtherCalls();
+        lease.ServicePaidAt = lease.UpdatedAt;
+        await leasing.SaveChangesAsync();
+        await recovery.ExecuteAsync();
+        Assert.Equal(ApplicationStatus.GeneratingContract, app.Status);
+        lease.Status = LeaseStatus.PendingLandlordSignature;
+        lease.ContractGeneratedAt = DateTime.UtcNow;
+        await leasing.SaveChangesAsync();
+        await recovery.ExecuteAsync();
+        await recovery.ExecuteAsync();
+        Assert.Equal(ApplicationStatus.ContractPendingSignature, app.Status);
+        Assert.Equal(2, app.History.Count);
+        jobs.Verify(j => j.Create(It.Is<Hangfire.Common.Job>(job => job.Type == typeof(IContractGenerationJob)),
+            It.IsAny<Hangfire.States.IState>()), Times.Once);
     }
 
     private Lease CreateAwaitingPaymentLease() => new()

@@ -138,6 +138,7 @@ public class CatalogDbContext : DbContext
         modelBuilder.Entity<Application>(builder =>
         {
             builder.HasKey(a => a.Id);
+            builder.Property(a => a.Status).IsConcurrencyToken();
             builder.HasOne(a => a.Property).WithMany().HasForeignKey(a => a.PropertyId).OnDelete(DeleteBehavior.Cascade);
             builder.HasMany(a => a.History).WithOne().HasForeignKey(h => h.ApplicationId).OnDelete(DeleteBehavior.Cascade);
 

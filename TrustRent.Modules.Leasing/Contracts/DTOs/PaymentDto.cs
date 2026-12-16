@@ -44,7 +44,8 @@ public record ServicePricingDto(string Version, decimal SetupFee, decimal Monthl
     string Conditions, string Consent, DateTime? AcceptedAt, decimal? EstimatedFees = null,
     decimal? EstimatedDiscount = null, int? RegularMonths = null, string? StartRequest = null,
     string? OfferText = null, string? OfferHash = null, ManagementReceiptDto? Acceptance = null,
-    ManagementReceiptDto? Withdrawal = null, string? AccountName = null, string? AccountEmail = null);
+    ManagementReceiptDto? Withdrawal = null, string? AccountName = null, string? AccountEmail = null,
+    bool PaymentStarted = false, decimal? GuaranteeLimit = null, DateOnly? GuaranteeThrough = null);
 
 public record ManagementReceiptDto(string Body, string Hash, DateTime RecordedAt, DateTime? SentAt, DateTime? ReviewedAt);
 
