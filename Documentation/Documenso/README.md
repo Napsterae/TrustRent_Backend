@@ -121,6 +121,12 @@ The local direct connection produced unknown IPs. Documenso reads proxy headers,
 
 Configure working Documenso mail delivery for all signers, including guests. New envelopes require Documenso email verification via TWO_FACTOR_AUTH. When both codes use one mailbox, they establish repeated access to that mailbox. They are not independent identity factors. A second check limits the value of forwarding a link. Set `ElectronicSignature__Documenso__ExpiryDays` on the API (default 7, allowed 1–30). Confirm provider expiry for each sequential recipient. WeKaza accepts signatures only inside the latest PIN session, at most 30 minutes. Provider page access may last longer. Late or previously issued unprotected sessions need review. A missed callback may arrive later if the provider recorded the signature on time.
 
+## Signing convention rollout
+
+Release the API, web and mobile changes together. The request for a PIN returns the server's convention, both labels, version and original PDF hash. Both signed-in and guest verification require the two independent decisions and a matching version and hash. Older clients must update. The session history carries the exact wording and time without a schema change. The signing receipt distinguishes acceptance from signing.
+
+Check [the Portuguese review record](RevisaoJuridica.md) before launch. New PDFs include the convention. Existing files are never rewritten. Inventory older pending envelopes and resolve them before cutover, especially partially signed leases. A signature arriving under an earlier session without the new agreement requires review. Never copy a decision to a different draft or mark past participants as having accepted a later version.
+
 ## Browser acceptance
 
 The standard page in 2.23.1 allows preview by link holders and requests the six-digit email code at completion. Treat URLs as sensitive even after the API window closes. This configuration does not impose account sign-in for guests. Test mail delivery and the provider verification screen. Do not equate email access with proof of natural-person identity.
