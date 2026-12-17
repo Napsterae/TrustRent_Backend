@@ -27,7 +27,7 @@ dotnet test TrustRent.Tests --filter "FullyQualifiedName~RentalActivationFlowTes
 
 By default the tests use in-memory storage. To run migrations and verify concurrent code consumption in PostgreSQL, supply WEKAZA_ACTIVATION_TEST_POSTGRES with a dedicated local test connection string using a database whose name begins with wk106_. Use a fresh database. Test data and rejected envelopes can persist. Do not configure WEKAZA_SIGNING_TEST_URL for this run.
 
-One case needs four human or browser test actions. Open the URL from `local-documenso/.local/session.txt` privately in a clean browser context. Sign only the synthetic contract. After each callback, the test replaces that URL with the next recipient's link. Repeat in order for the owner, tenant, co-tenant and guest guarantor. Each step times out after five minutes. Never paste the links in a report. The test checks the seal, page contents, signature positions and certificate attachment. It rejects a wrong envelope, wrong participant and changed stored export. It also checks the initial payment transition using a simulated payment service. PIN dispatch uses a separate mocked transport test.
+One case needs four human or browser test actions. Open the URL from `local-documenso/.local/session.txt` privately in a clean browser context. Sign only the synthetic contract. At confirmation, use the code addressed to that test signer in the isolated Mailpit inbox. This tests Documenso confirmation. It is separate from the WeKaza PIN. After each callback, the test replaces that URL with the next recipient's link. Repeat in order for the owner, tenant, co-tenant and guest guarantor. Each step times out after five minutes. Never paste the links in a report. The test checks the seal, page contents, signature positions and certificate attachment. It rejects a wrong envelope, wrong participant and changed stored export. It also checks the initial payment transition using a simulated payment service. PIN dispatch uses a separate mocked transport test.
 
 ## Use the local WeKaza API
 
@@ -40,6 +40,10 @@ dotnet run --project ../TrustRent.Api --launch-profile http
 ```
 
 The helper overrides the development simulator on port 4310 for this terminal only. Keep the simulator available for repeatable negative tests. Switch the webhook back to 15482 for the isolated integration test.
+
+## Testing timestamp enforcement
+
+The integration harness accepts `WK_TSA_PIN` from the ignored local settings file or the test process environment. For an isolated test, use a throwaway RFC 3161 service with a dedicated signing certificate and critical timestamping usage. Set `WK_TSA_URL` for Docker Compose and supply the matching 64-character SHA-256 leaf pin to the test process. Restart the Documenso app before signing. Check that the signed export passes and the provider event records the pin. Restore the original app configuration afterwards. No customer PDF or production key is needed. The offline `TimestampTests` also exercise missing, untrusted and wrong-imprint tokens.
 
 ## WeKaza branding and return path
 

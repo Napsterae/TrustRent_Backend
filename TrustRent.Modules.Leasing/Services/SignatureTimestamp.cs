@@ -20,8 +20,32 @@ internal static class SignatureTimestamp
         var values = Org.BouncyCastle.Asn1.Cms.Attribute.GetInstance(attributes[0]).AttrValues;
         if (values.Count != 1) throw new CryptographicException("Ambiguous timestamp");
         var token = new TimeStampToken(Org.BouncyCastle.Asn1.Cms.ContentInfo.GetInstance(values[0]));
+        return ValidateToken(token, pin, signer.GetSignature());
+    }
+
+    internal static DateTime ValidateArchive(byte[] bytes, iText.Kernel.Pdf.PdfDictionary archive, string pin)
+    {
+        var ranges = archive.GetAsArray(iText.Kernel.Pdf.PdfName.ByteRange).ToLongArray();
+        if (ranges.Length != 4 || ranges[0] != 0 || ranges[1] <= 0 || ranges[1] >= ranges[2] ||
+            ranges[2] >= bytes.Length || ranges[3] != bytes.Length - ranges[2])
+            throw new CryptographicException("Invalid archive coverage");
+        var contents = archive.GetAsString(iText.Kernel.Pdf.PdfName.Contents).GetValueBytes();
+        var gap = bytes.AsSpan((int)ranges[1], (int)(ranges[2] - ranges[1]));
+        if (gap.Length != 2 * contents.Length + 2 || gap[0] != '<' || gap[^1] != '>' ||
+            !bytes.AsSpan(0, (int)ranges[1]).TrimEnd((byte)' ').EndsWith("/Contents"u8) ||
+            !Convert.FromHexString(System.Text.Encoding.ASCII.GetString(gap[1..^1])).AsSpan().SequenceEqual(contents))
+            throw new CryptographicException("Unexpected unsigned archive bytes");
+        using var stream = new Asn1InputStream(contents);
+        var token = new TimeStampToken(Org.BouncyCastle.Asn1.Cms.ContentInfo.GetInstance(stream.ReadObject()));
+        var covered = new byte[ranges[1] + ranges[3]];
+        Array.Copy(bytes, covered, ranges[1]);
+        Array.Copy(bytes, ranges[2], covered, ranges[1], ranges[3]);
+        return ValidateToken(token, pin, covered);
+    }
+
+    private static DateTime ValidateToken(TimeStampToken token, string pin, byte[] signature)
+    {
         var info = token.TimeStampInfo;
-        var signature = signer.GetSignature();
         var imprint = info.MessageImprintAlgOid switch
         {
             "2.16.840.1.101.3.4.2.1" => SHA256.HashData(signature),

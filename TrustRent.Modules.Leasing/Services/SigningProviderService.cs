@@ -144,6 +144,10 @@ public class SigningProviderService : ISigningProviderService
             if (string.IsNullOrWhiteSpace(_configuration[$"ElectronicSignature:{_provider.Name}:WebhookSecret"]))
                 throw new InvalidOperationException("A assinatura integrada está indisponível. Contacta o apoio.");
 
+            var timestampPin = _configuration["ElectronicSignature:Documenso:TimestampSignerSha256"]?.Trim();
+            if (!string.IsNullOrEmpty(timestampPin) && (timestampPin.Length != 64 || !timestampPin.All(Uri.IsHexDigit)))
+                throw new InvalidOperationException("A configuração do selo temporal é inválida.");
+
             var configuredSeal = _configuration["ElectronicSignature:Documenso:SealSha256"]?.Trim();
             if (_provider is DocumensoSigningProvider &&
                 (configuredSeal is not { Length: 64 } || !configuredSeal.All(Uri.IsHexDigit)))
@@ -347,7 +351,8 @@ public class SigningProviderService : ISigningProviderService
             {
                 current.SequenceOrder, current.SignedAt, current.SignatureRef, lease.ContractFileHash,
                 FinalHash = hash, AuditSha256 = auditHash, lease.ProviderSealSha256,
-                VerifiedTimestampUtc = verifiedSeal?.VerifiedTimestampUtc, TimestampSignerSha256 = verifiedSeal?.TimestampSignerSha256
+                VerifiedTimestampUtc = verifiedSeal?.VerifiedTimestampUtc,
+                VerifiedArchiveTimestampUtc = verifiedSeal?.VerifiedArchiveTimestampUtc, TimestampSignerSha256 = verifiedSeal?.TimestampSignerSha256
             })
         });
         current.SignatureVerified = false;

@@ -13,10 +13,11 @@ public class TimestampTests
 {
     private sealed class LocalTsa(bool wrong) : ITSAClient
     {
+        private TimeStampTokenGenerator? _generator;
         public string Pin { get; private set; } = "";
         public int GetTokenSizeEstimate() => 4096;
         public IDigest GetMessageDigest() => new iText.Bouncycastle.Crypto.DigestBC(new Org.BouncyCastle.Crypto.Digests.Sha256Digest());
-        public byte[] GetTimeStampToken(byte[] imprint)
+        private TimeStampTokenGenerator CreateGenerator()
         {
             using var rsa = RSA.Create(2048);
             var request = new CertificateRequest("CN=Test TSA", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -27,11 +28,41 @@ public class TimestampTests
             var generator = new TimeStampTokenGenerator(Org.BouncyCastle.Security.PrivateKeyFactory.CreateKey(
                 rsa.ExportPkcs8PrivateKey()), cert, TspAlgorithms.Sha256, "1.2.3.4");
             generator.SetCertificates(Org.BouncyCastle.Utilities.Collections.CollectionUtilities.CreateStore(new[] { cert }));
+            return generator;
+        }
+
+        public byte[] GetTimeStampToken(byte[] imprint)
+        {
+            var generator = _generator ??= CreateGenerator();
             var query = new TimeStampRequestGenerator();
             query.SetCertReq(true);
             return generator.Generate(query.Generate(TspAlgorithms.Sha256, wrong ? new byte[32] : imprint),
                 Org.BouncyCastle.Math.BigInteger.One, DateTime.UtcNow).GetEncoded();
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ArchiveRequiresBothIndependentChecksAndKeepsTheServiceSeal(bool sameAuthority)
+    {
+        var tsa = new LocalTsa(false);
+        var seal = SigningEvidenceTests.Seal(SigningEvidenceTests.Contract(), tsa: tsa);
+        using var output = new MemoryStream();
+        var signer = new PdfSigner(new iText.Kernel.Pdf.PdfReader(new MemoryStream(seal.Bytes)), output,
+            new iText.Kernel.Pdf.StampingProperties().UseAppendMode());
+        signer.Timestamp(sameAuthority ? tsa : new LocalTsa(false), "Archive");
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["ElectronicSignature:Documenso:TimestampSignerSha256"] = tsa.Pin;
+        var verifier = new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance, config);
+        var bytes = output.ToArray();
+        var result = await verifier.VerifySealAsync(bytes, seal.Fingerprint);
+        Assert.Equal(sameAuthority, result.IsValid);
+        if (!sameAuthority) return;
+        Assert.Equal(seal.Fingerprint, Assert.Single(result.Signatures).Fingerprint);
+        Assert.NotNull(result.Signatures[0].VerifiedArchiveTimestampUtc);
+        Assert.False((await verifier.VerifySealAsync(bytes, tsa.Pin)).IsValid);
+        Assert.False((await verifier.VerifySealAsync(bytes.Concat("% change"u8.ToArray()).ToArray(), seal.Fingerprint)).IsValid);
     }
 
     [Theory]

@@ -21,4 +21,5 @@ public record PdfSignatureInfo(
     bool IsCertChainValid,
     string? Fingerprint = null,
     DateTime? VerifiedTimestampUtc = null,
-    string? TimestampSignerSha256 = null);
+    string? TimestampSignerSha256 = null,
+    DateTime? VerifiedArchiveTimestampUtc = null);

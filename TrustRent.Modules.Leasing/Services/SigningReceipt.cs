@@ -109,6 +109,8 @@ public static class SigningReceipt
                 if (DateTimeOffset.TryParse(Field(completion, "VerifiedTimestampUtc"), out var stamp))
                 {
                     c.Item().Text($"Selo temporal verificado em {Utc(stamp.UtcDateTime)}.");
+                    if (DateTimeOffset.TryParse(Field(completion, "VerifiedArchiveTimestampUtc"), out var archived))
+                        c.Item().Text($"Selo temporal de arquivo verificado em {Utc(archived.UtcDateTime)}.");
                     Digest("Certificado do selo temporal", Field(completion, "TimestampSignerSha256")!);
                 }
                 else c.Item().Text("Sem confirmação independente da hora do selo.");

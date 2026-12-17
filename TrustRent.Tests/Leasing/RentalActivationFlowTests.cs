@@ -192,6 +192,8 @@ public class RentalActivationFlowTests
                 .Select(line => line.Split('=', 2)).Where(parts => parts.Length == 2)
                 .ToDictionary(parts => parts[0], parts => parts[1]);
             config["ElectronicSignature:Documenso:SealSha256"] = settings["SEAL_SHA256"];
+            var timestampPin = settings.GetValueOrDefault("WK_TSA_PIN") ?? Environment.GetEnvironmentVariable("WK_TSA_PIN");
+            config["ElectronicSignature:Documenso:TimestampSignerSha256"] = timestampPin;
             config["ElectronicSignature:Documenso:WebhookSecret"] = settings["WEBHOOK_SECRET"];
             using var provider = new DocumensoSigningProvider("http://localhost:4311",
                 File.ReadAllText(Path.Combine(real, "apikey.txt")).Trim(), NullLogger<DocumensoSigningProvider>.Instance,
@@ -199,7 +201,7 @@ public class RentalActivationFlowTests
             var job = new ContractGenerationJob(db, bridge, documents, users.Object, notifications, provider);
             await job.GenerateContractAsync(lease.Id);
             var signing = new SigningProviderService(provider, db, bridge, documents,
-                new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance), users.Object,
+                new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance, config), users.Object,
                 config, NullLogger<SigningProviderService>.Instance);
             var receiver = WebApplication.CreateSlimBuilder();
             receiver.Logging.ClearProviders();
@@ -250,6 +252,8 @@ public class RentalActivationFlowTests
                 File.Delete(link);
                 await callback.StopAsync();
             }
+            if (!string.IsNullOrWhiteSpace(timestampPin))
+                Assert.Contains(lease.History, h => h.EventData?.Contains(timestampPin.Trim().ToUpperInvariant()) == true);
             Assert.Single(lease.History, h => h.Action == "AwaitingPayment");
             Assert.Equal(4, lease.History.Count(h => h.Action == "ProviderSignatureRecorded"));
             Assert.Equal(4, lease.History.Count(h => h.Action == "SigningSessionOpened"));
