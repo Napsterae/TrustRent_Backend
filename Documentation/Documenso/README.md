@@ -2,6 +2,8 @@
 
 Use this checklist on the **existing** Documenso service. Complete staging with synthetic data before production. Record the version and team in each environment. The local reference is Documenso 2.23.1 in [Docker](../../local-documenso/compose.yaml). Railway settings have not been verified.
 
+Review the [Portuguese legal sign-off record](RevisaoJuridica.md) before customer use.
+
 ## 1. Inventory and backups
 
 - [ ] In Railway, select the environment and identify the Documenso service, its database and document storage, the WeKaza API and its contract storage. Record the current image digest, deployment revisions and public HTTPS origins. Avoid changing the Documenso version during setup.
@@ -97,9 +99,11 @@ Track expiry in advance. The API accepts one final certificate pin and checks cu
 
 ## Independent timestamp pilot
 
+On 17 December 2026 the local Docker test completed with four synthetic signers and two timestamps from an isolated test authority. All five integration tests passed. No public trust or commercial licensing was tested. The test service was removed from the local configuration afterward.
+
 Use one approved RFC 3161 service in Documenso's `NEXT_PRIVATE_SIGNING_TIMESTAMP_AUTHORITY`. Version 2.23.1 selects randomly between multiple entries. Confirm commercial terms, service continuity, network access and token size on a test environment first. Get the TSA **signing leaf** SHA-256 from an authenticated source, separately from the PDF seal. Configure the API's `ElectronicSignature__Documenso__TimestampSignerSha256` to require it. For local Docker use `WK_TSA_URL` and `WK_TSA_PIN` in the ignored settings file. Both are off by default.
 
-When a pin is set, a missing token, wrong issuer pin, bad signature, mismatched imprint or time more than five minutes ahead blocks completion. Test those failures, a provider outage and renewal on staging. Allow for coordination when the TSA rotates keys. When unset, no independent time is asserted. The check covers the final signature value. Separate participant times come from provider records. A pinned TSA alone does not establish qualified status, revocation status or long-term validation. See [timestamp settings](https://docs.documenso.com/docs/self-hosting/configuration/signing-certificate/timestamp-server).
+When a pin is set, a missing token, wrong issuer pin, bad signature, mismatched imprint or time more than five minutes ahead blocks completion. Test those failures, a provider outage and renewal on staging. Allow for coordination when the TSA rotates keys. When unset, no independent time is asserted. Documenso 2.23.1 requested two tokens in the local trial. WeKaza checks the CMS signature value and, when present, the archive timestamp over its PDF revision, each against the same pinned certificate. Only a narrowly checked update to the PDF validation store (DSS) may follow the archive timestamp. The DSS is never a trust anchor. Separate participant times come from provider records. Alert before certificate renewal and monitor pending envelopes when the service is unreachable. A pinned TSA alone does not establish qualified status, revocation status or long-term validation. See [timestamp settings](https://docs.documenso.com/docs/self-hosting/configuration/signing-certificate/timestamp-server).
 
 ## WeKaza metadata and key generation
 
