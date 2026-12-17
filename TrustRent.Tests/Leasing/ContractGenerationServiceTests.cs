@@ -138,6 +138,8 @@ public class ContractGenerationServiceTests
                 Assert.Contains("Senhorio", lastPage);
                 Assert.Contains("Inquilina", lastPage);
                 Assert.Contains("Documenso", lastPage);
+                Assert.Contains("direito de os contestar", Regex.Replace(lastPage, @"\s+", " "));
+                Assert.Contains("não constitui uma assinatura", Regex.Replace(lastPage, @"\s+", " "));
                 Assert.Contains("Data e hora no registo de assinaturas", lastPage);
             }
             var text = ExtractAllPdfText(pdf);
@@ -252,6 +254,7 @@ public class ContractGenerationServiceTests
             Assert.Equal(joint, text.Contains("dos dois arrendatários"));
             using var doc = DocLib.Instance.GetDocReader(bytes, new PageDimensions(1));
             using var page = doc.GetPageReader(doc.GetPageCount() - 1);
+            Assert.Contains("direito de os contestar", Regex.Replace(page.GetText(), @"\s+", " "));
             Assert.Contains("Alice", page.GetText());
             Assert.Contains("Bruno", page.GetText());
             Assert.Equal(guest, page.GetText().Contains("Diogo"));

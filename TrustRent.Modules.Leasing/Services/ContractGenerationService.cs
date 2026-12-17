@@ -86,7 +86,7 @@ public class ContractGenerationService : IContractGenerationService
                     .DisableFontFeature(QuestPDF.Helpers.FontFeatures.StandardLigatures));
                 page.Header().Element(c => Masthead(c, logo, lease.Id));
                 page.Footer().Element(c => Footer(c, lease.Id, issued));
-                page.Content().PaddingVertical(17).Column(col =>
+                page.Content().PaddingVertical(14).Column(col =>
                 {
                     Particulars(col, lease, propertyInfo, owner, tenant);
                     col.Item().PageBreak();
@@ -122,12 +122,10 @@ public class ContractGenerationService : IContractGenerationService
                     col.Item().ShowEntire().Column(block =>
                     {
                         Heading(block, additional.Count == 0 ? "VII" : "VIII", "Assinaturas");
-                        if (additional.Count == 0)
-                            block.Item().PaddingBottom(4).Text("Os outorgantes aceitam este contrato e a sua assinatura eletrónica através do Documenso.").FontSize(9).FontColor(Muted);
-                        else block.Item().PaddingBottom(10).Text(
-                            "Cada outorgante declara ter lido e aceite esta versão do contrato e consente na sua assinatura eletrónica através do Documenso. " +
-                            "A página de registo anexa identifica os intervenientes e a data e hora de cada assinatura. " +
-                            "O selo do documento não constitui uma assinatura eletrónica qualificada de cada outorgante.")
+                        block.Item().PaddingBottom(6).Text(
+                            "Cada outorgante aceita esta versão e consente na assinatura eletrónica via Documenso. " +
+                            "Aceita os registos de autenticação e assinatura como prova, sem perder o direito de os contestar. " +
+                            "Pode guardar o PDF e o comprovativo. O selo não constitui uma assinatura eletrónica qualificada de cada outorgante.")
                             .FontSize(9).FontColor(Muted);
                         TwoColumns(block.Item(), c => Signature(c, owner), c => Signature(c, tenant));
                         if (additional.Count > 0)
@@ -200,7 +198,7 @@ public class ContractGenerationService : IContractGenerationService
 
     private static void Heading(ColumnDescriptor column, string number, string title, bool first = false, bool continued = false)
     {
-        column.Item().EnsureSpace(65).PaddingTop(first ? 0 : 17).PaddingBottom(8).Row(row =>
+        column.Item().EnsureSpace(65).PaddingTop(first ? 0 : 12).PaddingBottom(7).Row(row =>
         {
             row.ConstantItem(30).AlignMiddle().Text(number).FontFamily(Serif).FontSize(13).FontColor(Copper);
             row.AutoItem().Text(title).FontFamily(Serif).FontSize(16).FontColor(Teal);
@@ -347,7 +345,7 @@ public class ContractGenerationService : IContractGenerationService
 
     private static void DrawClause(ColumnDescriptor column, string title, string content)
     {
-        column.Item().ShowEntire().PaddingBottom(10).Column(clause =>
+        column.Item().ShowEntire().PaddingBottom(6).Column(clause =>
         {
             clause.Item().Text(title).Bold().FontColor(Teal).FontSize(11.5f);
             clause.Item().PaddingTop(2).Text(content);
