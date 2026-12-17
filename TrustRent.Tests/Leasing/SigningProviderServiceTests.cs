@@ -121,8 +121,38 @@ public class SigningProviderServiceTests
                 new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ElectronicSignature:TestProvider:WebhookSecret"] = "fixture" }).Build(),
                 NullLogger<SigningProviderService>.Instance);
 
+            var acceptance = new SigningAcceptance(SigningConvention.Version, lease.ContractFileHash, true, true);
+            foreach (var invalid in new[]
+            {
+                acceptance with { ElectronicSigningAccepted = false },
+                acceptance with { ConventionAccepted = false },
+                acceptance with { Version = "documenso-v1" },
+                acceptance with { ContractFileHash = null },
+                acceptance with { ContractFileHash = "another-draft" }
+            })
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    signing.InitiateEmbeddedSigningAsync(leaseId, landlordId, invalid));
+            Assert.Empty(lease.History);
+            Assert.Empty(provider.Invocations);
+
             // Act — the call that used to fire two GetProfileDtoAsync calls concurrently.
-            var result = await signing.InitiateEmbeddedSigningAsync(leaseId, landlordId);
+            var result = await signing.InitiateEmbeddedSigningAsync(leaseId, landlordId, acceptance);
+            var history = Assert.Single(lease.History, h => h.Action == "SigningSessionOpened");
+            var data = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(history.EventData!);
+            Assert.Equal(landlordId, history.ActorId);
+            Assert.Equal(SigningConvention.Text, data.GetProperty("Text").GetString());
+            Assert.Equal(SigningConvention.Title, data.GetProperty("Title").GetString());
+            Assert.Equal(SigningConvention.Version, data.GetProperty("ConsentVersion").GetString());
+            Assert.Equal(lease.ContractFileHash, data.GetProperty("ContractFileHash").GetString());
+            Assert.True(data.GetProperty("ElectronicSigningAccepted").GetBoolean());
+            Assert.True(data.GetProperty("ConventionAccepted").GetBoolean());
+            Assert.True(data.GetProperty("AcceptedAtUtc").GetDateTime() <= history.CreatedAt);
+
+            var signer = lease.Signatures.Single(s => s.UserId == landlordId);
+            Assert.True(SigningProviderService.HasCurrentConsent(history, lease, signer));
+            Assert.False(SigningProviderService.HasCurrentConsent(history, lease, lease.Signatures.Single(s => s.UserId == tenantId)));
+            history.EventData = history.EventData!.Replace(SigningConvention.Version, "documenso-v1");
+            Assert.False(SigningProviderService.HasCurrentConsent(history, lease, signer));
 
             // Assert — profile fetches were strictly serial (the EF Core concurrent-operation bug).
             Assert.True(

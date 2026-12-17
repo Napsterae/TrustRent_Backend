@@ -57,6 +57,8 @@ public class RentalActivationFlowTests
         finally { folder.Delete(true); }
     }
 
+    private static SigningAcceptance Accept(Lease lease) => new(SigningConvention.Version, lease.ContractFileHash, true, true);
+
     private static async Task RunAsync(string path, bool official, bool guest)
     {
         var catalogOptions = new DbContextOptionsBuilder<CatalogDbContext>();
@@ -225,7 +227,7 @@ public class RentalActivationFlowTests
                     await gate.WaitAsync();
                     try
                     {
-                        var session = await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
+                        var session = await signing.InitiateEmbeddedSigningAsync(lease.Id, id, Accept(lease));
                         Assert.Equal("http://localhost:5173/assinatura/regresso", session.ReturnUrl);
                         Assert.StartsWith("http://localhost:4311/sign/", session.SigningUrl, StringComparison.Ordinal);
                         await File.WriteAllTextAsync(link, session.SigningUrl);
@@ -310,7 +312,7 @@ public class RentalActivationFlowTests
             string? request = null;
             foreach (var id in people)
             {
-                var session = await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
+                var session = await signing.InitiateEmbeddedSigningAsync(lease.Id, id, Accept(lease));
                 request ??= lease.ExternalSigningRequestId;
                 Assert.Equal(request, lease.ExternalSigningRequestId);
                 using var page = await qa.GetAsync(session.SigningUrl);
@@ -382,13 +384,13 @@ public class RentalActivationFlowTests
             var signing = new SigningProviderService(provider.Object, db, bridge, documents,
                 new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance), users.Object,
                 config, NullLogger<SigningProviderService>.Instance);
-            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.InitiateEmbeddedSigningAsync(lease.Id, tenant));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.InitiateEmbeddedSigningAsync(lease.Id, tenant, Accept(lease)));
             foreach (var id in people)
             {
-                await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
+                await signing.InitiateEmbeddedSigningAsync(lease.Id, id, Accept(lease));
                 if (id == owner)
                 {
-                    await signing.InitiateEmbeddedSigningAsync(lease.Id, id);
+                    await signing.InitiateEmbeddedSigningAsync(lease.Id, id, Accept(lease));
                     provider.Verify(p => p.InitiateSigningAsync(It.IsAny<byte[]>(), It.IsAny<string>(), It.IsAny<List<SignerInfo>>()), Times.Once);
                 }
                 signed.Add(id, DateTime.UtcNow);
@@ -468,6 +470,13 @@ public class RentalActivationFlowTests
         await payments.HandlePaymentSucceededAsync(initial);
         Assert.Equal(LeaseStatus.Active, lease.Status);
         Assert.Equal(official, lease.ContractSignedAt.HasValue);
+        var sessions = await db.LeaseHistories.AsNoTracking()
+            .Where(h => h.LeaseId == lease.Id && h.Action == "SigningSessionOpened").ToListAsync();
+        if (official)
+            Assert.All(lease.Signatures, signer =>
+                Assert.Contains(sessions, session => SigningProviderService.HasCurrentConsent(session, lease, signer)));
+        else
+            Assert.Empty(sessions);
         Assert.Equal(ApplicationStatus.LeaseActive, app.Status);
         Assert.False(property.IsPublic);
         Assert.Equal(tenant, property.TenantId);

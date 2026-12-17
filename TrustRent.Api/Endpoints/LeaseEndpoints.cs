@@ -1435,8 +1435,9 @@ public static partial class LeaseEndpoints
                 {
                     var lease = await db.Leases.AsNoTracking().Include(l => l.Signatures).SingleOrDefaultAsync(l => l.Id == leaseId);
                     if (lease == null || !SigningProviderService.CanRequestPin(lease, userId)) return Results.Forbid();
+                    var convention = SigningConvention.Offer(lease.ContractFileHash);
                     var result = await pinSvc.RequestPinAsync(userId, leaseId);
-                    return Results.Ok(result);
+                    return Results.Ok(new { result.SentVia, convention });
                 }
                 catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
@@ -1445,18 +1446,20 @@ public static partial class LeaseEndpoints
         // Step 2: Verify PIN + get embedded signing URL (authenticated)
         group.MapPost("/{leaseId:guid}/verify-signing-pin",
             async (Guid leaseId, VerifyPinRequest body, HttpContext ctx,
-                   DocumentSigningPinService pinSvc, ISigningProviderService svc) =>
+                   DocumentSigningPinService pinSvc, ISigningProviderService svc, LeasingDbContext db) =>
             {
                 if (!TryGetUserId(ctx.User, out var userId))
                     return Results.Unauthorized();
                 try
                 {
-                    if (body.ConsentVersion != SigningProviderService.ConsentVersion)
-                        return Results.BadRequest(new { error = "Confirma a utilização de assinatura eletrónica nesta versão da aplicação." });
+                    var hash = await db.Leases.AsNoTracking().Where(l => l.Id == leaseId)
+                        .Select(l => l.ContractFileHash).SingleOrDefaultAsync();
+                    if (body.Acceptance?.Matches(hash) != true)
+                        return Results.BadRequest(new { error = SigningConvention.Error });
                     var valid = await pinSvc.VerifyPinAsync(userId, leaseId, body.Code);
                     if (!valid)
                         return Results.BadRequest(new { error = "Código inválido ou expirado." });
-                    var result = await svc.InitiateEmbeddedSigningAsync(leaseId, userId);
+                    var result = await svc.InitiateEmbeddedSigningAsync(leaseId, userId, body.Acceptance);
                     return Results.Ok(result);
                 }
                 catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
@@ -1469,8 +1472,10 @@ public static partial class LeaseEndpoints
         {
             try
             {
-                var (leaseId, recordId, email) = await GuestSignerAsync(token, guarantors, db);
-                return Results.Ok(await pins.RequestGuestPinAsync(recordId, email, leaseId));
+                var (leaseId, recordId, email, hash) = await GuestSignerAsync(token, guarantors, db);
+                var convention = SigningConvention.Offer(hash);
+                var result = await pins.RequestGuestPinAsync(recordId, email, leaseId);
+                return Results.Ok(new { result.SentVia, convention });
             }
             catch (KeyNotFoundException) { return Results.NotFound(); }
             catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
@@ -1482,12 +1487,12 @@ public static partial class LeaseEndpoints
         {
             try
             {
-                var (leaseId, recordId, _) = await GuestSignerAsync(token, guarantors, db);
-                if (body.ConsentVersion != SigningProviderService.ConsentVersion)
-                    return Results.BadRequest(new { error = "Confirma a utilização de assinatura eletrónica nesta versão da aplicação." });
+                var (leaseId, recordId, _, hash) = await GuestSignerAsync(token, guarantors, db);
+                if (body.Acceptance?.Matches(hash) != true)
+                    return Results.BadRequest(new { error = SigningConvention.Error });
                 if (!await pins.VerifyPinAsync(recordId, leaseId, body.Code))
                     return Results.BadRequest(new { error = "Código inválido ou expirado." });
-                return Results.Ok(await signing.InitiateEmbeddedSigningAsync(leaseId, recordId));
+                return Results.Ok(await signing.InitiateEmbeddedSigningAsync(leaseId, recordId, body.Acceptance));
             }
             catch (KeyNotFoundException) { return Results.NotFound(); }
             catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
@@ -1565,7 +1570,7 @@ public static partial class LeaseEndpoints
         catch (TaskCanceledException) { return Results.StatusCode(503); }
     }
 
-    private static async Task<(Guid, Guid, string)> GuestSignerAsync(string token, IGuarantorService guarantors, LeasingDbContext db)
+    private static async Task<(Guid, Guid, string, string?)> GuestSignerAsync(string token, IGuarantorService guarantors, LeasingDbContext db)
     {
         var guest = await guarantors.GetByGuestTokenAsync(token);
         var lease = await db.Leases.AsNoTracking().Include(l => l.Signatures).SingleOrDefaultAsync(l => l.ApplicationId == guest.ApplicationId &&
@@ -1573,11 +1578,11 @@ public static partial class LeaseEndpoints
             l.Status == LeaseStatus.PendingGuarantorSignature && l.Signatures.Any(s => s.UserId == guest.Id &&
                 s.Role == LeaseSignatoryRole.Guarantor && !s.Signed));
         if (lease == null || !SigningProviderService.CanRequestPin(lease, guest.Id) || string.IsNullOrWhiteSpace(guest.GuestEmail)) throw new UnauthorizedAccessException();
-        return (lease.Id, guest.Id, guest.GuestEmail);
+        return (lease.Id, guest.Id, guest.GuestEmail, lease.ContractFileHash);
     }
 
     public record VerifyDocumentRequest(string? Sha256);
-    public record VerifyPinRequest(string Code, string? ConsentVersion = null);
+    public record VerifyPinRequest(string Code, SigningAcceptance? Acceptance = null);
 
     public record CureBreachResolutionDto(string? Note);
 

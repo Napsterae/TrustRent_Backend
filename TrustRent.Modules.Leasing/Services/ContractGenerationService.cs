@@ -89,7 +89,7 @@ public class ContractGenerationService : IContractGenerationService
                     .DisableFontFeature(QuestPDF.Helpers.FontFeatures.StandardLigatures));
                 page.Header().Element(c => Masthead(c, logo, lease.Id, qr));
                 page.Footer().Element(c => Footer(c, lease.Id, issued));
-                page.Content().PaddingVertical(14).Column(col =>
+                page.Content().PaddingTop(14).PaddingBottom(10).Column(col =>
                 {
                     Particulars(col, lease, propertyInfo, owner, tenant);
                     col.Item().PageBreak();
@@ -124,15 +124,15 @@ public class ContractGenerationService : IContractGenerationService
                     }
                     col.Item().ShowEntire().Column(block =>
                     {
-                        Heading(block, additional.Count == 0 ? "VII" : "VIII", "Assinaturas");
+                        Heading(block, additional.Count == 0 ? "VII" : "VIII", "Assinaturas", first: true);
+                        block.Item().PaddingBottom(3).Text(SigningConvention.Title).FontSize(10).Bold().FontColor(Teal);
+                        block.Item().PaddingBottom(5).Text(SigningConvention.Text).FontSize(9.5f).LineHeight(1.2f);
                         block.Item().PaddingBottom(6).Text(
-                            "Cada outorgante aceita esta versão e consente na assinatura eletrónica via Documenso. " +
-                            "Aceita os registos de autenticação e assinatura como prova, sem perder o direito de os contestar. " +
-                            "Pode guardar o PDF e o comprovativo. O selo não constitui uma assinatura eletrónica qualificada de cada outorgante.")
-                            .FontSize(9).FontColor(Muted);
+                            "Quem assina via Documenso aceita esta versão e mantém, quanto aos registos, o direito de os contestar. Pode guardar o PDF e o comprovativo. O selo não constitui uma assinatura eletrónica qualificada pessoal.")
+                            .FontSize(9).LineHeight(1.2f).FontColor(Muted);
                         TwoColumns(block.Item(), c => Signature(c, owner), c => Signature(c, tenant));
                         if (additional.Count > 0)
-                            TwoColumns(block.Item().PaddingTop(17), c => Signature(c, additional[0]), c =>
+                            TwoColumns(block.Item().PaddingTop(12), c => Signature(c, additional[0]), c =>
                             {
                                 if (additional.Count == 2) Signature(c, additional[1]);
                             });
@@ -350,10 +350,10 @@ public class ContractGenerationService : IContractGenerationService
 
     private static void DrawClause(ColumnDescriptor column, string title, string content)
     {
-        column.Item().ShowEntire().PaddingBottom(6).Column(clause =>
+        column.Item().ShowEntire().PaddingBottom(5).Column(clause =>
         {
             clause.Item().Text(title).Bold().FontColor(Teal).FontSize(11.5f);
-            clause.Item().PaddingTop(2).Text(content);
+            clause.Item().PaddingTop(2).Text(content).FontSize(10).LineHeight(1.22f);
         });
     }
 
@@ -364,8 +364,8 @@ public class ContractGenerationService : IContractGenerationService
             Label(col.Item(), "O " + party.Role, Teal);
             col.Item().PaddingTop(3).Text(party.Capacity).FontSize(10).FontColor(Muted);
             col.Item().PaddingTop(48).LineHorizontal(0.8f).LineColor(Muted);
-            col.Item().PaddingTop(6).Text(party.Name).SemiBold();
-            col.Item().PaddingTop(3).Text(party.SignedAt is { } signedAt
+            col.Item().PaddingTop(5).Text(party.Name).SemiBold().FontSize(9.8f).LineHeight(1.16f);
+            col.Item().PaddingTop(2).Text(party.SignedAt is { } signedAt
                 ? $"Assinado em {signedAt:dd/MM/yyyy}" : "Data e hora no registo de assinaturas")
                 .FontSize(9).FontColor(Muted);
             if (!string.IsNullOrWhiteSpace(party.SignatureReference))

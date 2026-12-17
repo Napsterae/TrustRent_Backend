@@ -19,7 +19,7 @@ public interface ISigningProviderService
     /// Initiate or resume embedded signing for a lease. Returns the embedded signing URL
     /// for the current signer.
     /// </summary>
-    Task<EmbeddedSigningDto> InitiateEmbeddedSigningAsync(Guid leaseId, Guid userId);
+    Task<EmbeddedSigningDto> InitiateEmbeddedSigningAsync(Guid leaseId, Guid userId, SigningAcceptance acceptance);
 
     /// <summary>
     /// Handle a webhook event from a signing provider when a signer completes.
@@ -67,8 +67,6 @@ public class SigningProviderService : ISigningProviderService
         _logger = logger;
     }
 
-    public const string ConsentVersion = "documenso-v1";
-
     public static bool CanRequestPin(Lease lease, Guid userId)
     {
         var next = lease.Signatures.OrderBy(s => s.SequenceOrder).FirstOrDefault(s => !s.Signed);
@@ -77,8 +75,9 @@ public class SigningProviderService : ISigningProviderService
             next.VerificationError is not ("Rejected" or "Expired" or "Review");
     }
 
-    public async Task<EmbeddedSigningDto> InitiateEmbeddedSigningAsync(Guid leaseId, Guid userId)
+    public async Task<EmbeddedSigningDto> InitiateEmbeddedSigningAsync(Guid leaseId, Guid userId, SigningAcceptance acceptance)
     {
+        var acceptedAtUtc = DateTime.UtcNow;
         // Serialize first issue across API instances. Never send a second envelope on a concurrent resume.
         await using var tx = _db.Database.IsNpgsql() ? await _db.Database.BeginTransactionAsync() : null;
         if (tx != null)
@@ -87,6 +86,9 @@ public class SigningProviderService : ISigningProviderService
             .Include(l => l.Signatures)
             .FirstOrDefaultAsync(l => l.Id == leaseId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
+
+        if (!acceptance.Matches(lease.ContractFileHash))
+            throw new InvalidOperationException(SigningConvention.Error);
 
         // Validate: user is the expected signer for the current status
         var expectedRole = GetExpectedUploadRole(lease.Status);
@@ -182,10 +184,13 @@ public class SigningProviderService : ISigningProviderService
         lease.History.Add(new LeaseHistory
         {
             LeaseId = lease.Id, ActorId = userId, Action = "SigningSessionOpened",
-            Message = "Utilização da assinatura eletrónica aceite. Abertura da sessão após confirmação do código.",
+            Message = "Assinatura eletrónica e convenção sobre prova aceites. Sessão aberta após confirmação do código.",
             EventData = System.Text.Json.JsonSerializer.Serialize(new
             {
-                ConsentVersion, lease.ContractFileHash, lease.ExternalSigningRequestId, link.ExpiresAt,
+                ConsentVersion = SigningConvention.Version, AcceptedAtUtc = acceptedAtUtc,
+                SigningConvention.Title, SigningConvention.Text, SigningConvention.SigningLabel, SigningConvention.ConventionLabel,
+                acceptance.ElectronicSigningAccepted, acceptance.ConventionAccepted,
+                lease.ContractFileHash, lease.ExternalSigningRequestId, link.ExpiresAt,
                 signature.ExternalSignerId, signature.SequenceOrder, Role = signature.Role.ToString()
             })
         });
@@ -206,6 +211,24 @@ public class SigningProviderService : ISigningProviderService
         ContractEvidence.Hash(System.Text.Encoding.UTF8.GetBytes(
             $"{lease.Id}|{lease.ContractFileHash}|{lease.ExternalSigningRequestId}|{signer.ExternalSignerId}|{signer.UserId}|{signer.SequenceOrder}|{email.Trim().ToLowerInvariant()}" +
             (name == null ? "" : "|" + name)));
+
+    internal static bool HasCurrentConsent(LeaseHistory session, Lease lease, LeaseSignature signer)
+    {
+        if (session.LeaseId != lease.Id || session.ActorId != signer.UserId ||
+            session.Action != "SigningSessionOpened" || session.EventData == null) return false;
+        using var json = System.Text.Json.JsonDocument.Parse(session.EventData);
+        var data = json.RootElement;
+        bool Matches(string key, string? value) => value != null && data.TryGetProperty(key, out var item) &&
+            item.ValueKind == System.Text.Json.JsonValueKind.String && item.ValueEquals(value);
+        bool Accepted(string key) => data.TryGetProperty(key, out var item) && item.ValueKind == System.Text.Json.JsonValueKind.True;
+        return Matches("ConsentVersion", SigningConvention.Version) && Matches("Text", SigningConvention.Text) &&
+            Matches("Title", SigningConvention.Title) && Matches("SigningLabel", SigningConvention.SigningLabel) &&
+            Matches("ConventionLabel", SigningConvention.ConventionLabel) &&
+            Matches("ContractFileHash", lease.ContractFileHash) && Matches("ExternalSignerId", signer.ExternalSignerId) &&
+            Matches("ExternalSigningRequestId", lease.ExternalSigningRequestId) &&
+            Accepted("ElectronicSigningAccepted") && Accepted("ConventionAccepted") &&
+            data.TryGetProperty("AcceptedAtUtc", out var time) && time.TryGetDateTime(out var at) && at <= session.CreatedAt;
+    }
 
     internal static bool InSigningWindow(LeaseHistory session, DateTime signedAt)
     {
@@ -299,7 +322,9 @@ public class SigningProviderService : ISigningProviderService
                 var session = await _db.LeaseHistories.AsNoTracking()
                     .Where(h => h.LeaseId == lease.Id && h.ActorId == current.UserId && h.Action == "SigningSessionOpened")
                     .OrderByDescending(h => h.CreatedAt).FirstOrDefaultAsync();
-                if (session == null || !InSigningWindow(session, evidence[people.IndexOf(current)].SignedAt!.Value))
+                if (session == null || !HasCurrentConsent(session, lease, current))
+                    throw new InvalidOperationException("Não foi possível confirmar a aceitação da convenção nesta minuta.");
+                if (!InSigningWindow(session, evidence[people.IndexOf(current)].SignedAt!.Value))
                     throw new InvalidOperationException("A assinatura ocorreu fora do período autorizado.");
             }
             var original = await ReadOriginalAsync(lease);

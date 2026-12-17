@@ -85,7 +85,9 @@ public static class SigningReceipt
                     .Text($"Conclusão registada em {Utc(lease.ContractSignedAt)}").SemiBold().FontColor(teal);
                 foreach (var s in lease.Signatures.OrderBy(s => s.SequenceOrder))
                 {
-                    var consent = events.LastOrDefault(e => e.ActorId == s.UserId && e.Action == "SigningSessionOpened");
+                    var consent = events.LastOrDefault(e => e.ActorId == s.UserId && e.Action == "SigningSessionOpened" &&
+                        Field(e, "ContractFileHash") == lease.ContractFileHash && Field(e, "ExternalSignerId") == s.ExternalSignerId &&
+                        Field(e, "ExternalSigningRequestId") == lease.ExternalSigningRequestId);
                     var role = s.Role switch
                     {
                         LeaseSignatoryRole.Landlord => "Senhorio", LeaseSignatoryRole.Tenant => "Arrendatário",
@@ -93,7 +95,11 @@ public static class SigningReceipt
                         _ => "Outorgante"
                     };
                     c.Item().PaddingTop(7).Text($"{s.SequenceOrder}. {role}   ·   Assinatura em {Utc(s.SignedAt)}").SemiBold();
-                    c.Item().Text($"Consentimento {Field(consent, "ConsentVersion")} e confirmação do código   ·   {Utc(consent?.CreatedAt)}").FontSize(9);
+                    var version = Field(consent, "ConsentVersion");
+                    if (DateTime.TryParse(Field(consent, "AcceptedAtUtc"), null, System.Globalization.DateTimeStyles.RoundtripKind, out var accepted))
+                        c.Item().Text($"Convenção e assinatura eletrónica aceites ({version})   ·   {Utc(accepted)}").FontSize(9);
+                    else
+                        c.Item().Text($"Consentimento {version} e confirmação do código   ·   {Utc(consent?.CreatedAt)}").FontSize(9);
                 }
                 c.Item().PaddingTop(17).Text("Integridade dos documentos").FontSize(14).Bold().FontColor(teal);
                 void Digest(string label, string value)

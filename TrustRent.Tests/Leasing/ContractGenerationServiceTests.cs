@@ -141,6 +141,8 @@ public class ContractGenerationServiceTests
                 Assert.Contains("Senhorio", lastPage);
                 Assert.Contains("Inquilina", lastPage);
                 Assert.Contains("Documenso", lastPage);
+                Assert.Contains(SigningConvention.Title, Regex.Replace(lastPage, @"\s+", " "));
+                Assert.Contains(SigningConvention.Text, Regex.Replace(lastPage, @"\s+", " "));
                 Assert.Contains("direito de os contestar", Regex.Replace(lastPage, @"\s+", " "));
                 Assert.Contains("não constitui uma assinatura", Regex.Replace(lastPage, @"\s+", " "));
                 Assert.Contains("Data e hora no registo de assinaturas", lastPage);
@@ -200,6 +202,8 @@ public class ContractGenerationServiceTests
                 });
             var pdf = await File.ReadAllBytesAsync(file);
             var text = ExtractAllPdfText(pdf);
+            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
+                File.WriteAllBytes(Path.Combine(render, $"lease-long-{year}.pdf"), pdf);
             Assert.Contains(due, text);
             Assert.Contains("Últimos dois meses do prazo inicial", text);
             Assert.Contains("Não é exigida caução", text);
@@ -250,6 +254,8 @@ public class ContractGenerationServiceTests
                     Guarantor = guest ? new("Diogo", null, "Coimbra") : null
                 });
             var bytes = await File.ReadAllBytesAsync(file);
+            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
+                File.WriteAllBytes(Path.Combine(render, $"lease-{joint}-{guest}.pdf"), bytes);
             var text = ExtractAllPdfText(bytes);
             Assert.Equal(guest, text.Contains("O limite é único"));
             Assert.Contains("31/12/2027", text);
@@ -258,6 +264,7 @@ public class ContractGenerationServiceTests
             using var doc = DocLib.Instance.GetDocReader(bytes, new PageDimensions(1));
             using var page = doc.GetPageReader(doc.GetPageCount() - 1);
             Assert.Contains("direito de os contestar", Regex.Replace(page.GetText(), @"\s+", " "));
+            Assert.Contains(SigningConvention.Text, Regex.Replace(page.GetText(), @"\s+", " "));
             Assert.Contains("Alice", page.GetText());
             Assert.Contains("Bruno", page.GetText());
             Assert.Equal(guest, page.GetText().Contains("Diogo"));
