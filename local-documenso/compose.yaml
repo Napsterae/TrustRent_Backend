@@ -36,6 +36,8 @@ services:
       NEXT_PRIVATE_DATABASE_URL: postgresql://documenso:${DB_PASSWORD}@db:5432/documenso
       NEXT_PRIVATE_DIRECT_DATABASE_URL: postgresql://documenso:${DB_PASSWORD}@db:5432/documenso
       NEXT_PRIVATE_SIGNING_TRANSPORT: local
+      NEXT_PRIVATE_SIGNING_REASON: "Documento assinado eletronicamente através da WeKaza"
+      NEXT_PUBLIC_SIGNING_CONTACT_INFO: "qa@example.test"
       NEXT_PRIVATE_SIGNING_TIMESTAMP_AUTHORITY: ${WK_TSA_URL:-}
       NEXT_PRIVATE_SIGNING_LOCAL_FILE_CONTENTS: ${P12_BASE64:?}
       NEXT_PRIVATE_SIGNING_PASSPHRASE: ${P12_PASSWORD:?}
