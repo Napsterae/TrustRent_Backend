@@ -271,8 +271,13 @@ public class RentalActivationFlowTests
             Assert.Throws<InvalidOperationException>(() =>
                 ContractEvidence.RequireSameContract(original, final, lease.ExternalSigningRequestId!, emails));
             foreach (var id in people) Assert.Equal(final, await leases.GenerateContractAsync(lease.Id, id));
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(final));
+            Assert.Equal(lease.ContractSignedAt, await SigningReceipt.MatchAsync(db, digest));
+            Assert.Null(await SigningReceipt.MatchAsync(db, new string('0', 64)));
             var receipt = await SigningReceipt.CreateAsync(db, lease.Id, tenant);
             Assert.True(receipt.AsSpan().StartsWith("%PDF"u8));
+            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
+                File.WriteAllBytes(Path.Combine(render, $"receipt-{guest}.pdf"), receipt);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, Guid.NewGuid()));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, tenant, lease.ApplicationId));
             if (guest) Assert.NotEmpty(await SigningReceipt.CreateAsync(db, lease.Id, guarantor, lease.ApplicationId));
@@ -341,8 +346,13 @@ public class RentalActivationFlowTests
             Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
             var final = await provider.DownloadSignedDocumentAsync(request!);
             foreach (var id in people) Assert.Equal(final, await leases.GenerateContractAsync(lease.Id, id));
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(final));
+            Assert.Equal(lease.ContractSignedAt, await SigningReceipt.MatchAsync(db, digest));
+            Assert.Null(await SigningReceipt.MatchAsync(db, new string('0', 64)));
             var receipt = await SigningReceipt.CreateAsync(db, lease.Id, tenant);
             Assert.True(receipt.AsSpan().StartsWith("%PDF"u8));
+            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
+                File.WriteAllBytes(Path.Combine(render, $"receipt-{guest}.pdf"), receipt);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, Guid.NewGuid()));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, tenant, lease.ApplicationId));
             if (guest) Assert.NotEmpty(await SigningReceipt.CreateAsync(db, lease.Id, guarantor, lease.ApplicationId));

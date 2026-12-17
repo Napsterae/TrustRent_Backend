@@ -31,6 +31,14 @@ public static partial class LeaseEndpoints
     public static void MapLeaseEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/leases");
+        group.MapPost("/verify-document", async (VerifyDocumentRequest input, LeasingDbContext db, HttpContext ctx) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            if (input.Sha256 is not { Length: 64 } || !input.Sha256.All(Uri.IsHexDigit)) return Results.BadRequest();
+            var completedAt = await SigningReceipt.MatchAsync(db, input.Sha256, ctx.RequestAborted);
+            return Results.Ok(new { matched = completedAt.HasValue, completedAt });
+        }).AllowAnonymous().RequireRateLimiting("verify-document")
+          .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(1024));
         group.AddEndpointFilter(async (context, next) =>
         {
             try
@@ -1568,6 +1576,7 @@ public static partial class LeaseEndpoints
         return (lease.Id, guest.Id, guest.GuestEmail);
     }
 
+    public record VerifyDocumentRequest(string? Sha256);
     public record VerifyPinRequest(string Code, string? ConsentVersion = null);
 
     public record CureBreachResolutionDto(string? Note);

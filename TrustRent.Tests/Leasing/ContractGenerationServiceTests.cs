@@ -124,12 +124,15 @@ public class ContractGenerationServiceTests
                     NonPermanentReason = "Obras na residência habitual"
                 });
             var pdf = await File.ReadAllBytesAsync(file);
+            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
+                File.WriteAllBytes(Path.Combine(render, $"lease-{temporary}.pdf"), pdf);
             using (var doc = DocLib.Instance.GetDocReader(pdf, new PageDimensions(1)))
             {
                 Assert.Equal(3, doc.GetPageCount());
                 using var cover = doc.GetPageReader(0);
                 var overview = Regex.Replace(cover.GetText(), @"\s+", "");
                 Assert.Contains("TOTALINICIAL", overview);
+                Assert.Contains("VerificarPDFfinal", overview);
                 Assert.Contains(temporary ? "4750,00€" : "3800,00€", overview);
                 using var signatures = doc.GetPageReader(doc.GetPageCount() - 1);
                 var lastPage = signatures.GetText();

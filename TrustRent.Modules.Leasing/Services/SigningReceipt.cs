@@ -10,6 +10,26 @@ namespace TrustRent.Modules.Leasing.Services;
 
 public static class SigningReceipt
 {
+    public static string VerificationUrl(Microsoft.Extensions.Configuration.IConfiguration config)
+    {
+        var origin = config["ElectronicSignature:Documenso:ReturnOrigin"];
+        if (string.IsNullOrWhiteSpace(origin)) origin = "https://wekaza.pt";
+        var uri = new Uri(origin);
+        if ((uri.Scheme != "https" && !(uri.Scheme == "http" && uri.IsLoopback)) ||
+            uri.UserInfo.Length != 0 || uri.PathAndQuery != "/" || uri.Fragment.Length != 0)
+            throw new InvalidOperationException("Origem de verificação inválida.");
+        return new Uri(uri, "/verificar").AbsoluteUri;
+    }
+
+    public static async Task<DateTime?> MatchAsync(LeasingDbContext db, string hex, CancellationToken token = default)
+    {
+        if (hex.Length != 64 || !hex.All(Uri.IsHexDigit)) return null;
+        var hash = Convert.ToBase64String(Convert.FromHexString(hex));
+        var lease = await db.Leases.AsNoTracking().Include(l => l.Signatures)
+            .FirstOrDefaultAsync(l => l.Signatures.Any(s => s.SignedFileHash == hash), token);
+        return lease != null && IsCompleted(lease, hash) ? lease.ContractSignedAt : null;
+    }
+
     internal static bool IsCompleted(Lease lease, string hash) =>
         lease.ContractType == "Official" && lease.SignatureProvider == "Documenso" &&
         lease.ContractSignedAt.HasValue && lease.ProviderSealCheckedAt.HasValue && lease.ProviderSealSha256?.Length == 64 &&

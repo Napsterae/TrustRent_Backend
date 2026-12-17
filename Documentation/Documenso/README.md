@@ -116,3 +116,9 @@ The local direct connection produced unknown IPs. Documenso reads proxy headers,
 ## Recipient access
 
 Configure working Documenso mail delivery for all signers, including guests. New envelopes require Documenso email verification via TWO_FACTOR_AUTH. When both codes use one mailbox, they establish repeated access to that mailbox. They are not independent identity factors. A second check limits the value of forwarding a link. Set `ElectronicSignature__Documenso__ExpiryDays` on the API (default 7, allowed 1–30). Confirm provider expiry for each sequential recipient. WeKaza accepts signatures only inside the latest PIN session, at most 30 minutes. Provider page access may last longer. Late or previously issued unprotected sessions need review. A missed callback may arrive later if the provider recorded the signature on time.
+
+## Browser acceptance
+
+The standard page in 2.23.1 allows preview by link holders and requests the six-digit email code at completion. Treat URLs as sensitive even after the API window closes. This configuration does not impose account sign-in for guests. Test mail delivery and the provider verification screen. Do not equate email access with proof of natural-person identity.
+
+Set the public web origin before generating a document. The QR code encodes only the generic /verificar page on that origin. The default without an origin is https://wekaza.pt/verificar. The page hashes PDFs up to 25 MB locally, then POSTs only the hex digest to /api/leases/verify-document. Keep request bodies out of logs. Test the public route directly and verify new and modified files. No personal details are returned. The result indicates a match to a stored final digest, independent of whether the lease remains active.

@@ -13,6 +13,7 @@ namespace TrustRent.Modules.Leasing.Services;
 public class ContractGenerationService : IContractGenerationService
 {
     private readonly string _storagePath;
+    private readonly string _verificationUrl;
     private static readonly CultureInfo Portuguese = CultureInfo.GetCultureInfo("pt-PT");
     private const string Title = "Contrato de arrendamento habitacional";
     private const string Serif = "WeKaza Contract Serif";
@@ -41,6 +42,7 @@ public class ContractGenerationService : IContractGenerationService
 
     public ContractGenerationService(IConfiguration configuration)
     {
+        _verificationUrl = SigningReceipt.VerificationUrl(configuration);
         _storagePath = configuration["Storage:ContractPath"] ?? "./storage/leases";
         QuestPDF.Settings.License = LicenseType.Community;
     }
@@ -73,6 +75,7 @@ public class ContractGenerationService : IContractGenerationService
             additional.Add(new(additional.Count > 0 ? "QUARTO OUTORGANTE" : "TERCEIRO OUTORGANTE", "Fiador",
                 guarantor.Name, guarantor.Nif ?? "", guarantor.Address, null, null));
         var logo = Logo.Value;
+        var qr = QRCoder.PngByteQRCodeHelper.GetQRCode(_verificationUrl, QRCoder.QRCodeGenerator.ECCLevel.M, 8);
         var document = Document.Create(container =>
         {
             container.Page(page =>
@@ -84,7 +87,7 @@ public class ContractGenerationService : IContractGenerationService
                 // Keep words such as "últimos" searchable in readers that cannot extract Lato ligatures.
                 page.DefaultTextStyle(s => s.FontFamily("Lato").FontSize(10.3f).FontColor(Ink).LineHeight(1.3f)
                     .DisableFontFeature(QuestPDF.Helpers.FontFeatures.StandardLigatures));
-                page.Header().Element(c => Masthead(c, logo, lease.Id));
+                page.Header().Element(c => Masthead(c, logo, lease.Id, qr));
                 page.Footer().Element(c => Footer(c, lease.Id, issued));
                 page.Content().PaddingVertical(14).Column(col =>
                 {
@@ -150,7 +153,7 @@ public class ContractGenerationService : IContractGenerationService
         return await File.ReadAllBytesAsync(contractFilePath);
     }
 
-    private static void Masthead(IContainer container, byte[] logo, Guid leaseId)
+    private static void Masthead(IContainer container, byte[] logo, Guid leaseId, byte[] qr)
     {
         container.Column(header =>
         {
@@ -162,7 +165,9 @@ public class ContractGenerationService : IContractGenerationService
                     Label(reference.Item().AlignRight(), "ARRENDAMENTO HABITACIONAL");
                     reference.Item().AlignRight().PaddingTop(3).Text($"Ref. WK-{leaseId.ToString("N")[..10].ToUpperInvariant()}")
                         .FontSize(10).SemiBold().FontColor(Teal);
+                    reference.Item().AlignRight().Text("Verificar PDF final").FontSize(8).FontColor(Muted);
                 });
+                row.ConstantItem(53).PaddingLeft(6).Image(qr).FitWidth().WithCompressionQuality(ImageCompressionQuality.Best);
             });
             header.Item().PaddingTop(9).Row(row =>
             {
