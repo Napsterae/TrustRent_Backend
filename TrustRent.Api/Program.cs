@@ -255,7 +255,8 @@ builder.Services.AddSingleton<TrustRent.Modules.Leasing.Contracts.Interfaces.ISi
     return new TrustRent.Modules.Leasing.Services.DocumensoSigningProvider(
         config["ElectronicSignature:Documenso:BaseUrl"]!,
         config["ElectronicSignature:Documenso:ApiKey"]!,
-        logger, returnOrigin: config["ElectronicSignature:Documenso:ReturnOrigin"]);
+        logger, returnOrigin: config["ElectronicSignature:Documenso:ReturnOrigin"],
+        expiryDays: config.GetValue("ElectronicSignature:Documenso:ExpiryDays", 7));
 });
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.ISigningProviderService, TrustRent.Modules.Leasing.Services.SigningProviderService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.DocumentSigningPinService>();

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Services;
 using TrustRent.Shared.Models;
+using TrustRent.Modules.Leasing.Models;
 
 namespace TrustRent.Tests.Leasing;
 
@@ -14,6 +15,18 @@ public class ProviderProtocolTests
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
             => new(HttpStatusCode.OK) { Content = await send(request) };
+    }
+
+    [Fact]
+    public void SigningWindowUsesProviderTimeRatherThanCallbackTime()
+    {
+        var start = DateTime.UtcNow.AddHours(-2);
+        var session = new LeaseHistory { CreatedAt = start, EventData = JsonSerializer.Serialize(new { ExpiresAt = start.AddMinutes(20) }) };
+        Assert.True(SigningProviderService.InSigningWindow(session, start.AddMinutes(10)));
+        Assert.False(SigningProviderService.InSigningWindow(session, start.AddSeconds(-1)));
+        Assert.False(SigningProviderService.InSigningWindow(session, start.AddMinutes(20)));
+        session.EventData = "{}";
+        Assert.False(SigningProviderService.InSigningWindow(session, start));
     }
 
     internal static async Task ExerciseDocumensoAsync(byte[] pdf)
@@ -33,6 +46,8 @@ public class ProviderProtocolTests
                     var payload = JsonSerializer.Deserialize<JsonElement>(await upload.First().ReadAsStringAsync());
                     Assert.Equal("https://web.example.test/assinatura/regresso", payload.GetProperty("meta").GetProperty("redirectUrl").GetString());
                     Assert.Equal(hash, payload.GetProperty("externalId").GetString());
+                    Assert.Equal(7, payload.GetProperty("meta").GetProperty("envelopeExpirationPeriod").GetProperty("amount").GetInt32());
+                    Assert.Equal("TWO_FACTOR_AUTH", payload.GetProperty("recipients")[0].GetProperty("accessAuth")[0].GetString());
                     Assert.Equal("SEQUENTIAL", payload.GetProperty("meta").GetProperty("signingOrder").GetString());
                     Assert.Equal(2, payload.GetProperty("recipients")[1].GetProperty("signingOrder").GetInt32());
                     Assert.Equal("SIGNATURE", payload.GetProperty("recipients")[0].GetProperty("fields")[0].GetProperty("type").GetString());
@@ -54,6 +69,7 @@ public class ProviderProtocolTests
                         documentMeta = new { signingOrder = "SEQUENTIAL", redirectUrl = "https://web.example.test/assinatura/regresso" }, envelopeItems = new[] { new { id = "item" } },
                         recipients = Enumerable.Range(1, 2).Select(i => new
                         {
+                            authOptions = new { accessAuth = new[] { "TWO_FACTOR_AUTH" } }, expiresAt = DateTime.UtcNow.AddDays(1),
                             id = i, role = "SIGNER", name = i == 1 ? "One" : "Two", email = $"{i}@example.test", token = $"token{i}", signingOrder = i,
                             signingStatus = completed ? "SIGNED" : "NOT_SIGNED", expired = (string?)null,
                             signedAt = completed ? DateTime.UtcNow.AddMinutes(i - 3) : (DateTime?)null

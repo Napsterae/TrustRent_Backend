@@ -181,7 +181,7 @@ public class SigningProviderService : ISigningProviderService
             Message = "Utilização da assinatura eletrónica aceite. Abertura da sessão após confirmação do código.",
             EventData = System.Text.Json.JsonSerializer.Serialize(new
             {
-                ConsentVersion, lease.ContractFileHash, lease.ExternalSigningRequestId,
+                ConsentVersion, lease.ContractFileHash, lease.ExternalSigningRequestId, link.ExpiresAt,
                 signature.ExternalSignerId, signature.SequenceOrder, Role = signature.Role.ToString()
             })
         });
@@ -202,6 +202,14 @@ public class SigningProviderService : ISigningProviderService
         ContractEvidence.Hash(System.Text.Encoding.UTF8.GetBytes(
             $"{lease.Id}|{lease.ContractFileHash}|{lease.ExternalSigningRequestId}|{signer.ExternalSignerId}|{signer.UserId}|{signer.SequenceOrder}|{email.Trim().ToLowerInvariant()}" +
             (name == null ? "" : "|" + name)));
+
+    internal static bool InSigningWindow(LeaseHistory session, DateTime signedAt)
+    {
+        if (session.EventData == null || signedAt < session.CreatedAt || signedAt > DateTime.UtcNow.AddSeconds(30)) return false;
+        using var json = System.Text.Json.JsonDocument.Parse(session.EventData);
+        return json.RootElement.TryGetProperty("ExpiresAt", out var expires) && expires.TryGetDateTime(out var until) &&
+            signedAt < until && signedAt < session.CreatedAt.AddMinutes(30);
+    }
 
     private async Task SaveAsync(Lease lease)
     {
@@ -282,6 +290,14 @@ public class SigningProviderService : ISigningProviderService
                 previous = remote.SignedAt;
             }
             if (evidence[people.IndexOf(current)].SignedAt == null) return;
+            if (_provider is DocumensoSigningProvider)
+            {
+                var session = await _db.LeaseHistories.AsNoTracking()
+                    .Where(h => h.LeaseId == lease.Id && h.ActorId == current.UserId && h.Action == "SigningSessionOpened")
+                    .OrderByDescending(h => h.CreatedAt).FirstOrDefaultAsync();
+                if (session == null || !InSigningWindow(session, evidence[people.IndexOf(current)].SignedAt!.Value))
+                    throw new InvalidOperationException("A assinatura ocorreu fora do período autorizado.");
+            }
             var original = await ReadOriginalAsync(lease);
             if (last)
             {

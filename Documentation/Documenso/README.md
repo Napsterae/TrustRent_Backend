@@ -112,3 +112,7 @@ For a self-issued organisation certificate run [New-WeKazaSeal.ps1](New-WeKazaSe
 For each new completed document, back up the encrypted `.pdf.audit.enc` file beside the final PDF. Restore with the matching WeKaza encryption keys. It contains sensitive provider events for restricted investigations only. Hash the decrypted UTF-8 JSON bytes and compare to AuditSha256 in the final ProviderSignatureRecorded event. Keep contract storage private and outside any static file root.
 
 The local direct connection produced unknown IPs. Documenso reads proxy headers, starting with X-Forwarded-For. Verify the trusted ingress strips untrusted input and supplies accurate values on Railway. Leave missing IPs unknown. Never infer identity from these headers. Confirm retention and lawful disclosure before customer use.
+
+## Recipient access
+
+Configure working Documenso mail delivery for all signers, including guests. New envelopes require Documenso email verification via TWO_FACTOR_AUTH. When both codes use one mailbox, they establish repeated access to that mailbox. They are not independent identity factors. A second check limits the value of forwarding a link. Set `ElectronicSignature__Documenso__ExpiryDays` on the API (default 7, allowed 1–30). Confirm provider expiry for each sequential recipient. WeKaza accepts signatures only inside the latest PIN session, at most 30 minutes. Provider page access may last longer. Late or previously issued unprotected sessions need review. A missed callback may arrive later if the provider recorded the signature on time.

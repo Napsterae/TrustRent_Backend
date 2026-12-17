@@ -11,12 +11,14 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
 {
     private readonly HttpClient _http;
     private readonly string? _returnUrl;
+    private readonly int _expiryDays;
     public string Name => "Documenso";
     internal bool IsLocal => _http.BaseAddress!.IsLoopback;
 
     public DocumensoSigningProvider(string baseUrl, string apiKey, ILogger<DocumensoSigningProvider> logger,
-        HttpMessageHandler? handler = null, string? returnOrigin = null)
+        HttpMessageHandler? handler = null, string? returnOrigin = null, int expiryDays = 7)
     {
+        _expiryDays = expiryDays is >= 1 and <= 30 ? expiryDays : throw new ArgumentOutOfRangeException(nameof(expiryDays));
         var origin = new Uri(baseUrl.TrimEnd('/') + "/");
         if (!(origin.Scheme == "https" || origin.Scheme == "http" && origin.IsLoopback) ||
             origin.UserInfo.Length != 0 || origin.Query.Length != 0 || origin.Fragment.Length != 0)
@@ -47,13 +49,15 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
         var payload = new
         {
             title = documentName, type = "DOCUMENT", externalId = ContractEvidence.Hash(contractPdf),
-            meta = new { signingOrder = "SEQUENTIAL", distributionMethod = "NONE", language = "pt-BR", redirectUrl = _returnUrl },
+            meta = new { signingOrder = "SEQUENTIAL", distributionMethod = "NONE", language = "pt-BR", redirectUrl = _returnUrl,
+                envelopeExpirationPeriod = new { unit = "day", amount = _expiryDays } },
             recipients = signers.Select((s, index) =>
             {
                 var a = areas[index];
                 return new
                 {
                     email = s.Email, name = s.Name, role = "SIGNER", signingOrder = s.SequenceOrder,
+                    accessAuth = new[] { "TWO_FACTOR_AUTH" },
                     fields = new[] { new
                     {
                         identifier = 0, type = "SIGNATURE", page = a.Page,
@@ -93,6 +97,13 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
             envelope.GetProperty("documentMeta").GetProperty("signingOrder").GetString() != "SEQUENTIAL" ||
             envelope.GetProperty("envelopeItems").GetArrayLength() != 1)
             throw new InvalidOperationException("O pedido de assinatura não corresponde ao contrato.");
+        foreach (var recipient in envelope.GetProperty("recipients").EnumerateArray())
+        {
+            if (!recipient.TryGetProperty("authOptions", out var options) || options.ValueKind != JsonValueKind.Object ||
+                !options.TryGetProperty("accessAuth", out var methods) || methods.ValueKind != JsonValueKind.Array ||
+                !methods.EnumerateArray().Any(v => v.GetString() == "TWO_FACTOR_AUTH"))
+                throw new InvalidOperationException("Falta a verificação de acesso do signatário.");
+        }
         return envelope;
     }
 
@@ -105,8 +116,11 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
             recipient.GetProperty("signingStatus").GetString() != "NOT_SIGNED" || recipient.GetProperty("expired").ValueKind != JsonValueKind.Null)
             throw new InvalidOperationException("Este pedido já não está disponível para assinatura.");
         var expires = DateTime.UtcNow.AddMinutes(30);
-        if (recipient.TryGetProperty("expiresAt", out var value) && value.ValueKind == JsonValueKind.String && value.GetDateTime() < expires)
-            expires = value.GetDateTime().ToUniversalTime();
+        if (!recipient.TryGetProperty("expiresAt", out var value) || value.ValueKind != JsonValueKind.String ||
+            !value.TryGetDateTimeOffset(out var expiry) || expiry.UtcDateTime <= DateTime.UtcNow ||
+            expiry.UtcDateTime > DateTime.UtcNow.AddDays(_expiryDays).AddMinutes(5))
+            throw new InvalidOperationException("O prazo de assinatura está ausente ou é inválido.");
+        if (expiry.UtcDateTime < expires) expires = expiry.UtcDateTime;
         var token = recipient.GetProperty("token").GetString();
         if (string.IsNullOrWhiteSpace(token)) throw new InvalidOperationException("A sessão de assinatura está indisponível.");
         var originalHash = await CheckOriginalAsync(envelope);
