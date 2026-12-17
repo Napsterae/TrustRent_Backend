@@ -259,6 +259,7 @@ public class SigningProviderService : ISigningProviderService
 
         string? path = null;
         string? hash = null;
+        string? auditHash = null;
         PdfSignatureInfo? verifiedSeal = null;
         var evidence = snapshot.Recipients.OrderBy(r => r.Order).ToList();
         var last = people[^1] == current;
@@ -293,8 +294,16 @@ public class SigningProviderService : ISigningProviderService
                 if (!result.IsValid) throw new InvalidOperationException("Não foi possível validar o certificado do PDF final.");
                 ContractEvidence.RequireSameContract(original, signed, id, evidence.Select(r => r.Email).ToArray(),
                     requireCertificate: _provider is DocumensoSigningProvider { IsLocal: false });
+                var audit = _provider is DocumensoSigningProvider documenso
+                    ? await documenso.ReadAuditAsync(id, evidence) : null;
                 path = await ContractEvidence.SaveAsync(_configuration["Storage:ContractPath"], lease.Id, signed);
                 hash = ContractEvidence.Hash(signed);
+                if (audit != null)
+                {
+                    auditHash = ContractEvidence.Hash(audit);
+                    var encrypted = TrustRent.Shared.Security.EncryptionHelperV2.Encrypt(System.Text.Encoding.UTF8.GetString(audit));
+                    await File.WriteAllTextAsync(path + ".audit.enc", encrypted);
+                }
                 verifiedSeal = result.Signatures[^1];
                 lease.ProviderSealSha256 = verifiedSeal.Fingerprint;
                 lease.ProviderSealCheckedAt = DateTime.UtcNow;
@@ -321,7 +330,7 @@ public class SigningProviderService : ISigningProviderService
             EventData = System.Text.Json.JsonSerializer.Serialize(new
             {
                 current.SequenceOrder, current.SignedAt, current.SignatureRef, lease.ContractFileHash,
-                FinalHash = hash, lease.ProviderSealSha256,
+                FinalHash = hash, AuditSha256 = auditHash, lease.ProviderSealSha256,
                 VerifiedTimestampUtc = verifiedSeal?.VerifiedTimestampUtc, TimestampSignerSha256 = verifiedSeal?.TimestampSignerSha256
             })
         });

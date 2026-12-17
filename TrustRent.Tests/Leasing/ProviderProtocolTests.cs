@@ -40,6 +40,12 @@ public class ProviderProtocolTests
                 case "/api/v2/envelope/distribute":
                     distributed = true;
                     return JsonContent.Create(new { });
+                case "/api/v2/envelope/envelope_test/audit-log?perPage=100&page=1&orderByDirection=asc":
+                    return JsonContent.Create(new { count = 3, data = Enumerable.Range(1, 3).Select(i => new
+                    {
+                        envelopeId = "envelope_test", id = i.ToString(), data = new { recipientId = i },
+                        type = i == 3 ? "DOCUMENT_COMPLETED" : "DOCUMENT_RECIPIENT_COMPLETED"
+                    }) });
                 case "/api/v2/envelope/envelope_test":
                     Assert.True(distributed);
                     return JsonContent.Create(new
@@ -70,6 +76,9 @@ public class ProviderProtocolTests
         Assert.Equal("One", link.RecipientName);
         await Assert.ThrowsAsync<InvalidOperationException>(() => provider.DownloadSignedDocumentAsync(started.ExternalRequestId));
         completed = true;
+        var people = (await provider.InspectAsync("envelope_test")).Recipients;
+        Assert.NotEmpty(await provider.ReadAuditAsync("envelope_test", people));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => provider.ReadAuditAsync("envelope_test", people.Take(1).ToList()));
         const string body = """{"event":"DOCUMENT_COMPLETED","payload":{"id":12,"envelopeId":"envelope_test"}}""";
         Assert.False(provider.VerifyWebhookSignature(body, "invalid", "secret"));
         Assert.True(provider.VerifyWebhookSignature(body, "secret", "secret"));

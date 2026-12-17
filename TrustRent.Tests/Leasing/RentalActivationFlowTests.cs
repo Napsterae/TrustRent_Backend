@@ -254,6 +254,11 @@ public class RentalActivationFlowTests
             Assert.Equal(4, lease.History.Count(h => h.Action == "ProviderSignatureRecorded"));
             Assert.Equal(4, lease.History.Count(h => h.Action == "SigningSessionOpened"));
             Assert.NotNull(lease.ProviderSealCheckedAt);
+            var archive = await File.ReadAllTextAsync(lease.ContractFilePath + ".audit.enc");
+            Assert.DoesNotContain("DOCUMENT_COMPLETED", archive);
+            var audit = TrustRent.Shared.Security.EncryptionHelperV2.Decrypt(archive);
+            Assert.Contains("DOCUMENT_COMPLETED", audit);
+            Assert.Contains(lease.History, h => h.EventData?.Contains("AuditSha256") == true);
             Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
             var final = await provider.DownloadSignedDocumentAsync(lease.ExternalSigningRequestId!);
             var original = await File.ReadAllBytesAsync(lease.OriginalContractPath!);
@@ -323,6 +328,11 @@ public class RentalActivationFlowTests
             Assert.Equal(4, lease.History.Count(h => h.Action == "ProviderSignatureRecorded"));
             Assert.Equal(4, lease.History.Count(h => h.Action == "SigningSessionOpened"));
             Assert.NotNull(lease.ProviderSealCheckedAt);
+            var archive = await File.ReadAllTextAsync(lease.ContractFilePath + ".audit.enc");
+            Assert.DoesNotContain("DOCUMENT_COMPLETED", archive);
+            var audit = TrustRent.Shared.Security.EncryptionHelperV2.Decrypt(archive);
+            Assert.Contains("DOCUMENT_COMPLETED", audit);
+            Assert.Contains(lease.History, h => h.EventData?.Contains("AuditSha256") == true);
             Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
             var final = await provider.DownloadSignedDocumentAsync(request!);
             foreach (var id in people) Assert.Equal(final, await leases.GenerateContractAsync(lease.Id, id));

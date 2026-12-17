@@ -120,6 +120,34 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
             returnsHere ? _returnUrl : null, recipient.GetProperty("name").GetString());
     }
 
+    internal async Task<byte[]> ReadAuditAsync(string id, IReadOnlyList<RecipientEvidence> recipients)
+    {
+        // Keep the original API records in a restricted encrypted sidecar. Never send these to clients.
+        var events = new Dictionary<string, JsonElement>();
+        var completed = new HashSet<string>();
+        var count = -1;
+        for (var page = 1; page <= 50; page++)
+        {
+            var result = await _http.GetFromJsonAsync<JsonElement>(
+                $"api/v2/envelope/{Uri.EscapeDataString(id)}/audit-log?perPage=100&page={page}&orderByDirection=asc");
+            if (page == 1) count = result.GetProperty("count").GetInt32();
+            if (count != result.GetProperty("count").GetInt32()) break;
+            foreach (var item in result.GetProperty("data").EnumerateArray())
+            {
+                if (item.GetProperty("envelopeId").GetString() != id ||
+                    !events.TryAdd(item.GetProperty("id").GetString()!, item))
+                    throw new InvalidOperationException("Registo de assinatura inconsistente.");
+                if (item.GetProperty("type").GetString() == "DOCUMENT_RECIPIENT_COMPLETED")
+                    completed.Add(item.GetProperty("data").GetProperty("recipientId").ToString());
+            }
+            if (events.Count == count) break;
+        }
+        if (events.Count != count || !events.Values.Any(e => e.GetProperty("type").GetString() == "DOCUMENT_COMPLETED") ||
+            !completed.SetEquals(recipients.Select(r => r.Id)))
+            throw new InvalidOperationException("Registo de assinatura incompleto.");
+        return JsonSerializer.SerializeToUtf8Bytes(events.Values);
+    }
+
     public async Task<byte[]> DownloadSignedDocumentAsync(string externalRequestId)
     {
         var envelope = await ReadAsync(externalRequestId);

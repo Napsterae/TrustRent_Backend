@@ -55,6 +55,8 @@ public sealed class StagingAccessRequestGuardMiddleware
         if (HttpMethods.IsOptions(request.Method)) return false;
         if (!request.Path.StartsWithSegments("/api")) return false;
         if (request.Path.StartsWithSegments("/api/staging-access")) return false;
+        // Browser cookies are unavailable to Documenso. The POST handler verifies its own secret.
+        if (HttpMethods.IsPost(request.Method) && request.Path == "/api/leases/signature-webhook/documenso") return false;
         if (request.Path.StartsWithSegments("/api/stripe/webhook")) return false;
         if (request.Headers.TryGetValue(PublicGatewayHeaderName, out var gatewayValues)
             && string.Equals(gatewayValues.ToString().Trim(), PublicGatewayHeaderValue, StringComparison.OrdinalIgnoreCase))
