@@ -34,6 +34,7 @@ public class ProviderProtocolTests
         var hash = ContractEvidence.Hash(pdf);
         var signed = SigningEvidenceTests.Seal(pdf);
         var completed = false;
+        var omitConfirmation = false;
         var distributed = false;
         var handler = new Sandbox(async request =>
         {
@@ -56,10 +57,11 @@ public class ProviderProtocolTests
                     distributed = true;
                     return JsonContent.Create(new { });
                 case "/api/v2/envelope/envelope_test/audit-log?perPage=100&page=1&orderByDirection=asc":
-                    return JsonContent.Create(new { count = 3, data = Enumerable.Range(1, 3).Select(i => new
+                    return JsonContent.Create(new { count = 5, data = Enumerable.Range(1, 5).Select(i => new
                     {
-                        envelopeId = "envelope_test", id = i.ToString(), data = new { recipientId = i },
-                        type = i == 3 ? "DOCUMENT_COMPLETED" : "DOCUMENT_RECIPIENT_COMPLETED"
+                        envelopeId = "envelope_test", id = i.ToString(), data = new { recipientId = i > 3 ? i - 3 : i, method = "email" },
+                        type = i < 3 ? "DOCUMENT_RECIPIENT_COMPLETED" :
+                            i == 3 || (i == 4 && omitConfirmation) ? "DOCUMENT_COMPLETED" : "DOCUMENT_ACCESS_AUTH_2FA_VALIDATED"
                     }) });
                 case "/api/v2/envelope/envelope_test":
                     Assert.True(distributed);
@@ -94,6 +96,9 @@ public class ProviderProtocolTests
         completed = true;
         var people = (await provider.InspectAsync("envelope_test")).Recipients;
         Assert.NotEmpty(await provider.ReadAuditAsync("envelope_test", people));
+        omitConfirmation = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => provider.ReadAuditAsync("envelope_test", people));
+        omitConfirmation = false;
         await Assert.ThrowsAsync<InvalidOperationException>(() => provider.ReadAuditAsync("envelope_test", people.Take(1).ToList()));
         const string body = """{"event":"DOCUMENT_COMPLETED","payload":{"id":12,"envelopeId":"envelope_test"}}""";
         Assert.False(provider.VerifyWebhookSignature(body, "invalid", "secret"));

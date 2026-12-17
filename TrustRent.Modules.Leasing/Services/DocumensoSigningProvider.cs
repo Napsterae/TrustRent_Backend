@@ -139,6 +139,7 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
         // Keep the original API records in a restricted encrypted sidecar. Never send these to clients.
         var events = new Dictionary<string, JsonElement>();
         var completed = new HashSet<string>();
+        var confirmed = new HashSet<string>();
         var count = -1;
         for (var page = 1; page <= 50; page++)
         {
@@ -151,13 +152,16 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
                 if (item.GetProperty("envelopeId").GetString() != id ||
                     !events.TryAdd(item.GetProperty("id").GetString()!, item))
                     throw new InvalidOperationException("Registo de assinatura inconsistente.");
+                if (item.GetProperty("type").GetString() == "DOCUMENT_ACCESS_AUTH_2FA_VALIDATED" &&
+                    item.GetProperty("data").TryGetProperty("method", out var method) && method.GetString() == "email")
+                    confirmed.Add(item.GetProperty("data").GetProperty("recipientId").ToString());
                 if (item.GetProperty("type").GetString() == "DOCUMENT_RECIPIENT_COMPLETED")
                     completed.Add(item.GetProperty("data").GetProperty("recipientId").ToString());
             }
             if (events.Count == count) break;
         }
         if (events.Count != count || !events.Values.Any(e => e.GetProperty("type").GetString() == "DOCUMENT_COMPLETED") ||
-            !completed.SetEquals(recipients.Select(r => r.Id)))
+            !completed.SetEquals(recipients.Select(r => r.Id)) || !confirmed.SetEquals(completed))
             throw new InvalidOperationException("Registo de assinatura incompleto.");
         return JsonSerializer.SerializeToUtf8Bytes(events.Values);
     }
