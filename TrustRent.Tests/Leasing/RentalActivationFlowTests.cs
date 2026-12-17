@@ -271,16 +271,7 @@ public class RentalActivationFlowTests
             Assert.Throws<InvalidOperationException>(() =>
                 ContractEvidence.RequireSameContract(original, final, lease.ExternalSigningRequestId!, emails));
             foreach (var id in people) Assert.Equal(final, await leases.GenerateContractAsync(lease.Id, id));
-            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(final));
-            Assert.Equal(lease.ContractSignedAt, await SigningReceipt.MatchAsync(db, digest));
-            Assert.Null(await SigningReceipt.MatchAsync(db, new string('0', 64)));
-            var receipt = await SigningReceipt.CreateAsync(db, lease.Id, tenant);
-            Assert.True(receipt.AsSpan().StartsWith("%PDF"u8));
-            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
-                File.WriteAllBytes(Path.Combine(render, $"receipt-{guest}.pdf"), receipt);
-            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, Guid.NewGuid()));
-            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, tenant, lease.ApplicationId));
-            if (guest) Assert.NotEmpty(await SigningReceipt.CreateAsync(db, lease.Id, guarantor, lease.ApplicationId));
+            await CheckDeliveryAsync(db, config, lease, tenant, guarantor, guest, final);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => leases.GenerateContractAsync(lease.Id, Guid.NewGuid()));
             await File.WriteAllBytesAsync(lease.ContractFilePath!, original);
             await Assert.ThrowsAsync<InvalidOperationException>(() => leases.GenerateContractAsync(lease.Id, tenant));
@@ -346,16 +337,7 @@ public class RentalActivationFlowTests
             Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
             var final = await provider.DownloadSignedDocumentAsync(request!);
             foreach (var id in people) Assert.Equal(final, await leases.GenerateContractAsync(lease.Id, id));
-            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(final));
-            Assert.Equal(lease.ContractSignedAt, await SigningReceipt.MatchAsync(db, digest));
-            Assert.Null(await SigningReceipt.MatchAsync(db, new string('0', 64)));
-            var receipt = await SigningReceipt.CreateAsync(db, lease.Id, tenant);
-            Assert.True(receipt.AsSpan().StartsWith("%PDF"u8));
-            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
-                File.WriteAllBytes(Path.Combine(render, $"receipt-{guest}.pdf"), receipt);
-            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, Guid.NewGuid()));
-            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, tenant, lease.ApplicationId));
-            if (guest) Assert.NotEmpty(await SigningReceipt.CreateAsync(db, lease.Id, guarantor, lease.ApplicationId));
+            await CheckDeliveryAsync(db, config, lease, tenant, guarantor, guest, final);
         }
         else if (official)
         {
@@ -505,5 +487,41 @@ public class RentalActivationFlowTests
         Assert.All(pair, r => Assert.Equal(ReviewStatus.Published, r.Status));
         await reviews.CreateLeaseReviewPairAsync(lease.Id);
         Assert.Equal(2, await db.Reviews.CountAsync(r => r.LeaseId == lease.Id));
+    }
+
+    private static async Task CheckDeliveryAsync(LeasingDbContext db, IConfiguration config, Lease lease, Guid tenant,
+        Guid guarantor, bool guest, byte[] final)
+    {
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(final));
+        Assert.Equal(lease.ContractSignedAt, await SigningReceipt.MatchAsync(db, digest));
+        Assert.Null(await SigningReceipt.MatchAsync(db, new string('0', 64)));
+        var queue = await db.SigningDeliveries.Where(d => d.LeaseId == lease.Id).ToListAsync();
+        Assert.Equal(7, queue.Count);
+        Assert.Equal(4, queue.Count(d => d.Final));
+        var sender = new Mock<IEmailService>();
+        var attempts = 0;
+        sender.Setup(s => s.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<EmailSendOptions>()))
+            .Returns(() => ++attempts == 1 ? Task.FromException(new IOException("test")) : Task.CompletedTask);
+        var delivery = new SigningDeliveryJob(db, sender.Object, config, NullLogger<SigningDeliveryJob>.Instance);
+        await delivery.RetryAsync();
+        var failed = await db.SigningDeliveries.SingleAsync(d => d.LeaseId == lease.Id && d.SentAt == null);
+        failed.RetryAt = DateTime.UtcNow.AddSeconds(-1);
+        await db.SaveChangesAsync();
+        await delivery.RetryAsync();
+        await delivery.RetryAsync();
+        Assert.True(await db.SigningDeliveries.Where(d => d.LeaseId == lease.Id)
+            .AllAsync(d => d.SentAt != null && d.EncryptedEmail == ""));
+        sender.Verify(s => s.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<EmailSendOptions>()), Times.Exactly(8));
+        if (guest)
+            sender.Verify(s => s.SendEmailAsync("guest@example.test", It.IsAny<string>(),
+                It.Is<string>(body => body.Contains("convite pessoal") && body.Contains("/verificar") && !body.Contains("/sign/")),
+                It.IsAny<EmailSendOptions>()), Times.AtLeastOnce);
+        var receipt = await SigningReceipt.CreateAsync(db, lease.Id, tenant);
+        Assert.True(receipt.AsSpan().StartsWith("%PDF"u8));
+        if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
+            File.WriteAllBytes(Path.Combine(render, $"receipt-{guest}.pdf"), receipt);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, Guid.NewGuid()));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, tenant, lease.ApplicationId));
+        if (guest) Assert.NotEmpty(await SigningReceipt.CreateAsync(db, lease.Id, guarantor, lease.ApplicationId));
     }
 }

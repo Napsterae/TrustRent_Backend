@@ -372,6 +372,21 @@ public class SigningProviderService : ISigningProviderService
         }
         else lease.Status = GetPendingUploadStatus(people.First(s => !s.Signed).Role);
 
+        if (_provider is DocumensoSigningProvider)
+        {
+            // Addresses come from the provider snapshot checked against each PIN session.
+            // The final signer receives the completion notice in place of a duplicate alert.
+            for (var index = 0; index < people.Count; index++)
+            {
+                if (!last && people[index] != current) continue;
+                _db.SigningDeliveries.Add(new SigningDelivery
+                {
+                    LeaseId = lease.Id, SignerId = people[index].UserId, Final = last,
+                    EncryptedEmail = TrustRent.Shared.Security.EncryptionHelperV2.Encrypt(evidence[index].Email),
+                    RecordedAt = current.SignedAt.Value, RetryAt = DateTime.UtcNow
+                });
+            }
+        }
         await SaveAsync(lease);
         if (last) await SyncCatalogAsync(lease);
         _logger.LogInformation("Signing step recorded for lease {LeaseId}, role {Role}", lease.Id, current.Role);

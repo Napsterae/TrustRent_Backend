@@ -603,6 +603,8 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsUnique()
                         .HasFilter("\"SignatureRef\" IS NOT NULL");
 
+                    b.HasIndex("SignedFileHash");
+
                     b.HasIndex("LeaseId", "SequenceOrder")
                         .IsUnique();
 
@@ -1265,6 +1267,48 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("Reviews", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.SigningDelivery", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<string>("EncryptedEmail")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("Final")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("RetryAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("SentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("SignerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SentAt", "RetryAt");
+
+                    b.HasIndex("LeaseId", "SignerId", "Final")
+                        .IsUnique();
+
+                    b.ToTable("SigningDeliveries", "leasing");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.StripeAccount", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1548,6 +1592,15 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .WithMany()
                         .HasForeignKey("DeliveryId")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.SigningDelivery", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany()
+                        .HasForeignKey("LeaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.TicketAttachment", b =>

@@ -24,6 +24,7 @@ public class LeasingDbContext : DbContext
     public DbSet<LegalCommunicationLog> LegalCommunicationLogs { get; set; }
     public DbSet<LeaseTerminationRequest> LeaseTerminationRequests { get; set; }
     public DbSet<RentIncreaseRequest> RentIncreaseRequests { get; set; }
+    public DbSet<SigningDelivery> SigningDeliveries { get; set; }
     public DbSet<LeaseSignature> LeaseSignatures { get; set; }
     public DbSet<LeaseTermAcceptance> LeaseTermAcceptances { get; set; }
 
@@ -320,6 +321,16 @@ public class LeasingDbContext : DbContext
             builder.HasIndex(l => l.SentAt);
         });
 
+        modelBuilder.Entity<SigningDelivery>(builder =>
+        {
+            builder.ToTable("SigningDeliveries", "leasing");
+            builder.HasKey(d => d.Id);
+            builder.HasOne<Lease>().WithMany().HasForeignKey(d => d.LeaseId);
+            builder.HasIndex(d => new { d.LeaseId, d.SignerId, d.Final }).IsUnique();
+            builder.HasIndex(d => new { d.SentAt, d.RetryAt });
+            builder.Property(d => d.Attempts).IsConcurrencyToken();
+        });
+
         // ===== LeaseSignature (assinaturas multi-parte) =====
         modelBuilder.Entity<LeaseSignature>(builder =>
         {
@@ -329,6 +340,7 @@ public class LeasingDbContext : DbContext
             builder.Property(s => s.SignatureRef).HasMaxLength(200);
             builder.Property(s => s.SignedFilePath).HasMaxLength(500);
             builder.Property(s => s.SignedFileHash).HasMaxLength(128);
+            builder.HasIndex(s => s.SignedFileHash);
             builder.Property(s => s.CertificateSha256).HasMaxLength(64);
             builder.Property(s => s.SignatureCertSubject).HasMaxLength(500);
             builder.Property(s => s.SigningIp).HasMaxLength(128);
