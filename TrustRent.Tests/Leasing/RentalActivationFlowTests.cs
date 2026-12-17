@@ -271,6 +271,11 @@ public class RentalActivationFlowTests
             Assert.Throws<InvalidOperationException>(() =>
                 ContractEvidence.RequireSameContract(original, final, lease.ExternalSigningRequestId!, emails));
             foreach (var id in people) Assert.Equal(final, await leases.GenerateContractAsync(lease.Id, id));
+            var receipt = await SigningReceipt.CreateAsync(db, lease.Id, tenant);
+            Assert.True(receipt.AsSpan().StartsWith("%PDF"u8));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, Guid.NewGuid()));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, tenant, lease.ApplicationId));
+            if (guest) Assert.NotEmpty(await SigningReceipt.CreateAsync(db, lease.Id, guarantor, lease.ApplicationId));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => leases.GenerateContractAsync(lease.Id, Guid.NewGuid()));
             await File.WriteAllBytesAsync(lease.ContractFilePath!, original);
             await Assert.ThrowsAsync<InvalidOperationException>(() => leases.GenerateContractAsync(lease.Id, tenant));
@@ -336,6 +341,11 @@ public class RentalActivationFlowTests
             Assert.All(lease.Signatures, s => Assert.False(s.SignatureVerified));
             var final = await provider.DownloadSignedDocumentAsync(request!);
             foreach (var id in people) Assert.Equal(final, await leases.GenerateContractAsync(lease.Id, id));
+            var receipt = await SigningReceipt.CreateAsync(db, lease.Id, tenant);
+            Assert.True(receipt.AsSpan().StartsWith("%PDF"u8));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, Guid.NewGuid()));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => SigningReceipt.CreateAsync(db, lease.Id, tenant, lease.ApplicationId));
+            if (guest) Assert.NotEmpty(await SigningReceipt.CreateAsync(db, lease.Id, guarantor, lease.ApplicationId));
         }
         else if (official)
         {

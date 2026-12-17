@@ -78,6 +78,22 @@ public static partial class LeaseEndpoints
             catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
         });
 
+        group.MapGet("/{leaseId:guid}/signing-receipt", async (Guid leaseId, LeasingDbContext db, HttpContext ctx) =>
+            TryGetUserId(ctx.User, out var actor) ? await ReceiptAsync(ctx, db, leaseId, actor) : Results.Unauthorized())
+            .RequireAuthorization();
+        guest.MapGet("/signing-receipt", async (string token, IGuarantorService guarantors, LeasingDbContext db, HttpContext ctx) =>
+        {
+            try
+            {
+                var person = await guarantors.GetByGuestTokenAsync(token);
+                var id = await db.Leases.Where(l => l.ApplicationId == person.ApplicationId && l.GuarantorRecordId == person.Id)
+                    .Select(l => l.Id).SingleOrDefaultAsync();
+                return await ReceiptAsync(ctx, db, id, person.Id, person.ApplicationId);
+            }
+            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+        });
+
         guest.MapGet("/contract", async (string token, IGuarantorService guarantorService, ILeaseService leaseService) =>
         {
             try
@@ -1491,6 +1507,19 @@ public static partial class LeaseEndpoints
         });
 
         app.MapSigningWebhooks();
+    }
+
+    private static async Task<IResult> ReceiptAsync(HttpContext ctx, LeasingDbContext db, Guid leaseId, Guid actor, Guid? guest = null)
+    {
+        ctx.Response.Headers.CacheControl = "private, no-store";
+        try
+        {
+            var pdf = await SigningReceipt.CreateAsync(db, leaseId, actor, guest);
+            return Results.File(pdf, "application/pdf", $"comprovativo-{leaseId}.pdf");
+        }
+        catch (UnauthorizedAccessException) { return Results.NotFound(); }
+        catch (IOException) { return Results.NotFound(); }
+        catch (InvalidOperationException) { return Results.Conflict("O comprovativo ainda não está disponível."); }
     }
 
     public static void MapSigningWebhooks(this WebApplication app)
