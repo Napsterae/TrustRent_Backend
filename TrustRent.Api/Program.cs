@@ -229,7 +229,6 @@ builder.Services.AddScoped<ISystemAuditLogService, TrustRent.Modules.Admin.Servi
 /* LEASING */
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ILeaseService, TrustRent.Modules.Leasing.Services.LeaseService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IContractGenerationService, TrustRent.Modules.Leasing.Services.ContractGenerationService>();
-builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IDigitalSignatureService, TrustRent.Modules.Leasing.Services.DigitalSignatureService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ISignedPdfVerificationService, TrustRent.Modules.Leasing.Services.SignedPdfVerificationService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Repositories.ILeasingUnitOfWork, TrustRent.Modules.Leasing.Repositories.LeasingUnitOfWork>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ITicketService, TrustRent.Modules.Leasing.Services.TicketService>();
@@ -237,6 +236,7 @@ builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IRevie
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IIneCoefficientService, TrustRent.Modules.Leasing.Services.IneCoefficientService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IContractGenerationJob, TrustRent.Modules.Leasing.Jobs.ContractGenerationJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IDailyMaintenanceJob, TrustRent.Modules.Leasing.Jobs.DailyMaintenanceJob>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.RentIncreaseProcessor>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IMonthlyRentCollectionJob, TrustRent.Modules.Leasing.Jobs.MonthlyRentCollectionJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IArrearsService, TrustRent.Modules.Leasing.Services.ArrearsService>();
 builder.Services.AddScoped<DataRetentionJob>();
@@ -249,34 +249,23 @@ builder.Services.AddSingleton<TrustRent.Modules.Leasing.Contracts.Interfaces.ISi
 {
     var config = sp.GetRequiredService<IConfiguration>();
 
-    if (esigProvider == "Documenso")
-    {
-        var documensoLogger = sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<TrustRent.Modules.Leasing.Services.DocumensoSigningProvider>>();
-        return new TrustRent.Modules.Leasing.Services.DocumensoSigningProvider(
-            config["ElectronicSignature:Documenso:BaseUrl"]!,
-            config["ElectronicSignature:Documenso:ApiKey"]!,
-            documensoLogger);
-    }
-
-    if (esigProvider == "DocuSeal")
-    {
-        var httpClientFactory = sp.GetRequiredService<IHttpClientFactory>();
-        var logger = sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<TrustRent.Modules.Leasing.Services.DocuSealSigningProvider>>();
-        return new TrustRent.Modules.Leasing.Services.DocuSealSigningProvider(
-            config["ElectronicSignature:DocuSeal:BaseUrl"]!,
-            config["ElectronicSignature:DocuSeal:ApiKey"]!,
-            config.GetValue<bool>("ElectronicSignature:DocuSeal:QesEnabled"),
-            httpClientFactory.CreateClient(),
-            logger);
-    }
-
-    throw new InvalidOperationException($"Unknown signing provider: {esigProvider}");
+    if (esigProvider != "Documenso")
+        throw new InvalidOperationException("ElectronicSignature:Provider must be Documenso.");
+    var logger = sp.GetRequiredService<ILogger<TrustRent.Modules.Leasing.Services.DocumensoSigningProvider>>();
+    return new TrustRent.Modules.Leasing.Services.DocumensoSigningProvider(
+        config["ElectronicSignature:Documenso:BaseUrl"]!,
+        config["ElectronicSignature:Documenso:ApiKey"]!,
+        logger, returnOrigin: config["ElectronicSignature:Documenso:ReturnOrigin"],
+        expiryDays: config.GetValue("ElectronicSignature:Documenso:ExpiryDays", 7));
 });
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.ISigningProviderService, TrustRent.Modules.Leasing.Services.SigningProviderService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.DocumentSigningPinService>();
 
 /* STRIPE / PAYMENTS */
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IStripeAccountService, TrustRent.Modules.Leasing.Services.StripeAccountService>();
+builder.Services.AddScoped<TrustRent.Api.Services.ActivationRecoveryJob>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.ManagementEmailJob>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.SigningDeliveryJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IStripePaymentService, TrustRent.Modules.Leasing.Services.StripePaymentService>();
 builder.Services.AddScoped<ILeaseActivationService, CatalogLeaseActivationService>();
 
@@ -451,6 +440,10 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0
             });
     });
+
+    options.AddPolicy("verify-document", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 
     options.AddPolicy("auth", httpContext =>
         RateLimitPartition.GetFixedWindowLimiter(
@@ -850,6 +843,13 @@ if (migrateOnly)
 }
 
 // Register Hangfire recurring jobs
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Api.Services.ActivationRecoveryJob>(
+    "recover-management-activation", job => job.ExecuteAsync(), "*/5 * * * *");
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.ManagementEmailJob>(
+    "management-receipts", job => job.RetryAsync(), Cron.Minutely());
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.SigningDeliveryJob>(
+    "signing-deliveries", job => job.RetryAsync(), Cron.Minutely());
+
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.IDailyMaintenanceJob>(
     "daily-maintenance",
     job => job.ExecuteAsync(),

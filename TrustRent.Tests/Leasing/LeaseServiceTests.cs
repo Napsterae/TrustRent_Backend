@@ -18,8 +18,6 @@ public class LeaseServiceTests
     private readonly Mock<ICatalogAccessService> _catalogAccessMock;
     private readonly Mock<INotificationService> _notificationMock;
     private readonly Mock<IContractGenerationService> _contractGenMock;
-    private readonly Mock<IDigitalSignatureService> _digitalSigMock;
-    private readonly Mock<ISignedPdfVerificationService> _pdfVerifyMock;
     private readonly Mock<IUserService> _userServiceMock;
     private readonly Mock<ICommunicationContentService> _communicationContentMock;
     private readonly Mock<IEmailService> _emailMock;
@@ -30,8 +28,6 @@ public class LeaseServiceTests
         _catalogAccessMock = new Mock<ICatalogAccessService>();
         _notificationMock = new Mock<INotificationService>();
         _contractGenMock = new Mock<IContractGenerationService>();
-        _digitalSigMock = new Mock<IDigitalSignatureService>();
-        _pdfVerifyMock = new Mock<ISignedPdfVerificationService>();
         _userServiceMock = new Mock<IUserService>();
         _communicationContentMock = new Mock<ICommunicationContentService>();
         _emailMock = new Mock<IEmailService>();
@@ -50,8 +46,6 @@ public class LeaseServiceTests
             _catalogAccessMock.Object,
             _notificationMock.Object,
             _contractGenMock.Object,
-            _digitalSigMock.Object,
-            _pdfVerifyMock.Object,
             _userServiceMock.Object,
             _communicationContentMock.Object,
             _emailMock.Object,
@@ -212,7 +206,7 @@ public class LeaseServiceTests
     }
 
     [Fact]
-    public async Task GetSignatureStatusAsync_LegacyLeaseWithoutSignatureRows_UsesAcceptedTermsForExtraPartiesAndSynthesizesRequiredCount()
+    public async Task GetSignatureStatusAsync_LegacyLeaseWithoutSignatureRows_KeepsConfirmationsSeparateAndSynthesizesRequiredCount()
     {
         var (service, context) = CreateService();
         var tenantId = Guid.NewGuid();
@@ -238,9 +232,9 @@ public class LeaseServiceTests
 
         Assert.NotNull(result);
         Assert.Equal(3, result!.RequiredSignaturesCount);
-        Assert.Equal(1, result.SignedCount);
+        Assert.Equal(0, result.SignedCount);
         Assert.Equal(new[] { "Landlord", "Tenant", "CoTenant" }, result.Signatories.Select(s => s.Role).ToArray());
-        Assert.True(result.Signatories[2].Signed);
+        Assert.False(result.Signatories[2].Signed);
         Assert.NotNull(result.Signatories[2].AcceptedTermsAt);
 
         context.Dispose();
@@ -254,6 +248,7 @@ public class LeaseServiceTests
         var landlordId = Guid.NewGuid();
 
         var lease = CreateTestLease(tenantId: tenantId, landlordId: landlordId, status: LeaseStatus.AwaitingSignatures);
+        lease.ContractType = "Official";
         lease.RequiredSignaturesCount = 2;
         lease.Signatures.Add(new LeaseSignature
         {
@@ -316,14 +311,17 @@ public class LeaseServiceTests
         context.Dispose();
     }
 
-    [Fact]
-    public async Task ConfirmLeaseStartDateAsync_InformalLease_NotifiesCurrentSignerWhenAcceptanceFlowStarts()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfirmLeaseStartDateAsync_InformalLease_NotifiesCurrentSignerWhenAcceptanceFlowStarts(bool requiresActivation)
     {
         var (service, context) = CreateService();
         var landlordId = Guid.NewGuid();
         var tenantId = Guid.NewGuid();
         var lease = CreateTestLease(tenantId: tenantId, landlordId: landlordId, status: LeaseStatus.Pending);
         lease.ContractType = "Informal";
+        lease.RequiresServiceActivation = requiresActivation;
         lease.RentDeclarationId = Guid.NewGuid();
         lease.Signatures.Add(new LeaseSignature
         {
@@ -368,8 +366,20 @@ public class LeaseServiceTests
             StartDate = DateTime.UtcNow.AddDays(15)
         });
 
+        if (requiresActivation)
+        {
+            Assert.Equal(LeaseStatus.AwaitingServiceActivation.ToString(), result.Status);
+            Assert.Null(result.AgreementText);
+            lease.ServiceIntentId = "pi_activation";
+            lease.ServiceTermsVersion = ServicePricing.Version;
+            lease.ServiceAcceptedAt = DateTime.UtcNow;
+            await context.SaveChangesAsync();
+            result = await service.CompleteServiceActivationAsync(lease.Id, "pi_activation");
+        }
         Assert.Equal(LeaseStatus.AwaitingSignatures.ToString(), result.Status);
         Assert.Contains("não substitui o contrato", result.AgreementText);
+        Assert.Contains("Encerrar a gestão não termina o arrendamento", result.AgreementText);
+        Assert.DoesNotContain("taxa de ativação", result.AgreementText);
         Assert.DoesNotContain(TrustRent.Shared.Contracts.DTOs.RentalDeclaration.Clause, result.AgreementText);
         await Assert.ThrowsAsync<ArgumentException>(() => service.AcceptLeaseTermsAsync(lease.Id, landlordId,
             new AcceptLeaseTermsDto { AcceptTerms = true, AcceptedDocumentHash = "stale" }));
@@ -383,7 +393,7 @@ public class LeaseServiceTests
             landlordId,
             "lease",
             It.IsAny<string>(),
-            lease.Id), Times.Once);
+            lease.Id), Times.Exactly(requiresActivation ? 2 : 1));
         _notificationMock.Verify(n => n.SendNotificationAsync(
             tenantId,
             "lease",
@@ -408,80 +418,16 @@ public class LeaseServiceTests
     }
 
     [Fact]
-    public async Task ConfirmSignatureAsync_NotifiesOnlyNextPendingSigner()
+    public void RetiredProvidersCannotRequestASigningPin()
     {
-        var (service, context) = CreateService();
-        var landlordId = Guid.NewGuid();
-        var tenantId = Guid.NewGuid();
-        var coTenantId = Guid.NewGuid();
-        var guarantorId = Guid.NewGuid();
-
-        var lease = CreateTestLease(tenantId: tenantId, landlordId: landlordId, status: LeaseStatus.AwaitingSignatures);
+        var lease = CreateTestLease(status: LeaseStatus.PendingLandlordSignature);
         lease.ContractType = "Official";
-        lease.CoTenantId = coTenantId;
-        lease.GuarantorUserId = guarantorId;
-        lease.LandlordSigned = true;
-        lease.LandlordSignedAt = DateTime.UtcNow.AddMinutes(-30);
-        lease.Signatures.Add(new LeaseSignature
-        {
-            Id = Guid.NewGuid(),
-            LeaseId = lease.Id,
-            UserId = landlordId,
-            Role = LeaseSignatoryRole.Landlord,
-            SequenceOrder = 1,
-            Signed = true,
-            SignedAt = DateTime.UtcNow.AddMinutes(-30),
-            SignatureVerified = true,
-        });
-        lease.Signatures.Add(new LeaseSignature
-        {
-            Id = Guid.NewGuid(),
-            LeaseId = lease.Id,
-            UserId = tenantId,
-            Role = LeaseSignatoryRole.Tenant,
-            SequenceOrder = 2,
-        });
-        lease.Signatures.Add(new LeaseSignature
-        {
-            Id = Guid.NewGuid(),
-            LeaseId = lease.Id,
-            UserId = coTenantId,
-            Role = LeaseSignatoryRole.CoTenant,
-            SequenceOrder = 3,
-        });
-        lease.Signatures.Add(new LeaseSignature
-        {
-            Id = Guid.NewGuid(),
-            LeaseId = lease.Id,
-            UserId = guarantorId,
-            Role = LeaseSignatoryRole.Guarantor,
-            SequenceOrder = 4,
-        });
-        context.Leases.Add(lease);
-        await context.SaveChangesAsync();
-
-        _digitalSigMock.Setup(d => d.VerifyCmdSignatureAsync("tx-1", "123456"))
-            .ReturnsAsync(new CmdSignatureConfirmResult(true, "sig-ref"));
-
-        var result = await service.ConfirmSignatureAsync(lease.Id, tenantId, new ConfirmLeaseSignatureDto
-        {
-            TransactionId = "tx-1",
-            OtpCode = "123456"
-        });
-
-        Assert.Equal(LeaseStatus.AwaitingSignatures.ToString(), result.Status);
-        _notificationMock.Verify(n => n.SendNotificationAsync(
-            coTenantId,
-            "lease",
-            It.Is<string>(message => message.Contains("É a tua vez de assinar")),
-            lease.Id), Times.Once);
-        _notificationMock.Verify(n => n.SendNotificationAsync(
-            guarantorId,
-            "lease",
-            It.IsAny<string>(),
-            lease.Id), Times.Never);
-
-        context.Dispose();
+        lease.Signatures.Add(new() { UserId = lease.LandlordId, Role = LeaseSignatoryRole.Landlord, SequenceOrder = 1 });
+        Assert.False(SigningProviderService.CanRequestPin(lease, lease.LandlordId));
+        lease.SignatureProvider = "DocuSeal";
+        Assert.False(SigningProviderService.CanRequestPin(lease, lease.LandlordId));
+        lease.SignatureProvider = "Documenso";
+        Assert.True(SigningProviderService.CanRequestPin(lease, lease.LandlordId));
     }
 
     // --- GetLeasesForTenantAsync ---
@@ -518,6 +464,74 @@ public class LeaseServiceTests
         Assert.Empty(result);
 
         context.Dispose();
+    }
+
+    [Theory]
+    [InlineData(LeaseStatus.Active)]
+    [InlineData(LeaseStatus.AwaitingSignatures)]
+    [InlineData(LeaseStatus.Expired)]
+    public async Task Withdrawal_IsPrivateAndIdempotent_PreservesLeaseAndRetriesFailedReceipt(LeaseStatus status)
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var lease = CreateTestLease(status: status);
+        var end = lease.EndDate;
+        db.Add(lease);
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.WithdrawManagementAsync(lease.Id, lease.LandlordId));
+        lease.RequiresServiceActivation = true;
+        lease.ServiceAcceptedAt = lease.ServicePaidAt = DateTime.UtcNow.AddDays(-30);
+        await db.SaveChangesAsync();
+        _userServiceMock.Setup(u => u.GetProfileAsync(lease.LandlordId)).ReturnsAsync(
+            new TrustRent.Modules.Identity.Models.User { Id = lease.LandlordId, Email = "owner@example.test" });
+        _emailMock.SetupSequence(m => m.SendEmailAsync("owner@example.test", It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<EmailSendOptions>())).ThrowsAsync(new IOException()).Returns(Task.CompletedTask);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.WithdrawManagementAsync(lease.Id, lease.TenantId));
+        var receipt = await service.WithdrawManagementAsync(lease.Id, lease.LandlordId);
+        Assert.Null(receipt.SentAt);
+        Assert.Equal(receipt, await service.WithdrawManagementAsync(lease.Id, lease.LandlordId));
+        Assert.Equal(status == LeaseStatus.Expired ? status : LeaseStatus.ManagementEnded, lease.Status);
+        Assert.Equal(end, lease.EndDate);
+        Assert.NotNull(lease.ServicePaidAt);
+        var document = await db.ManagementDocuments.SingleAsync();
+        document.RetryAt = DateTime.UtcNow.AddMinutes(-1);
+        await db.SaveChangesAsync();
+        var job = new TrustRent.Modules.Leasing.Jobs.ManagementEmailJob(db, _userServiceMock.Object,
+            _emailMock.Object, Microsoft.Extensions.Logging.Abstractions.NullLogger<TrustRent.Modules.Leasing.Jobs.ManagementEmailJob>.Instance);
+        await job.RetryAsync();
+        await job.RetryAsync();
+        Assert.NotNull(document.SentAt);
+        Assert.Equal(2, document.Attempts);
+        Assert.Equal(receipt.Hash, ManagementDocument.Digest(document.Body));
+        Assert.Empty(db.Payments);
+        _catalogAccessMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task EndManagement_LandlordOnly_RetainsLeaseAndHistory_NotifiesBothTenantsOnce()
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var lease = CreateTestLease(status: LeaseStatus.Active);
+        lease.CoTenantId = Guid.NewGuid();
+        lease.ServicePaidAt = DateTime.UtcNow;
+        var end = lease.EndDate;
+        db.Add(lease);
+        await db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.EndManagementAsync(lease.Id, lease.TenantId));
+        await service.EndManagementAsync(lease.Id, lease.LandlordId);
+        await service.EndManagementAsync(lease.Id, lease.LandlordId);
+        Assert.Equal(LeaseStatus.ManagementEnded, lease.Status);
+        Assert.Equal(end, lease.EndDate);
+        Assert.NotNull(lease.ManagementEndedAt);
+        Assert.NotNull(lease.ServicePaidAt);
+        Assert.Equal("ManagementEnded", Assert.Single(lease.History).Action);
+        Assert.NotNull(await service.GetLeaseByIdAsync(lease.Id, lease.TenantId));
+        Assert.Throws<InvalidOperationException>(() => LeaseValidator.ValidateCancel(lease, lease.LandlordId));
+        foreach (var actor in new[] { lease.TenantId, lease.CoTenantId.Value })
+            _notificationMock.Verify(n => n.SendNotificationAsync(actor, "lease", It.IsAny<string>(), lease.Id), Times.Once);
+        _catalogAccessMock.VerifyNoOtherCalls();
     }
 
     // --- CancelLeaseAsync ---
@@ -768,8 +782,23 @@ public class LeaseServiceTests
         });
 
         Assert.Equal("Official", result.ContractType);
+        Assert.True((await context.Leases.FindAsync(result.Id))!.AdvanceAtStart);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ConfirmLeaseStartDateAsync(result.Id, landlordId,
+            new ConfirmLeaseStartDateDto { StartDate = result.StartDate }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ConfirmLeaseStartDateAsync(result.Id, appCtx.TenantId,
+            new ConfirmLeaseStartDateDto { StartDate = result.StartDate.AddDays(1) }));
         var confirmed = await service.ConfirmLeaseStartDateAsync(result.Id, appCtx.TenantId,
             new ConfirmLeaseStartDateDto { StartDate = DateTime.UtcNow.AddDays(10) });
+        Assert.Equal("AwaitingServiceActivation", confirmed.Status);
+        _bgJobsMock.Verify(j => j.Create(It.IsAny<Hangfire.Common.Job>(), It.IsAny<Hangfire.States.IState>()), Times.Never);
+        var saved = await context.Leases.FindAsync(result.Id);
+        saved!.ServiceIntentId = "pi_platform";
+        saved.ServiceTermsVersion = ServicePricing.VersionFor(saved);
+        saved.ServiceAcceptedAt = DateTime.UtcNow;
+        await context.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CompleteServiceActivationAsync(result.Id, "wrong"));
+        confirmed = await service.CompleteServiceActivationAsync(result.Id, "pi_platform");
+        await service.CompleteServiceActivationAsync(result.Id, "pi_platform");
         Assert.Equal("GeneratingContract", confirmed.Status);
         Assert.Null(confirmed.AgreementText);
         _bgJobsMock.Verify(j => j.Create(It.Is<Hangfire.Common.Job>(job =>
@@ -1061,8 +1090,9 @@ public class LeaseServiceTests
         var appId = Guid.NewGuid();
         var landlordId = Guid.NewGuid();
 
-        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId))
-            .ReturnsAsync(CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, durationMonths: 6, leaseRegime: LeaseRegime.NonPermanentHousing));
+        var application = CreateValidAppContext(appId, Guid.NewGuid(), Guid.NewGuid(), landlordId, durationMonths: 6, leaseRegime: LeaseRegime.NonPermanentHousing);
+        application.NonPermanentReason = "Formação profissional";
+        _catalogAccessMock.Setup(c => c.GetApplicationContextAsync(appId)).ReturnsAsync(application);
 
         var result = await service.InitiateLeaseProcedureAsync(appId, landlordId, new InitiateLeaseProcedureDto
         {
@@ -1091,8 +1121,12 @@ public class LeaseServiceTests
         var dto = new InitiateLeaseProcedureDto { ProposedStartDate = DateTime.UtcNow.AddDays(10) };
         await Assert.ThrowsAsync<ArgumentException>(() =>
             service.InitiateLeaseProcedureAsync(application.Id, application.LandlordId, dto));
+        application.NonPermanentReason = "Férias ou lazer";
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.InitiateLeaseProcedureAsync(application.Id, application.LandlordId, dto));
         application.NonPermanentReason = "Formação académica";
         var lease = await service.InitiateLeaseProcedureAsync(application.Id, application.LandlordId, dto);
+        Assert.Equal(application.NonPermanentReason, lease.TemporaryPurpose);
         Assert.False(lease.AllowsRenewal);
         context.Dispose();
     }

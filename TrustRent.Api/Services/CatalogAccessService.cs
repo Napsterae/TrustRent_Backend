@@ -73,12 +73,17 @@ public class CatalogAccessService : ICatalogAccessService
                 EnergyClass = a.Property.EnergyClass,
                 PropertyTitle = a.Property.Title,
                 CoTenantUserId = a.CoTenantUserId,
-                GuarantorRecordId = a.GuarantorId,
-                GuarantorUserId = a.Guarantors
+                GuarantorRecordId = a.GuarantorRequirementStatus == GuarantorRequirementStatus.Approved
+                    ? a.GuarantorId : null,
+                GuarantorGuestAddress = a.Guarantors
+                    .Where(g => g.Id == a.GuarantorId && g.InviteStatus == GuarantorInviteStatus.Accepted)
+                    .Select(g => g.GuestAddress == null ? null : g.GuestAddress + " " + g.GuestPostalCode)
+                    .FirstOrDefault(),
+                GuarantorUserId = a.GuarantorRequirementStatus != GuarantorRequirementStatus.Approved ? null : a.Guarantors
                     .Where(g => g.Id == a.GuarantorId && g.InviteStatus == TrustRent.Shared.Models.GuarantorInviteStatus.Accepted)
                     .Select(g => (Guid?)g.UserId)
                     .FirstOrDefault(),
-                GuarantorGuestEmail = a.Guarantors
+                GuarantorGuestEmail = a.GuarantorRequirementStatus != GuarantorRequirementStatus.Approved ? null : a.Guarantors
                     .Where(g => g.Id == a.GuarantorId && g.InviteStatus == TrustRent.Shared.Models.GuarantorInviteStatus.Accepted)
                     .Select(g => g.GuestEmail)
                     .FirstOrDefault(),
@@ -86,7 +91,7 @@ public class CatalogAccessService : ICatalogAccessService
                     .Where(g => g.Id == a.GuarantorId && g.InviteStatus == TrustRent.Shared.Models.GuarantorInviteStatus.Accepted)
                     .Select(g => g.GuestName)
                     .FirstOrDefault(),
-                GuarantorGuestAccessToken = a.Guarantors
+                GuarantorGuestAccessToken = a.GuarantorRequirementStatus != GuarantorRequirementStatus.Approved ? null : a.Guarantors
                     .Where(g => g.Id == a.GuarantorId && g.InviteStatus == TrustRent.Shared.Models.GuarantorInviteStatus.Accepted)
                     .Select(g => g.GuestAccessToken)
                     .FirstOrDefault()
@@ -125,6 +130,10 @@ public class CatalogAccessService : ICatalogAccessService
 
         if (application == null) return;
 
+        // A redelivery can repair a missed transition, but must never rewind a terminal application.
+        if (newStatus == (int)ApplicationStatus.AwaitingPayment &&
+            application.Status != ApplicationStatus.ContractPendingSignature)
+            return;
         application.Status = (ApplicationStatus)newStatus;
         application.UpdatedAt = DateTime.UtcNow;
         application.History.Add(new ApplicationHistory
@@ -201,10 +210,46 @@ public class CatalogAccessService : ICatalogAccessService
         }
     }
 
+    public async Task<bool> ReleaseAfterHandoverAsync(Guid applicationId, Guid leaseId, Guid propertyId, Guid landlordId, Guid tenantId)
+    {
+        var application = await _catalogDb.Applications.Include(a => a.Property).Include(a => a.History)
+            .SingleOrDefaultAsync(a => a.Id == applicationId && a.TenantId == tenantId &&
+                a.PropertyId == propertyId && a.Property != null && a.Property.LandlordId == landlordId &&
+                a.Status == ApplicationStatus.LeaseActive && (a.LeaseId == null || a.LeaseId == leaseId));
+        if (application?.Property == null) return false;
+
+        // The catalog commit can succeed before the leasing acknowledgement. A replay must
+        // never clear a later occupancy, even when the new tenant is the same person.
+        var receipt = application.History.FirstOrDefault(h => h.Action == "PropertyReturned");
+        if (receipt != null) return receipt.EventData == leaseId.ToString();
+        var property = application.Property;
+        if (property.TenantId != tenantId || await _catalogDb.Applications.AnyAsync(a =>
+                a.Id != applicationId && a.PropertyId == propertyId &&
+                (a.Status == ApplicationStatus.Accepted || a.Status == ApplicationStatus.LeaseStartDateProposed ||
+                 a.Status == ApplicationStatus.LeaseStartDateConfirmed || a.Status == ApplicationStatus.GeneratingContract ||
+                 a.Status == ApplicationStatus.ContractPendingSignature || a.Status == ApplicationStatus.AwaitingPayment ||
+                 a.Status == ApplicationStatus.LeaseActive && a.CreatedAt >= application.CreatedAt)))
+            return false;
+
+        property.TenantId = null;
+        property.IsPublic = false;
+        property.RentDeclarationId = null;
+        property.UpdatedAt = DateTime.UtcNow;
+        application.History.Add(new ApplicationHistory
+        {
+            ApplicationId = applicationId, ActorId = landlordId, Action = "PropertyReturned",
+            EventData = leaseId.ToString(), Message = "Entrega confirmada. O anúncio permanece privado até nova publicação."
+        });
+        await _catalogDb.SaveChangesAsync();
+        return true;
+    }
+
     public async Task SetPropertyTenantAsync(Guid propertyId, Guid tenantId)
     {
         var property = await _catalogDb.Properties.FindAsync(propertyId);
-        if (property == null) return;
+        if (property == null || property.TenantId.HasValue && property.TenantId != tenantId)
+            throw new InvalidOperationException("O imóvel já não está disponível para este arrendamento.");
+        if (property.TenantId == tenantId && !property.IsPublic) return;
 
         property.TenantId = tenantId;
         property.IsPublic = false;
@@ -218,8 +263,11 @@ public class CatalogAccessService : ICatalogAccessService
         var otherApplications = await _catalogDb.Applications
             .Where(a => a.PropertyId == propertyId
                      && a.Id != excludeApplicationId
-                     && a.Status != ApplicationStatus.Rejected
-                     && a.Status != ApplicationStatus.LeaseActive)
+                     && a.LeaseId == null
+                     && (a.Status == ApplicationStatus.Pending || a.Status == ApplicationStatus.VisitAccepted ||
+                         a.Status == ApplicationStatus.VisitCounterProposed || a.Status == ApplicationStatus.InterestConfirmed ||
+                         a.Status == ApplicationStatus.IncomeValidationRequested || a.Status == ApplicationStatus.GuarantorRequested ||
+                         a.Status == ApplicationStatus.GuarantorReview || a.Status == ApplicationStatus.GuarantorRejected))
             .ToListAsync();
 
         foreach (var other in otherApplications)

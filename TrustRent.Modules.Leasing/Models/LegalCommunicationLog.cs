@@ -45,6 +45,7 @@ public class LegalCommunicationLog
 
     /// <summary>ID do pedido de terminação associado, se aplicável.</summary>
     public Guid? TerminationRequestId { get; set; }
+    public Guid? RentIncreaseRequestId { get; set; }
 
     /// <summary>Se foi também enviado por email.</summary>
     public bool EmailSent { get; set; } = false;

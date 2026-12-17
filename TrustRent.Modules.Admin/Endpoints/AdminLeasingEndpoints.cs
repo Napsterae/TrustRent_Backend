@@ -14,6 +14,7 @@ using TrustRent.Modules.Admin.Contracts;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Admin.Models;
 using TrustRent.Modules.Catalog.Contracts.Database;
+using TrustRent.Modules.Communications.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
@@ -31,13 +32,42 @@ public static class AdminLeasingEndpoints
     private static Guid GetAdminId(HttpContext ctx) =>
         Guid.Parse(ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? ctx.User.FindFirst("sub")!.Value);
 
+    public record AdvanceSettings(int Revision, bool? PermanentAtStart, bool? TemporaryAtStart, string? Reason, int? HandoverDays = null);
     public record TerminateLeaseRequest(string Reason);
     public record ReasonRequest(string? Reason);
-    public record RefundRequest(decimal Amount, string Reason);
-    public record ManualChargeRequest(string LeaseId, decimal Amount, string Reason);
 
     public static void MapAdminLeasingEndpoints(this IEndpointRouteBuilder app)
     {
+        var billing = app.MapGroup("/api/admin/rent-billing");
+        billing.MapGet("/", async (LeasingDbContext db) =>
+        {
+            var rule = await db.AdvanceRentPolicies.AsNoTracking().SingleAsync(p => p.Id == 1);
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.UpdatedAt });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
+
+        billing.MapPut("/", async (AdvanceSettings input, LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        {
+            if (input.PermanentAtStart == null || input.TemporaryAtStart == null ||
+                string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Length > 500)
+                return Results.BadRequest(new { error = "Indica os dois regimes e o motivo da alteração." });
+            var rule = await db.AdvanceRentPolicies.SingleAsync(p => p.Id == 1);
+            if (rule.Revision != input.Revision) return Results.Conflict();
+            var before = JsonSerializer.Serialize(rule);
+            if (input.HandoverDays is < 1 or > 90)
+                return Results.BadRequest(new { error = "Indica entre 1 e 90 dias para o registo da entrega." });
+            rule.HandoverDays = input.HandoverDays ?? rule.HandoverDays;
+            rule.PermanentAtStart = input.PermanentAtStart.Value;
+            rule.TemporaryAtStart = input.TemporaryAtStart.Value;
+            rule.UpdatedAt = DateTime.UtcNow;
+            rule.UpdatedBy = GetAdminId(ctx);
+            rule.Revision++;
+            try { await db.SaveChangesAsync(); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
+            await audit.WriteAsync(GetAdminId(ctx), "settings.advance_rent", "AdvanceRentPolicy", "1",
+                before, JsonSerializer.Serialize(rule), input.Reason.Trim(), ctx);
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.UpdatedAt });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
+
         // ===== Applications =====
         var apps = app.MapGroup("/api/admin/applications");
 
@@ -79,26 +109,32 @@ public static class AdminLeasingEndpoints
         // ===== Leases =====
         var leases = app.MapGroup("/api/admin/leases");
 
-        leases.MapGet("/", async ([FromQuery] Guid? partyId, [FromQuery] int page, [FromQuery] int pageSize, LeasingDbContext db) =>
+        leases.MapGet("/", async ([FromQuery] Guid? partyId, [FromQuery] bool? withdrawals, [FromQuery] int page, [FromQuery] int pageSize, LeasingDbContext db) =>
         {
             page = page < 1 ? 1 : page;
             pageSize = pageSize < 1 ? 25 : (pageSize > 200 ? 200 : pageSize);
             var query = db.Leases.AsNoTracking().AsQueryable();
+            var pending = db.ManagementDocuments.Where(d => d.Kind == ManagementDocument.Withdrawal && d.ReviewedAt == null);
+            if (withdrawals == true)
+                query = query.Where(l => pending.Any(d => d.LeaseId == l.Id));
             if (partyId.HasValue)
                 query = query.Where(l => l.TenantId == partyId.Value
                     || l.LandlordId == partyId.Value
                     || l.CoTenantId == partyId.Value
                     || l.GuarantorUserId == partyId.Value);
             var total = await query.CountAsync();
-            var items = await query.OrderByDescending(l => l.StartDate)
+            var items = await query.OrderBy(l => pending.Where(d => d.LeaseId == l.Id).Select(d => (DateTime?)d.RecordedAt).FirstOrDefault() ?? DateTime.MaxValue)
+                .ThenByDescending(l => l.StartDate).ThenBy(l => l.Id)
                 .Skip((page - 1) * pageSize).Take(pageSize)
-                .Select(l => new { l.Id, l.PropertyId, l.TenantId, l.LandlordId, l.StartDate, l.EndDate, l.MonthlyRent, l.ContractType, l.IsRegisteredWithTaxAuthority })
+                .Select(l => new { l.Id, l.PropertyId, l.TenantId, l.LandlordId, l.StartDate, l.EndDate, l.MonthlyRent, l.ContractType, l.IsRegisteredWithTaxAuthority,
+                    WithdrawalAt = pending.Where(d => d.LeaseId == l.Id).Select(d => (DateTime?)d.RecordedAt).FirstOrDefault() })
                 .ToListAsync();
             return Results.Ok(new { items, page, pageSize, totalCount = total });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead));
 
-        leases.MapGet("/{id:guid}", async (Guid id, LeasingDbContext db) =>
+        leases.MapGet("/{id:guid}", async (Guid id, LeasingDbContext db, HttpResponse response) =>
         {
+            response.Headers.CacheControl = "private, no-store";
             var l = await db.Leases
                 .AsNoTracking()
                 .Where(x => x.Id == id)
@@ -110,13 +146,36 @@ public static class AdminLeasingEndpoints
                     x.LandlordId,
                     x.ApplicationId,
                     x.CoTenantId,
-                    x.GuarantorUserId,
+                    x.GuarantorUserId, x.GuarantorRecordId, x.GuaranteeLimit, x.GuaranteeThrough,
                     x.RequiredSignaturesCount,
+                    x.SignatureProvider,
+                    x.ProviderSealCheckedAt,
+                    EmbeddedStarted = x.ExternalSigningRequestId != null,
                     x.StartDate,
                     x.EndDate,
                     x.MonthlyRent,
                     x.Deposit,
                     x.ContractType,
+                    x.AdvanceAtStart, x.AdvanceRentMonths, x.DurationMonths, x.LeaseRegime,
+                    x.TemporaryPurpose, x.ExtensionRequestedBy, x.LandlordHandoverAt, x.TenantHandoverAt,
+                    x.CoTenantHandoverAt, x.PropertyReleasedAt,
+                    x.HandoverDays, x.HandoverDueOn, x.HandoverPausedOn, x.HandoverAssumedAt,
+                    ActivationPrice = TrustRent.Modules.Leasing.Services.ServicePricing.Activation(x.DurationMonths,
+                        x.AdvanceAtStart.HasValue && x.ServiceTermsVersion != TrustRent.Modules.Leasing.Services.ServicePricing.Version &&
+                        x.LeaseRegime != LeaseRegime.OpenEnded, x.AdvanceRentMonths),
+                    ManagementDocuments = db.ManagementDocuments.Where(d => d.LeaseId == x.Id)
+                        .OrderBy(d => d.RecordedAt).Select(d => new
+                        {
+                            d.Kind, d.LandlordId, d.RecordedAt, d.Body, d.Hash, d.SentAt, d.Attempts,
+                            d.ReviewedAt, d.ReviewedBy, d.ReviewReference
+                        }).ToList(),
+                    x.RequiresServiceActivation, x.ServiceTermsVersion, x.ServiceAcceptedAt, x.ServicePaidAt, x.ManagementEndedAt,
+                    ActivationCreditReserved = db.Payments.Where(p => p.LeaseId == x.Id && p.Type == PaymentType.MonthlyRent &&
+                        (p.Status == PaymentStatus.Processing || p.Status == PaymentStatus.Pending))
+                        .Sum(p => (decimal?)p.ActivationDiscount) ?? 0m,
+                    ActivationCreditUsed = db.Payments.Where(p => p.LeaseId == x.Id && p.Type == PaymentType.MonthlyRent &&
+                        (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded))
+                        .Sum(p => (decimal?)p.ActivationDiscount) ?? 0m,
                     x.IsRegisteredWithTaxAuthority,
                     x.TaxRegistrationDate,
                     x.TaxRegistrationReference,
@@ -126,6 +185,36 @@ public static class AdminLeasingEndpoints
                     x.TenantSignatureVerified,
                     Status = x.Status.ToString(),
                     x.CreatedAt,
+                    Disputes = x.Disputes.OrderByDescending(d => d.OpenedAt)
+                        .Select(d => new { d.Id, d.Kind, d.IssueReason, d.DisputedAmount, d.OpenedAt, d.HoldFrom, d.Proposal, d.ReferredAt,
+                            d.Resolution, d.ResolvedAt }).ToList(),
+                    RenewalDecisions = db.LeaseRenewalNotifications.Where(n => n.LeaseId == x.Id)
+                        .OrderByDescending(n => n.NotifiedAt)
+                        .Select(n => new { n.Id, n.TermEnd, n.Outcome, n.DisputedAt, n.Processed,
+                            n.LandlordResponse, n.TenantResponse }).ToList(),
+                    TerminationDecisions = db.LeaseTerminationRequests.Where(r => r.LeaseId == x.Id)
+                        .OrderByDescending(r => r.RequestedAt)
+                        .Select(r => new { r.Id, r.Status, r.TerminationType, r.ProposedTerminationDate,
+                            r.DisputedAt, r.CureDeadline }).ToList(),
+                    RentIncreases = db.RentIncreaseRequests.Where(r => r.LeaseId == x.Id)
+                        .OrderByDescending(r => r.RequestedAt)
+                        .Select(r => new
+                        {
+                            r.Id, r.Status, r.CurrentRent, r.ProposedRent, r.RequestedAt, r.ReviewReason,
+                            EffectiveDate = r.Status == "Scheduled" || r.Applied ? (DateTime?)r.EffectiveDate : null,
+                            ContestationDeadline = r.Status == "Scheduled" ? (DateTime?)r.ContestationDeadline : null
+                        }).ToList(),
+                    NoticeDeliveries = db.NoticeDeliveries.Where(d => d.Communication.LeaseId == x.Id)
+                        .OrderByDescending(d => d.RecordedAt)
+                        .Select(d => new
+                        {
+                            d.CommunicationId, d.Communication.CommunicationType, d.Revision, d.RecordedAt,
+                            d.ServedOn, SenderRole = d.ActorId == x.LandlordId ? "Landlord" : "Tenant",
+                            Status = "SenderDeclared"
+                        }).ToList(),
+                    x.AgreementText,
+                    ManagementConfirmations = x.TermAcceptances.OrderBy(t => t.AcceptedAt)
+                        .Select(t => new { Role = t.Role.ToString(), t.AcceptedAt, t.AcceptedDocumentHash }).ToList(),
                     Signatures = x.Signatures
                         .OrderBy(s => s.SequenceOrder)
                         .Select(s => new
@@ -136,6 +225,8 @@ public static class AdminLeasingEndpoints
                             s.SequenceOrder,
                             s.Signed,
                             s.SignatureVerified,
+                            s.SignedAt,
+                            s.VerificationError,
                         })
                         .ToList(),
                 })
@@ -145,6 +236,42 @@ public static class AdminLeasingEndpoints
                 ? Results.NotFound(new { error = "Contrato não encontrado." })
                 : Results.Ok(l);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead));
+
+        leases.MapGet("/{id:guid}/platform-acceptance", async (Guid id, LeasingDbContext db,
+            [FromServices] CommunicationsDbContext communications, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            var lease = await db.Leases.AsNoTracking().SingleOrDefaultAsync(l => l.Id == id);
+            if (lease?.ServiceAcceptedAt == null) return Results.NotFound();
+            var record = await communications.PlatformTermsAcceptances.AsNoTracking()
+                .Where(a => a.UserId == lease.LandlordId && a.AcceptedAt <= lease.ServiceAcceptedAt.Value)
+                .OrderByDescending(a => a.AcceptedAt)
+                .Select(a => new { a.Id, a.AcceptanceCycle, a.AcceptedAt, a.Version, a.ContentHash, a.BodyHtml })
+                .FirstOrDefaultAsync();
+            return Results.Ok(new { record });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead),
+            AdminAuthorizationExtensions.PolicyName(PermissionCodes.UsersRead),
+            AdminAuthorizationExtensions.PolicyName(PermissionCodes.CommunicationsTemplatesEdit));
+
+        leases.MapPost("/{id:guid}/withdrawal-review", async (Guid id, [FromBody] ReasonRequest request,
+            LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        {
+            var reference = request.Reason?.Trim();
+            if (string.IsNullOrEmpty(reference) || reference.Length > 120 || reference.Any(char.IsControl))
+                return Results.BadRequest(new { error = "Indica a referência da análise, até 120 caracteres." });
+            var document = await db.ManagementDocuments.FindAsync(id, ManagementDocument.Withdrawal);
+            if (document == null) return Results.NotFound();
+            if (document.ReviewedAt != null) return Results.Conflict();
+            document.ReviewedAt = DateTime.UtcNow;
+            document.ReviewedBy = GetAdminId(ctx);
+            document.ReviewReference = reference;
+            try { await db.SaveChangesAsync(); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
+            await audit.WriteAsync(GetAdminId(ctx), "lease.review_management_withdrawal", "Lease", id.ToString(),
+                null, JsonSerializer.Serialize(new { document.ReviewedAt, document.Hash }), reference, ctx);
+            return Results.Ok(new { document.ReviewedAt });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesRead),
+            AdminAuthorizationExtensions.PolicyName(PermissionCodes.LeasesEdit));
 
         // GET /api/admin/leases/{id}/arrears — Arrears ledger (mora) for a lease
         leases.MapGet("/{id:guid}/arrears", async (Guid id, [FromServices] IArrearsService arrearsService) =>
@@ -253,7 +380,7 @@ public static class AdminLeasingEndpoints
         leases.MapGet("/overdue", async (LeasingDbContext db, [FromServices] IArrearsService arrearsService) =>
         {
             var today = DateTime.UtcNow.Date;
-            var activeLeases = await db.Leases
+            var activeLeases = await db.Leases.Include(l => l.Disputes)
                 .Where(l => l.Status == LeaseStatus.Active && l.EndDate > today)
                 .ToListAsync();
 
@@ -327,11 +454,13 @@ public static class AdminLeasingEndpoints
         // ===== Payments =====
         var payments = app.MapGroup("/api/admin/payments");
 
-        payments.MapGet("/", async ([FromQuery] string? status, [FromQuery] Guid? partyId, [FromQuery] int page, [FromQuery] int pageSize, LeasingDbContext db) =>
+        payments.MapGet("/", async ([FromQuery] string? status, [FromQuery] Guid? partyId, [FromQuery] Guid? leaseId, [FromQuery] int page, [FromQuery] int pageSize, LeasingDbContext db) =>
         {
             page = page < 1 ? 1 : page;
             pageSize = pageSize < 1 ? 25 : (pageSize > 200 ? 200 : pageSize);
             var query = db.Payments.AsNoTracking().AsQueryable();
+            if (leaseId.HasValue) query = query.Where(p => p.LeaseId == leaseId.Value);
+            if (status == "review") query = query.Where(p => p.RequiresReconciliation);
             if (!string.IsNullOrWhiteSpace(status) && Enum.TryParse<TrustRent.Modules.Leasing.Models.PaymentStatus>(status, true, out var s))
                 query = query.Where(p => p.Status == s);
             if (partyId.HasValue)
@@ -339,84 +468,10 @@ public static class AdminLeasingEndpoints
             var total = await query.CountAsync();
             var items = await query.OrderByDescending(p => p.CreatedAt)
                 .Skip((page - 1) * pageSize).Take(pageSize)
-                .Select(p => new { p.Id, p.LeaseId, p.TenantId, p.LandlordId, p.Type, p.Amount, p.Status, p.CreatedAt, p.PaidAt, p.StripePaymentIntentId })
+                .Select(p => new { p.Id, p.LeaseId, p.TenantId, p.LandlordId, p.Type, p.Amount, p.Status, p.CreatedAt, p.PaidAt, p.StripePaymentIntentId, p.RequiresReconciliation, p.DisputeStatus, p.RefundedAmount, p.RetryAttempt })
                 .ToListAsync();
             return Results.Ok(new { items, page, pageSize, totalCount = total });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsRead));
-
-        payments.MapPost("/{id:guid}/mark-paid", async (Guid id, LeasingDbContext db, AdminDbContext adminDb, IAuditLogService audit, HttpContext ctx) =>
-        {
-            var p = await db.Payments.FirstOrDefaultAsync(x => x.Id == id);
-            if (p is null) return Results.NotFound();
-            if (p.Status == TrustRent.Modules.Leasing.Models.PaymentStatus.Succeeded)
-                return Results.NoContent();
-            if (p.Status is TrustRent.Modules.Leasing.Models.PaymentStatus.Refunded or TrustRent.Modules.Leasing.Models.PaymentStatus.PartiallyRefunded)
-                return Results.BadRequest("Não é possível marcar como pago um pagamento reembolsado.");
-            var before = JsonSerializer.Serialize(new { p.Status });
-            p.Status = TrustRent.Modules.Leasing.Models.PaymentStatus.Succeeded;
-            p.PaidAt = DateTime.UtcNow;
-            p.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync();
-            await audit.WriteAsync(GetAdminId(ctx), "payment.manual_mark_paid", "Payment", id.ToString(), before, JsonSerializer.Serialize(new { p.Status }), null, ctx);
-
-            adminDb.PaymentOperations.Add(new PaymentOperation
-            {
-                Id = Guid.NewGuid(),
-                PaymentId = p.Id,
-                LeaseId = p.LeaseId,
-                AdminUserId = GetAdminId(ctx),
-                OperationType = AdminPaymentOperationType.ManualMarkPaid,
-                Amount = p.Amount,
-                Currency = "EUR",
-                IdempotencyKey = $"mark-paid-{p.Id}-{Guid.NewGuid():n}",
-                Status = AdminPaymentOperationStatus.Succeeded,
-                CreatedAt = DateTime.UtcNow
-            });
-            await adminDb.SaveChangesAsync();
-
-            return Results.NoContent();
-        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsManualMarkPaid));
-
-        payments.MapPost("/{id:guid}/refund", async (Guid id, [FromBody] RefundRequest dto, LeasingDbContext db, AdminDbContext adminDb, IAuditLogService audit, HttpContext ctx) =>
-        {
-            var p = await db.Payments.FirstOrDefaultAsync(x => x.Id == id);
-            if (p is null) return Results.NotFound();
-            if (p.Status is not TrustRent.Modules.Leasing.Models.PaymentStatus.Succeeded)
-                return Results.BadRequest("Só é possível reembolsar pagamentos com sucesso.");
-            if (dto.Amount <= 0 || dto.Amount > p.Amount)
-                return Results.BadRequest("Valor de reembolso inválido.");
-            var before = JsonSerializer.Serialize(new { p.Status, p.Metadata });
-            p.Status = dto.Amount == p.Amount
-                ? TrustRent.Modules.Leasing.Models.PaymentStatus.Refunded
-                : TrustRent.Modules.Leasing.Models.PaymentStatus.PartiallyRefunded;
-            // Append refund info to existing metadata instead of overwriting it
-            var existingMetadata = string.IsNullOrEmpty(p.Metadata) ? new Dictionary<string, object>() : JsonSerializer.Deserialize<Dictionary<string, object>>(p.Metadata) ?? new Dictionary<string, object>();
-            existingMetadata["refundAmount"] = dto.Amount;
-            existingMetadata["refundReason"] = dto.Reason;
-            existingMetadata["refundedAt"] = DateTime.UtcNow;
-            p.Metadata = JsonSerializer.Serialize(existingMetadata);
-            p.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync();
-            await audit.WriteAsync(GetAdminId(ctx), "payment.refund", "Payment", id.ToString(), before, JsonSerializer.Serialize(new { p.Status, refundAmount = dto.Amount }), null, ctx);
-
-            adminDb.PaymentOperations.Add(new PaymentOperation
-            {
-                Id = Guid.NewGuid(),
-                PaymentId = p.Id,
-                LeaseId = p.LeaseId,
-                AdminUserId = GetAdminId(ctx),
-                OperationType = AdminPaymentOperationType.Refund,
-                Amount = dto.Amount,
-                Currency = "EUR",
-                IdempotencyKey = $"refund-{p.Id}-{Guid.NewGuid():n}",
-                Status = AdminPaymentOperationStatus.Succeeded,
-                CreatedAt = DateTime.UtcNow,
-                Reason = dto.Reason
-            });
-            await adminDb.SaveChangesAsync();
-
-            return Results.Ok(new { status = p.Status.ToString(), refundAmount = dto.Amount });
-        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsRefund));
 
         // G15: Payment collection statistics for admin dashboard
         payments.MapGet("/stats", async (LeasingDbContext db) =>
@@ -424,14 +479,16 @@ public static class AdminLeasingEndpoints
             var thirtyDaysAgo = DateTime.UtcNow.AddDays(-30);
 
             var succeededCount = await db.Payments
-                .Where(p => p.Type == PaymentType.MonthlyRent && p.Status == PaymentStatus.Succeeded && p.PaidAt >= thirtyDaysAgo)
+                .Where(p => p.Type == PaymentType.MonthlyRent &&
+                    (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded) && p.PaidAt >= thirtyDaysAgo)
                 .CountAsync();
             var failedCount = await db.Payments
                 .Where(p => p.Type == PaymentType.MonthlyRent && p.Status == PaymentStatus.Failed && p.CreatedAt >= thirtyDaysAgo)
                 .CountAsync();
             var totalCollected30d = await db.Payments
-                .Where(p => p.Type == PaymentType.MonthlyRent && p.Status == PaymentStatus.Succeeded && p.PaidAt >= thirtyDaysAgo)
-                .SumAsync(p => (decimal?)p.Amount) ?? 0;
+                .Where(p => p.Type == PaymentType.MonthlyRent &&
+                    (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded) && p.PaidAt >= thirtyDaysAgo)
+                .SumAsync(p => (decimal?)(p.Amount - p.RefundedAmount)) ?? 0;
             var totalPending = await db.Payments
                 .Where(p => p.Type == PaymentType.MonthlyRent && (p.Status == PaymentStatus.Pending || p.Status == PaymentStatus.Processing))
                 .CountAsync();
@@ -452,56 +509,6 @@ public static class AdminLeasingEndpoints
                 collectionRate = Math.Round(collectionRate, 1)
             });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsRead));
-
-        payments.MapPost("/charge", async ([FromBody] ManualChargeRequest dto, LeasingDbContext db, AdminDbContext adminDb, IAuditLogService audit, HttpContext ctx) =>
-        {
-            if (!Guid.TryParse(dto.LeaseId, out var leaseId))
-                return Results.BadRequest("ID de locação inválido.");
-            if (dto.Amount <= 0)
-                return Results.BadRequest("Valor inválido.");
-
-            var lease = await db.Leases.AsNoTracking().FirstOrDefaultAsync(x => x.Id == leaseId);
-            if (lease is null) return Results.NotFound("Locação não encontrada.");
-            var before = JsonSerializer.Serialize(new { action = "manual_charge", amount = dto.Amount });
-            var newPayment = new TrustRent.Modules.Leasing.Models.Payment
-            {
-                Id = Guid.NewGuid(),
-                LeaseId = lease.Id,
-                TenantId = lease.TenantId,
-                LandlordId = lease.LandlordId,
-                Type = TrustRent.Modules.Leasing.Models.PaymentType.InitialPayment,
-                Amount = dto.Amount,
-                PlatformFee = 0,
-                LandlordAmount = dto.Amount,
-                RentAmount = dto.Amount,
-                Currency = "eur",
-                Status = TrustRent.Modules.Leasing.Models.PaymentStatus.Pending,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                Metadata = JsonSerializer.Serialize(new { source = "admin_manual_charge", reason = dto.Reason }),
-            };
-            db.Payments.Add(newPayment);
-            await db.SaveChangesAsync();
-            await audit.WriteAsync(GetAdminId(ctx), "payment.manual_charge", "Payment", newPayment.Id.ToString(), before, JsonSerializer.Serialize(new { paymentId = newPayment.Id }), null, ctx);
-
-            adminDb.PaymentOperations.Add(new PaymentOperation
-            {
-                Id = Guid.NewGuid(),
-                PaymentId = newPayment.Id,
-                LeaseId = newPayment.LeaseId,
-                AdminUserId = GetAdminId(ctx),
-                OperationType = AdminPaymentOperationType.ManualCharge,
-                Amount = dto.Amount,
-                Currency = "EUR",
-                IdempotencyKey = $"charge-{newPayment.Id}-{Guid.NewGuid():n}",
-                Status = AdminPaymentOperationStatus.Succeeded,
-                CreatedAt = DateTime.UtcNow,
-                Reason = dto.Reason
-            });
-            await adminDb.SaveChangesAsync();
-
-            return Results.Created($"/api/admin/payments/{newPayment.Id}", newPayment);
-        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsManualCharge));
 
         // GET /api/admin/payments/{id} — Full payment detail with lease info and retry history
         payments.MapGet("/{id:guid}", async (Guid id, LeasingDbContext db) =>
@@ -531,6 +538,11 @@ public static class AdminLeasingEndpoints
                 payment.StripePaymentIntentId,
                 payment.Type,
                 payment.Amount,
+                payment.ActivationDiscount, payment.DepositAmount, payment.AdvanceRentAmount,
+                payment.RefundedAmount, payment.FeeRefunded, payment.TransferReversed, payment.StripeTransferId,
+                payment.DisputedAmount, payment.DisputeDebits, payment.DisputeStatus, payment.RequiresReconciliation,
+                BillingPeriodStart = payment.Type == PaymentType.MonthlyRent ? (DateTime?)periodStart : null,
+                BillingPeriodEnd = payment.Type == PaymentType.MonthlyRent ? (DateTime?)periodStart.AddMonths(1).AddDays(-1) : null,
                 payment.PlatformFee,
                 payment.LandlordAmount,
                 payment.RentAmount,
@@ -559,38 +571,18 @@ public static class AdminLeasingEndpoints
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsRead));
 
         // POST /api/admin/payments/{id}/reconcile — Sync payment status with Stripe
-        payments.MapPost("/{id:guid}/reconcile", async (Guid id, LeasingDbContext db, IConfiguration config) =>
+        payments.MapPost("/{id:guid}/reconcile", async (Guid id, LeasingDbContext db, IStripePaymentService paymentService) =>
         {
             var payment = await db.Payments.FindAsync(id);
             if (payment == null) return Results.NotFound();
 
-            if (string.IsNullOrEmpty(payment.StripePaymentIntentId) || payment.StripePaymentIntentId.StartsWith("pending_"))
-                return Results.BadRequest("Payment has no valid Stripe PaymentIntent ID.");
+            if (!payment.StripePaymentIntentId.StartsWith("pi_", StringComparison.Ordinal))
+                return Results.BadRequest("Concilia a cobrança original com uma referência Stripe válida.");
 
             try
             {
-                StripeConfiguration.ApiKey = config["Stripe:SecretKey"];
-                var pi = await new PaymentIntentService().GetAsync(payment.StripePaymentIntentId);
-
-                var stripeStatus = pi.Status;
                 var previousStatus = payment.Status;
-
-                payment.Status = stripeStatus switch
-                {
-                    "succeeded" => PaymentStatus.Succeeded,
-                    "processing" => PaymentStatus.Processing,
-                    "requires_action" => PaymentStatus.Pending,
-                    "requires_payment_method" => PaymentStatus.Failed,
-                    "canceled" => PaymentStatus.Failed,
-                    _ => payment.Status
-                };
-
-                if (payment.Status == PaymentStatus.Succeeded && payment.PaidAt == null)
-                    payment.PaidAt = DateTime.UtcNow;
-
-                payment.UpdatedAt = DateTime.UtcNow;
-                await db.SaveChangesAsync();
-
+                var stripeStatus = await paymentService.ReconcileIntentAsync(payment.StripePaymentIntentId);
                 return Results.Ok(new
                 {
                     PreviousStatus = previousStatus.ToString(),
@@ -601,6 +593,7 @@ public static class AdminLeasingEndpoints
                     payment.StripePaymentIntentId
                 });
             }
+            catch (InvalidOperationException ex) { return Results.Conflict(ex.Message); }
             catch (StripeException)
             {
                 return Results.BadRequest("Erro ao comunicar com o Stripe. Verifica o ID do pagamento e tenta novamente.");
@@ -683,6 +676,8 @@ public static class AdminLeasingEndpoints
                 var result = await paymentService.CreateMonthlyRentPaymentAsync(
                     payment.LeaseId, payment.TenantId, RentSchedule.BillingPeriod(payment), nextAttempt, customAmount);
 
+                if (result == null)
+                    return Results.Conflict("A cobrança não foi iniciada. Verifique a renda e as suspensões.");
                 // Update the original failed payment's RetryAttempt so the failed-payments list
                 // reflects the correct attempt count and exhaustion status.
                 payment.RetryAttempt = nextAttempt;
@@ -981,36 +976,14 @@ public static class AdminLeasingEndpoints
             {
                 var objectId = webhookEvent.PayloadSummary ?? string.Empty;
 
-                switch (webhookEvent.EventType)
+                if (!await StripePaymentEvents.DispatchAsync(webhookEvent.EventType, objectId, paymentService, accountService))
                 {
-                    case EventTypes.PaymentIntentSucceeded:
-                        await paymentService.HandlePaymentSucceededAsync(objectId);
-                        break;
-                    case EventTypes.PaymentIntentPaymentFailed:
-                        await paymentService.HandlePaymentFailedAsync(objectId, null);
-                        break;
-                    case EventTypes.PaymentIntentRequiresAction:
-                        await paymentService.HandlePaymentRequiresActionAsync(objectId);
-                        break;
-                    case EventTypes.AccountUpdated:
-                        await accountService.HandleAccountUpdatedWebhookAsync(objectId);
-                        break;
-                    case EventTypes.PaymentIntentProcessing:
-                        await paymentService.HandlePaymentProcessingAsync(objectId);
-                        break;
-                    case EventTypes.PaymentIntentCanceled:
-                        await paymentService.HandlePaymentCanceledAsync(objectId);
-                        break;
-                    case EventTypes.ChargeRefunded:
-                        await paymentService.HandleChargeRefundedAsync(objectId, 0);
-                        break;
-                    default:
-                        webhookEvent.Status = "failed";
-                        webhookEvent.Error = $"Tipo de evento desconhecido: {webhookEvent.EventType}";
-                        await adminDb.SaveChangesAsync();
-                        return Results.BadRequest(new { error = webhookEvent.Error });
+                    webhookEvent.Status = "failed";
+                    webhookEvent.Error = $"Tipo de evento desconhecido: {webhookEvent.EventType}";
+                    await adminDb.SaveChangesAsync();
+                    return Results.BadRequest(new { error = webhookEvent.Error });
                 }
-
+                webhookEvent.Error = null;
                 webhookEvent.Status = "processed";
                 webhookEvent.ProcessedAt = DateTime.UtcNow;
                 await adminDb.SaveChangesAsync();

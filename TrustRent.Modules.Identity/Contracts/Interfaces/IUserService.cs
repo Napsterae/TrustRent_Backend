@@ -5,6 +5,7 @@ namespace TrustRent.Modules.Identity.Contracts.Interfaces;
 public interface IUserService
 {
     Task<User?> GetProfileAsync(Guid userId);
+    Task BindStripeCustomerAsync(Guid userId, string customerId);
     Task<UserProfileDto?> GetProfileDtoAsync(Guid userId);
     Task<PublicUserProfileDto?> GetPublicProfileAsync(Guid userId, Guid viewerUserId);
     Task UpdateProfileAsync(Guid userId, UpdateProfileDto request);

@@ -11,18 +11,6 @@ public class ConfirmLeaseStartDateDto
     public DateTime StartDate { get; set; }
 }
 
-public class RequestLeaseSignatureDto
-{
-    public string PhoneNumber { get; set; } = string.Empty;
-    public string? ChallengeToken { get; set; }
-}
-
-public class ConfirmLeaseSignatureDto
-{
-    public string OtpCode { get; set; } = string.Empty;
-    public string TransactionId { get; set; } = string.Empty;
-}
-
 public class AcceptLeaseTermsDto
 {
     public bool AcceptTerms { get; set; }
@@ -41,6 +29,8 @@ public class RegisterTaxDto
 
 public class LeaseSignatureStatusDto
 {
+    public string? SigningIssue { get; set; }
+    public bool EmbeddedStarted { get; set; }
     public Guid LeaseId { get; set; }
     public bool ProcessInitiated { get; set; }
     public bool LandlordSigned { get; set; }

@@ -14,6 +14,7 @@ namespace TrustRent.Modules.Leasing.Services;
 
 public class ReviewService : IReviewService
 {
+    private readonly TimeProvider _clock;
     private readonly LeasingDbContext _db;
     private readonly IUserService _userService;
     private readonly INotificationService _notificationService;
@@ -29,8 +30,10 @@ public class ReviewService : IReviewService
         ILogger<ReviewService> logger,
         ICommunicationContentService? communicationContentService = null,
         IEmailService? emailService = null,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
         _db = db;
         _userService = userService;
         _notificationService = notificationService;
@@ -52,25 +55,26 @@ public class ReviewService : IReviewService
         if (review == null)
             throw new KeyNotFoundException("Review pendente não encontrada.");
 
-        if (review.ExpiresAt < DateTime.UtcNow)
+        if (review.ExpiresAt < _clock.GetUtcNow().UtcDateTime)
             throw new InvalidOperationException("O prazo para submeter esta review expirou.");
 
         review.Rating = request.Rating;
         review.Comment = request.Comment;
         review.Status = ReviewStatus.Submitted;
-        review.SubmittedAt = DateTime.UtcNow;
+        review.SubmittedAt = _clock.GetUtcNow().UtcDateTime;
 
         // Check if the paired review is also submitted
         var pairedReview = await _db.Reviews
             .FirstOrDefaultAsync(r => r.PairId == request.PairId && r.Id != review.Id);
 
-        if (pairedReview?.Status == ReviewStatus.Submitted)
+        if (pairedReview?.Status == ReviewStatus.Submitted &&
+            !(review.LeaseId is Guid leaseId && await RentDisputePolicy.PendingAsync(_db, leaseId)))
         {
             // Both submitted — publish both
             review.Status = ReviewStatus.Published;
-            review.PublishedAt = DateTime.UtcNow;
+            review.PublishedAt = _clock.GetUtcNow().UtcDateTime;
             pairedReview.Status = ReviewStatus.Published;
-            pairedReview.PublishedAt = DateTime.UtcNow;
+            pairedReview.PublishedAt = _clock.GetUtcNow().UtcDateTime;
 
             _logger.LogInformation("Review pair {PairId} published — both reviews submitted", request.PairId);
         }
@@ -190,19 +194,35 @@ public class ReviewService : IReviewService
         return responses;
     }
 
+    public static bool QuarterlyReviewDue(Lease lease, DateTime today)
+    {
+        today = NoticeDeliveryRules.LocalDate(today).ToDateTime(TimeOnly.MinValue);
+        if (lease.Status != LeaseStatus.Active || lease.ManagementEndedAt.HasValue || today.Date >= lease.EndDate.Date)
+            return false;
+
+        var start = lease.StartDate.Date;
+        var months = (today.Year - start.Year) * 12 + today.Month - start.Month;
+        if (months < 3) return false;
+        var anniversary = start.AddMonths(months / 3 * 3);
+        return (today.Date - anniversary).Days is >= 0 and <= 7;
+    }
+
     public async Task CreateLeaseReviewPairAsync(Guid leaseId)
     {
         var lease = await _db.Leases.FindAsync(leaseId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
+        var now = _clock.GetUtcNow().UtcDateTime;
+        var returned = lease.Status is LeaseStatus.Expired or LeaseStatus.TerminatedEarly &&
+            HandoverPolicy.Confirmed(lease);
+        if ((!returned && !QuarterlyReviewDue(lease, now)) || await HandoverPolicy.UnderReviewAsync(_db, leaseId))
+            return;
 
         var pairId = Guid.NewGuid();
-        var expiresAt = DateTime.UtcNow.AddDays(10);
+        var expiresAt = now.AddDays(10);
 
-        // Check if there's already a pending/submitted review pair for this lease in the current period
-        var existingRecent = await _db.Reviews
-            .AnyAsync(r => r.LeaseId == leaseId && r.Type == ReviewType.LeaseReview
-                && r.CreatedAt > DateTime.UtcNow.AddDays(-80) // ~3 months minus buffer
-                && (r.Status == ReviewStatus.Pending || r.Status == ReviewStatus.Submitted));
+        // A published or expired pair still counts for this period.
+        var existingRecent = await _db.Reviews.AnyAsync(r => r.LeaseId == leaseId &&
+            r.Type == ReviewType.LeaseReview && r.CreatedAt > now.AddDays(-80));
 
         if (existingRecent)
         {
@@ -216,6 +236,7 @@ public class ReviewService : IReviewService
             ReviewerId = lease.LandlordId,
             ReviewedUserId = lease.TenantId,
             LeaseId = leaseId,
+            CreatedAt = now,
             Type = ReviewType.LeaseReview,
             PairId = pairId,
             ExpiresAt = expiresAt
@@ -227,6 +248,7 @@ public class ReviewService : IReviewService
             ReviewerId = lease.TenantId,
             ReviewedUserId = lease.LandlordId,
             LeaseId = leaseId,
+            CreatedAt = now,
             Type = ReviewType.LeaseReview,
             PairId = pairId,
             ExpiresAt = expiresAt
@@ -357,6 +379,9 @@ public class ReviewService : IReviewService
             var pair = await _db.Reviews
                 .Where(r => r.PairId == pairId)
                 .ToListAsync();
+
+            if (pair.FirstOrDefault()?.LeaseId is Guid leaseId && await RentDisputePolicy.PendingAsync(_db, leaseId))
+                continue;
 
             foreach (var review in pair)
             {

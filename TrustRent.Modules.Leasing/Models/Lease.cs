@@ -6,6 +6,13 @@ namespace TrustRent.Modules.Leasing.Models;
 public class Lease
 {
     public Guid Id { get; set; }
+    public bool RequiresServiceActivation { get; set; }
+    public string? ServiceIntentId { get; set; }
+    public DateTime? ServiceAcceptedAt { get; set; }
+    public DateTime? ServicePaidAt { get; set; }
+    public string? ServiceTermsVersion { get; set; }
+    public DateTime? ManagementEndedAt { get; set; }
+    public Guid BillingVersion { get; set; }
     public Guid PropertyId { get; set; }
     public Guid TenantId { get; set; }
     public Guid LandlordId { get; set; }
@@ -17,6 +24,8 @@ public class Lease
     // Co-candidato e fiador (congelados aquando da geração do contrato)
     public Guid? CoTenantId { get; set; }
     public Guid? GuarantorUserId { get; set; }
+    public decimal? GuaranteeLimit { get; set; }
+    public DateOnly? GuaranteeThrough { get; set; }
     public Guid? GuarantorRecordId { get; set; } // FK lógica para catalog.Guarantors
     public int RequiredSignaturesCount { get; set; } = 2; // 2..4
 
@@ -24,7 +33,20 @@ public class Lease
     public DateTime StartDate { get; set; }
     public DateTime EndDate { get; set; }
     public int DurationMonths { get; set; }
+    public Guid? LifecycleVersion { get; set; }
+    public Guid? ExtensionRequestedBy { get; set; }
+    public int? HandoverDays { get; set; }
+    public DateOnly? HandoverDueOn { get; set; }
+    public DateOnly? HandoverPausedOn { get; set; }
+    public DateTime? HandoverAssumedAt { get; set; }
+    public DateTime? LandlordHandoverAt { get; set; }
+    public DateTime? TenantHandoverAt { get; set; }
+    public DateTime? CoTenantHandoverAt { get; set; }
+    public DateTime? PropertyReleasedAt { get; set; }
+    public string? TemporaryPurpose { get; set; }
     public bool AllowsRenewal { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<LeaseDispute> Disputes { get; set; } = new();
     public DateTime? RenewalDate { get; set; }
 
     /// <summary>
@@ -42,6 +64,8 @@ public class Lease
     // Condições financeiras (copiadas da Property no momento da criação)
     public decimal MonthlyRent { get; set; }
     public decimal? Deposit { get; set; }
+    // Null preserves pre-policy contracts, which applied advances at the end.
+    public bool? AdvanceAtStart { get; set; }
     public int AdvanceRentMonths { get; set; }
     public decimal? TenantSharePercentage { get; set; } // e.g., 50 = 50%, null = 100% (no split)
 
@@ -92,11 +116,14 @@ public class Lease
     public bool TenantSignatureVerified { get; set; } = false;
 
     // Integridade do documento
+    public string? OriginalContractPath { get; set; }
+    public string? ProviderSealSha256 { get; set; }
+    public DateTime? ProviderSealCheckedAt { get; set; }
     public string? ContractFileHash { get; set; }
     public string? LandlordSignedFileHash { get; set; }
 
-    // Embedded signing (Documenso / DocuSeal)
-    public string? SignatureProvider { get; set; }        // "Documenso" | "DocuSeal" | null (legacy)
+    // Embedded signing (Documenso)
+    public string? SignatureProvider { get; set; }        // "Documenso" or a historical provider
     public string? ExternalSigningRequestId { get; set; }  // provider's document/submission ID
 
     // Estado

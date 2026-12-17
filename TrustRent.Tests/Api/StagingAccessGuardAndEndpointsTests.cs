@@ -195,6 +195,11 @@ public class StagingAccessGuardAndEndpointsTests
         var sessionRes = await harness.Client.GetAsync("/api/staging-access/session");
         sessionRes.StatusCode.Should().Be(HttpStatusCode.OK);
 
+        const string callback = "/api/leases/signature-webhook/documenso";
+        (await harness.Client.PostAsync(callback, null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await harness.Client.GetAsync(callback)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        (await harness.Client.PostAsync(callback + "/other", null)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
         var webhookRes = await harness.Client.PostAsync("/api/stripe/webhook", content: null);
         webhookRes.StatusCode.Should().Be(HttpStatusCode.OK);
 
@@ -431,6 +436,7 @@ public class StagingAccessGuardAndEndpointsTests
                 var sessionUser = ctx.Items[nameof(StagingAccessUserSessionDto)] as StagingAccessUserSessionDto;
                 return Results.Ok(new { ok = true, username = sessionUser?.Username });
             });
+            app.MapPost("/api/leases/signature-webhook/documenso", () => Results.Ok());
             app.MapPost("/api/stripe/webhook", () => Results.Ok(new { ok = true }));
             app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
             app.MapMethods("/api/protected", new[] { HttpMethods.Options }, () => Results.Ok());

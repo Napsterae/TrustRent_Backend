@@ -22,6 +22,7 @@ public class LeaseSignature
     public string? SignatureRef { get; set; }
     public string? SignedFilePath { get; set; }
     public string? SignedFileHash { get; set; }
+    public string? CertificateSha256 { get; set; }
     public string? SignatureCertSubject { get; set; }
     public bool SignatureVerified { get; set; }
 

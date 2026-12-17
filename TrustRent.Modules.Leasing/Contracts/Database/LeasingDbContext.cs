@@ -13,19 +13,48 @@ public class LeasingDbContext : DbContext
     public DbSet<Payment> Payments { get; set; }
     public DbSet<StripeAccount> StripeAccounts { get; set; }
     public DbSet<TenantPaymentMethod> TenantPaymentMethods { get; set; }
+    public DbSet<AdvanceRentPolicy> AdvanceRentPolicies => Set<AdvanceRentPolicy>();
+    public DbSet<ManagementDocument> ManagementDocuments => Set<ManagementDocument>();
     public DbSet<Lease> Leases { get; set; }
+    public DbSet<LeaseDispute> LeaseDisputes { get; set; }
     public DbSet<LeaseHistory> LeaseHistories { get; set; }
     public DbSet<Review> Reviews { get; set; }
     public DbSet<LeaseRenewalNotification> LeaseRenewalNotifications { get; set; }
+    public DbSet<NoticeDelivery> NoticeDeliveries { get; set; }
     public DbSet<LegalCommunicationLog> LegalCommunicationLogs { get; set; }
     public DbSet<LeaseTerminationRequest> LeaseTerminationRequests { get; set; }
     public DbSet<RentIncreaseRequest> RentIncreaseRequests { get; set; }
+    public DbSet<SigningDelivery> SigningDeliveries { get; set; }
     public DbSet<LeaseSignature> LeaseSignatures { get; set; }
     public DbSet<LeaseTermAcceptance> LeaseTermAcceptances { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("leasing");
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.Id).ValueGeneratedNever();
+        modelBuilder.Entity<AdvanceRentPolicy>().HasData(new AdvanceRentPolicy());
+
+        modelBuilder.Entity<ManagementDocument>(b =>
+        {
+            b.HasKey(d => new { d.LeaseId, d.Kind });
+            b.HasOne<Lease>().WithMany().HasForeignKey(d => d.LeaseId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(d => new { d.SentAt, d.RetryAt });
+            b.HasIndex(d => new { d.Kind, d.ReviewedAt, d.RecordedAt });
+            b.Property(d => d.Attempts).IsConcurrencyToken();
+            b.Property(d => d.ReviewedAt).IsConcurrencyToken();
+            b.Property(d => d.ReviewReference).HasMaxLength(120);
+            foreach (var name in new[] { "LandlordId", "RecordedAt", "Body", "Hash", "QuoteJson" })
+                b.Property(name).Metadata.SetAfterSaveBehavior(Microsoft.EntityFrameworkCore.Metadata.PropertySaveBehavior.Throw);
+        });
+
+        modelBuilder.Entity<LeaseDispute>(b =>
+        {
+            b.HasOne<Lease>().WithMany(l => l.Disputes).HasForeignKey(d => d.LeaseId);
+            b.Property(d => d.IssueReason).HasMaxLength(40);
+            b.Property(d => d.DisputedAmount).HasPrecision(12, 2);
+            b.Property(d => d.Version).IsConcurrencyToken();
+            b.HasIndex(d => d.DecisionId).IsUnique().HasFilter("\"ResolvedAt\" IS NULL");
+        });
 
         // Ticket entity configuration
         modelBuilder.Entity<Ticket>(builder =>
@@ -109,6 +138,14 @@ public class LeasingDbContext : DbContext
             builder.HasKey(p => p.Id);
             builder.Property(p => p.StripePaymentIntentId).IsRequired().HasMaxLength(200);
             builder.Property(p => p.StripeTransferId).HasMaxLength(200);
+            builder.Property(p => p.StripeDestination).HasMaxLength(200);
+            builder.Property(p => p.RefundedAmount).HasPrecision(18, 2);
+            builder.Property(p => p.TransferReversed).HasPrecision(18, 2);
+            builder.Property(p => p.FeeRefunded).HasPrecision(18, 2);
+            builder.Property(p => p.DisputeStatus).HasMaxLength(60);
+            builder.Property(p => p.DisputedAmount).HasPrecision(18, 2);
+            builder.Property(p => p.DisputeDebits).HasPrecision(18, 2);
+            builder.Property(p => p.UpdatedAt).IsConcurrencyToken();
             builder.Property(p => p.Type).HasConversion<string>().HasMaxLength(50);
             builder.Property(p => p.Status).HasConversion<string>().HasMaxLength(50);
             builder.Property(p => p.Currency).HasMaxLength(10);
@@ -167,10 +204,14 @@ public class LeasingDbContext : DbContext
             builder.Property(l => l.HousingPurpose).HasConversion<string>().HasMaxLength(100);
             builder.Property(l => l.AdvanceRentMonths).HasDefaultValue(0);
             builder.Property(l => l.ContractFilePath).HasMaxLength(500);
+            builder.Property(l => l.OriginalContractPath).HasMaxLength(500);
+            builder.Property(l => l.ProviderSealSha256).HasMaxLength(64);
             builder.Property(l => l.LandlordSignatureRef).HasMaxLength(200);
             builder.Property(l => l.TenantSignatureRef).HasMaxLength(200);
             builder.Property(l => l.SignatureProvider).HasMaxLength(50);
             builder.Property(l => l.ExternalSigningRequestId).HasMaxLength(200);
+            builder.HasIndex(l => new { l.SignatureProvider, l.ExternalSigningRequestId })
+                .IsUnique().HasFilter("\"ExternalSigningRequestId\" IS NOT NULL");
             builder.Property(l => l.TenantSharePercentage).HasPrecision(5, 2);
 
             builder.HasIndex(l => l.ApplicationId);
@@ -216,6 +257,50 @@ public class LeasingDbContext : DbContext
             builder.HasIndex(n => n.Processed);
         });
 
+        modelBuilder.Entity<RentIncreaseRequest>(builder =>
+        {
+            builder.Property(r => r.Status).IsConcurrencyToken();
+            builder.Property(r => r.DeliveryId).IsConcurrencyToken();
+            builder.HasOne<NoticeDelivery>().WithMany().HasForeignKey(r => r.DeliveryId)
+                .OnDelete(DeleteBehavior.Restrict);
+            builder.HasIndex(r => r.LeaseId).IsUnique()
+                .HasFilter("\"Status\" IN ('AwaitingDelivery', 'Scheduled')")
+                .HasDatabaseName("UX_RentIncrease_Open");
+        });
+        modelBuilder.Entity<Lease>().Property(l => l.GuaranteeLimit).HasPrecision(12, 2);
+        modelBuilder.Entity<Lease>().HasIndex(l => l.ServiceIntentId).IsUnique();
+        modelBuilder.Entity<Lease>().Property(l => l.LifecycleVersion).IsConcurrencyToken();
+        modelBuilder.Entity<Lease>().Property(l => l.BillingVersion).IsConcurrencyToken();
+        modelBuilder.Entity<Payment>().Property(p => p.ActivationDiscount).HasPrecision(12, 2);
+        modelBuilder.Entity<Lease>().Property(l => l.MonthlyRent).IsConcurrencyToken();
+
+        modelBuilder.Entity<Lease>().Property(l => l.EndDate).IsConcurrencyToken();
+        modelBuilder.Entity<Lease>().Property(l => l.Status).IsConcurrencyToken();
+        modelBuilder.Entity<LeaseRenewalNotification>(b =>
+        {
+            b.Property(n => n.DecisionVersion).IsConcurrencyToken();
+            b.Property(n => n.Processed).IsConcurrencyToken();
+            b.HasIndex(n => new { n.LeaseId, n.TermEnd }).IsUnique();
+        });
+        modelBuilder.Entity<LeaseTerminationRequest>(b =>
+        {
+            b.Property(r => r.DecisionVersion).IsConcurrencyToken();
+            b.Property(r => r.Status).IsConcurrencyToken();
+        });
+
+        modelBuilder.Entity<NoticeDelivery>(builder =>
+        {
+            builder.HasOne(d => d.Communication).WithMany().HasForeignKey(d => d.CommunicationId)
+                .OnDelete(DeleteBehavior.Restrict);
+            builder.HasIndex(d => new { d.CommunicationId, d.Revision }).IsUnique()
+                .HasDatabaseName("UX_NoticeDelivery_Revision");
+            builder.Property(d => d.Method).HasMaxLength(40);
+            builder.Property(d => d.Reference).HasMaxLength(160);
+            builder.Property(d => d.DeliveredContent).HasMaxLength(20000);
+            builder.Property(d => d.ContentHash).HasMaxLength(64);
+            builder.Property(d => d.CorrectionReason).HasMaxLength(500);
+        });
+
         // LegalCommunicationLog entity configuration
         modelBuilder.Entity<LegalCommunicationLog>(builder =>
         {
@@ -236,6 +321,16 @@ public class LeasingDbContext : DbContext
             builder.HasIndex(l => l.SentAt);
         });
 
+        modelBuilder.Entity<SigningDelivery>(builder =>
+        {
+            builder.ToTable("SigningDeliveries", "leasing");
+            builder.HasKey(d => d.Id);
+            builder.HasOne<Lease>().WithMany().HasForeignKey(d => d.LeaseId);
+            builder.HasIndex(d => new { d.LeaseId, d.SignerId, d.Final }).IsUnique();
+            builder.HasIndex(d => new { d.SentAt, d.RetryAt });
+            builder.Property(d => d.Attempts).IsConcurrencyToken();
+        });
+
         // ===== LeaseSignature (assinaturas multi-parte) =====
         modelBuilder.Entity<LeaseSignature>(builder =>
         {
@@ -245,6 +340,8 @@ public class LeasingDbContext : DbContext
             builder.Property(s => s.SignatureRef).HasMaxLength(200);
             builder.Property(s => s.SignedFilePath).HasMaxLength(500);
             builder.Property(s => s.SignedFileHash).HasMaxLength(128);
+            builder.HasIndex(s => s.SignedFileHash);
+            builder.Property(s => s.CertificateSha256).HasMaxLength(64);
             builder.Property(s => s.SignatureCertSubject).HasMaxLength(500);
             builder.Property(s => s.SigningIp).HasMaxLength(128);
             builder.Property(s => s.SigningUserAgent).HasMaxLength(500);
@@ -262,7 +359,9 @@ public class LeasingDbContext : DbContext
             builder.HasIndex(s => s.SignatureRef).IsUnique().HasFilter("\"SignatureRef\" IS NOT NULL");
             builder.HasIndex(s => new { s.LeaseId, s.SignedFileHash })
                    .IsUnique()
-                   .HasFilter("\"SignedFileHash\" IS NOT NULL");
+                   // A provider can return the same completed PDF for multiple recipients.
+                   // Individually verified uploads must still be distinct revisions.
+                   .HasFilter("\"SignedFileHash\" IS NOT NULL AND \"SignatureVerified\"");
         });
 
         // ===== LeaseTermAcceptance (aceitação multi-parte) =====

@@ -40,7 +40,7 @@ public class SigningProviderServiceTests
         var landlordId = Guid.NewGuid();
         var tenantId = Guid.NewGuid();
         var leaseId = Guid.NewGuid();
-        var pdfBytes = new byte[] { 0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x34 };
+        var pdfBytes = SigningEvidenceTests.Contract();
         var pdfPath = Path.Combine(Path.GetTempPath(), $"signing-provider-{Guid.NewGuid():N}.pdf");
         await File.WriteAllBytesAsync(pdfPath, pdfBytes);
 
@@ -82,7 +82,7 @@ public class SigningProviderServiceTests
                 LandlordId = landlordId,
                 ApplicationId = Guid.NewGuid(),
                 Status = LeaseStatus.PendingLandlordSignature,
-                ContractFilePath = pdfPath,
+                ContractFilePath = pdfPath, ContractFileHash = ContractEvidence.Hash(pdfBytes),
                 ContractType = "Official",
                 RequiredSignaturesCount = 2
             };
@@ -106,7 +106,7 @@ public class SigningProviderServiceTests
                         signers.ToDictionary(s => s.Email, s => $"rec-{s.SequenceOrder}")));
             provider
                 .Setup(p => p.GetEmbeddedUrlAsync(It.IsAny<string>(), It.IsAny<string>()))
-                .ReturnsAsync(new EmbeddedUrlResult("about:blank", DateTime.UtcNow.AddDays(1)));
+                .ReturnsAsync(new EmbeddedUrlResult("https://sign.example.test/", DateTime.UtcNow.AddDays(1), "rec-1"));
 
             var contractGen = new Mock<IContractGenerationService>();
             contractGen.Setup(c => c.GetContractBytesAsync(pdfPath)).ReturnsAsync(pdfBytes);
@@ -116,13 +116,43 @@ public class SigningProviderServiceTests
                 leasingDb,
                 Mock.Of<ICatalogAccessService>(),
                 contractGen.Object,
-                Mock.Of<ILeaseService>(),
+                new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance),
                 observedUserService,
-                new ConfigurationBuilder().AddInMemoryCollection().Build(),
+                new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ElectronicSignature:TestProvider:WebhookSecret"] = "fixture" }).Build(),
                 NullLogger<SigningProviderService>.Instance);
 
+            var acceptance = new SigningAcceptance(SigningConvention.Version, lease.ContractFileHash, true, true);
+            foreach (var invalid in new[]
+            {
+                acceptance with { ElectronicSigningAccepted = false },
+                acceptance with { ConventionAccepted = false },
+                acceptance with { Version = "documenso-v1" },
+                acceptance with { ContractFileHash = null },
+                acceptance with { ContractFileHash = "another-draft" }
+            })
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    signing.InitiateEmbeddedSigningAsync(leaseId, landlordId, invalid));
+            Assert.Empty(lease.History);
+            Assert.Empty(provider.Invocations);
+
             // Act — the call that used to fire two GetProfileDtoAsync calls concurrently.
-            var result = await signing.InitiateEmbeddedSigningAsync(leaseId, landlordId);
+            var result = await signing.InitiateEmbeddedSigningAsync(leaseId, landlordId, acceptance);
+            var history = Assert.Single(lease.History, h => h.Action == "SigningSessionOpened");
+            var data = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(history.EventData!);
+            Assert.Equal(landlordId, history.ActorId);
+            Assert.Equal(SigningConvention.Text, data.GetProperty("Text").GetString());
+            Assert.Equal(SigningConvention.Title, data.GetProperty("Title").GetString());
+            Assert.Equal(SigningConvention.Version, data.GetProperty("ConsentVersion").GetString());
+            Assert.Equal(lease.ContractFileHash, data.GetProperty("ContractFileHash").GetString());
+            Assert.True(data.GetProperty("ElectronicSigningAccepted").GetBoolean());
+            Assert.True(data.GetProperty("ConventionAccepted").GetBoolean());
+            Assert.True(data.GetProperty("AcceptedAtUtc").GetDateTime() <= history.CreatedAt);
+
+            var signer = lease.Signatures.Single(s => s.UserId == landlordId);
+            Assert.True(SigningProviderService.HasCurrentConsent(history, lease, signer));
+            Assert.False(SigningProviderService.HasCurrentConsent(history, lease, lease.Signatures.Single(s => s.UserId == tenantId)));
+            history.EventData = history.EventData!.Replace(SigningConvention.Version, "documenso-v1");
+            Assert.False(SigningProviderService.HasCurrentConsent(history, lease, signer));
 
             // Assert — profile fetches were strictly serial (the EF Core concurrent-operation bug).
             Assert.True(
@@ -132,7 +162,7 @@ public class SigningProviderServiceTests
 
             // And the flow itself completed cleanly with real profile data + recipient ids.
             Assert.Equal("TestProvider", result.Provider);
-            Assert.Equal("about:blank", result.EmbeddedUrl);
+            Assert.Equal("https://sign.example.test/", result.SigningUrl);
 
             var stored = await leasingDb.Leases.AsNoTracking().Include(l => l.Signatures).SingleAsync(l => l.Id == leaseId);
             Assert.Equal("TestProvider", stored.SignatureProvider);
@@ -151,13 +181,80 @@ public class SigningProviderServiceTests
     /// violated the unique index IX_LeaseSignatures_SignatureRef on the real Postgres DB
     /// ("duplicate key value violates unique constraint"). Asserts the refs stay distinct.
     /// </summary>
+    private sealed class Scenario
+    {
+        public int Count { get; set; }
+        public string LandlordName { get; set; } = "Landlord";
+        public required IConfiguration Config { get; init; }
+        public required IContractGenerationService Contracts { get; init; }
+    }
+
+    private static Scenario Prepare(Mock<ISigningProvider> provider, Lease lease, byte[] pdf)
+    {
+        var seal = SigningEvidenceTests.Seal(pdf);
+        var contracts = new Mock<IContractGenerationService>();
+        lease.ContractFilePath = "original.pdf";
+        lease.ContractFileHash = ContractEvidence.Hash(pdf);
+        contracts.Setup(x => x.GetContractBytesAsync("original.pdf")).ReturnsAsync(pdf);
+        var scenario = new Scenario
+        {
+            Contracts = contracts.Object,
+            Config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ElectronicSignature:TestProvider:SealSha256"] = seal.Fingerprint
+            }).Build()
+        };
+        var at = DateTime.UtcNow.AddHours(-1);
+        string Email(LeaseSignature s) => s.Role == LeaseSignatoryRole.Landlord ? "landlord@trustrent.local" : "tenant@trustrent.local";
+        foreach (var s in lease.Signatures)
+            s.ChallengeId = SigningProviderService.Session(lease, s, Email(s), s.Role.ToString());
+        provider.Setup(p => p.DownloadSignedDocumentAsync("test-request-1")).ReturnsAsync(seal.Bytes);
+        provider.Setup(p => p.InspectAsync("test-request-1")).ReturnsAsync(() => new SigningSnapshot(
+            "test-request-1", scenario.Count == 2 ? ProviderSigningStatus.Completed : ProviderSigningStatus.Pending,
+            lease.Signatures.Select(s => new RecipientEvidence(s.ExternalSignerId!, Email(s), s.SequenceOrder,
+                s.SequenceOrder <= scenario.Count ? at.AddMinutes(s.SequenceOrder) : null,
+                s.Role == LeaseSignatoryRole.Landlord ? scenario.LandlordName : s.Role.ToString())).ToList(), lease.ContractFileHash));
+        return scenario;
+    }
+
+    [Theory]
+    [InlineData(ProviderSigningStatus.Rejected)]
+    [InlineData(ProviderSigningStatus.Expired)]
+    public async Task StoppedEnvelopeNeverAdvancesOnLateDelivery(ProviderSigningStatus stopped)
+    {
+        await using var db = new LeasingDbContext(new DbContextOptionsBuilder<LeasingDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var lease = new Lease
+        {
+            Id = Guid.NewGuid(), ContractType = "Official", Status = LeaseStatus.PendingLandlordSignature,
+            SignatureProvider = "TestProvider", ExternalSigningRequestId = "stopped"
+        };
+        var first = new LeaseSignature { SequenceOrder = 1, UserId = Guid.NewGuid(), Role = LeaseSignatoryRole.Landlord };
+        lease.Signatures.Add(first);
+        db.Leases.Add(lease);
+        await db.SaveChangesAsync();
+        var provider = new Mock<ISigningProvider>();
+        provider.SetupGet(p => p.Name).Returns("TestProvider");
+        provider.Setup(p => p.InspectAsync("stopped")).ReturnsAsync(new SigningSnapshot("stopped", stopped, []));
+        var service = new SigningProviderService(provider.Object, db, Mock.Of<ICatalogAccessService>(),
+            Mock.Of<IContractGenerationService>(), Mock.Of<ISignedPdfVerificationService>(), Mock.Of<IUserService>(),
+            new ConfigurationBuilder().Build(), NullLogger<SigningProviderService>.Instance);
+        await service.RefreshAsync(lease.Id, first.UserId);
+        await service.HandleSignerCompletedAsync("stopped", "");
+        Assert.Equal(stopped.ToString(), first.VerificationError);
+        Assert.False(SigningProviderService.CanRequestPin(lease, first.UserId));
+        Assert.False(first.Signed);
+        Assert.Single(lease.History);
+        provider.Verify(p => p.InspectAsync("stopped"), Times.Once);
+    }
+
     [Fact]
     public async Task HandleSignerCompletedAsync_TwoSigners_ProducesDistinctSignatureRefs()
     {
         var landlordId = Guid.NewGuid();
         var tenantId = Guid.NewGuid();
         var leaseId = Guid.NewGuid();
-        var pdfBytes = new byte[] { 0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x34 };
+        var pdfBytes = SigningEvidenceTests.Contract();
 
         var leasingOptions = new DbContextOptionsBuilder<LeasingDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -188,20 +285,41 @@ public class SigningProviderServiceTests
 
         var provider = new Mock<ISigningProvider>();
         provider.Setup(p => p.Name).Returns("TestProvider");
-        provider.Setup(p => p.DownloadSignedDocumentAsync("test-request-1")).ReturnsAsync(pdfBytes);
+        var evidence = Prepare(provider, lease, pdfBytes);
+        await leasingDb.SaveChangesAsync();
 
         var signing = new SigningProviderService(
             provider.Object,
             leasingDb,
             Mock.Of<ICatalogAccessService>(),
-            Mock.Of<IContractGenerationService>(),
-            Mock.Of<ILeaseService>(),
+            evidence.Contracts,
+            new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance),
             Mock.Of<IUserService>(),
-            new ConfigurationBuilder().AddInMemoryCollection().Build(),
+            evidence.Config,
             NullLogger<SigningProviderService>.Instance);
 
+        await signing.HandleSignerCompletedAsync("test-request-1", "unknown", "unknown");
+        await signing.HandleSignerCompletedAsync("test-request-1", "tenant@trustrent.local", "rec-2");
+        await signing.HandleSignerCompletedAsync("test-request-1", "");
+        provider.Verify(p => p.DownloadSignedDocumentAsync(It.IsAny<string>()), Times.Never);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            signing.HandleWebhookAsync("TestProvider", "{}", "header"));
+
+        // The standard page lets a recipient edit their name after PIN verification.
+        evidence.Count = 1;
+        evidence.LandlordName = "Changed name";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => signing.RefreshAsync(leaseId, landlordId));
+        Assert.All(lease.Signatures, s => Assert.False(s.Signed));
+        Assert.Equal("Review", lease.Signatures.Single(s => s.UserId == landlordId).VerificationError);
+        evidence.LandlordName = "Landlord";
+        evidence.Count = 2;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => signing.RefreshAsync(leaseId, landlordId));
+        Assert.All(lease.Signatures, s => Assert.False(s.Signed));
+        Assert.Equal("Review", lease.Signatures.Single(s => s.UserId == landlordId).VerificationError);
+        evidence.Count = 1;
         // Two signers complete in order — on the old code both wrote the SAME SignatureRef.
         await signing.HandleSignerCompletedAsync("test-request-1", "landlord@trustrent.local", "rec-1");
+        evidence.Count = 2;
         await signing.HandleSignerCompletedAsync("test-request-1", "tenant@trustrent.local", "rec-2");
 
         var stored = await leasingDb.Leases.AsNoTracking().Include(l => l.Signatures).SingleAsync(l => l.Id == leaseId);
@@ -233,7 +351,7 @@ public class SigningProviderServiceTests
         var tenantId = Guid.NewGuid();
         var leaseId = Guid.NewGuid();
         var applicationId = Guid.NewGuid();
-        var pdfBytes = new byte[] { 0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x34 };
+        var pdfBytes = SigningEvidenceTests.Contract();
 
         // Real Catalog stack: application starts at ContractPendingSignature.
         var catalogOptions = new DbContextOptionsBuilder<CatalogDbContext>()
@@ -280,20 +398,23 @@ public class SigningProviderServiceTests
 
         var provider = new Mock<ISigningProvider>();
         provider.Setup(p => p.Name).Returns("TestProvider");
-        provider.Setup(p => p.DownloadSignedDocumentAsync("test-request-1")).ReturnsAsync(pdfBytes);
+        var evidence = Prepare(provider, lease, pdfBytes);
+        await leasingDb.SaveChangesAsync();
 
         var signing = new SigningProviderService(
             provider.Object,
             leasingDb,
             catalogAccess,
-            Mock.Of<IContractGenerationService>(),
-            Mock.Of<ILeaseService>(),
+            evidence.Contracts,
+            new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance),
             Mock.Of<IUserService>(),
-            new ConfigurationBuilder().AddInMemoryCollection().Build(),
+            evidence.Config,
             NullLogger<SigningProviderService>.Instance);
 
+        evidence.Count = 1;
         // First signer -> still pending; application unchanged.
         await signing.HandleSignerCompletedAsync("test-request-1", "landlord@trustrent.local", "rec-1");
+        evidence.Count = 2;
         // Second (last) signer -> lease AND application both AwaitingPayment.
         await signing.HandleSignerCompletedAsync("test-request-1", "tenant@trustrent.local", "rec-2");
 
@@ -313,7 +434,7 @@ public class SigningProviderServiceTests
         Assert.Equal(LeaseStatus.AwaitingPayment, afterDuplicateLease.Status);
         Assert.Equal(ApplicationStatus.AwaitingPayment, afterDuplicateApp.Status);
         // No duplicate audit row: the application status sync ran exactly once.
-        Assert.Single(afterDuplicateApp.History.Where(h => h.Action == "Aguarda Pagamento"));
+        Assert.Single(afterDuplicateApp.History, h => h.Action == "Aguarda Pagamento");
     }
 
     /// <summary>
@@ -347,6 +468,7 @@ public class SigningProviderServiceTests
         }
 
         public Task<User?> GetProfileAsync(Guid userId) => _inner.GetProfileAsync(userId);
+        public Task BindStripeCustomerAsync(Guid userId, string id) => _inner.BindStripeCustomerAsync(userId, id);
         public Task<PublicUserProfileDto?> GetPublicProfileAsync(Guid userId, Guid viewerUserId) => _inner.GetPublicProfileAsync(userId, viewerUserId);
         public Task UpdateProfileAsync(Guid userId, UpdateProfileDto request) => _inner.UpdateProfileAsync(userId, request);
         public Task<bool> PopulateNifIfEmptyAsync(Guid userId, string nif) => _inner.PopulateNifIfEmptyAsync(userId, nif);

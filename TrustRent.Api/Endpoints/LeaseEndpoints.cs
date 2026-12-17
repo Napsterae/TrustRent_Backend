@@ -24,11 +24,21 @@ using TrustRent.Shared.Services;
 
 namespace TrustRent.Api.Endpoints;
 
-public static class LeaseEndpoints
+public static partial class LeaseEndpoints
 {
+    public record EndManagementRequest(bool Confirmed);
+
     public static void MapLeaseEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/leases");
+        group.MapPost("/verify-document", async (VerifyDocumentRequest input, LeasingDbContext db, HttpContext ctx) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            if (input.Sha256 is not { Length: 64 } || !input.Sha256.All(Uri.IsHexDigit)) return Results.BadRequest();
+            var completedAt = await SigningReceipt.MatchAsync(db, input.Sha256, ctx.RequestAborted);
+            return Results.Ok(new { matched = completedAt.HasValue, completedAt });
+        }).AllowAnonymous().RequireRateLimiting("verify-document")
+          .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(1024));
         group.AddEndpointFilter(async (context, next) =>
         {
             try
@@ -40,6 +50,15 @@ public static class LeaseEndpoints
                 return Results.BadRequest(ex.Message);
             }
         });
+
+        group.MapPost("/{leaseId:guid}/notice-decisions/{kind}/{id:guid}/dispute", DisputeDecisionAsync).RequireAuthorization();
+        group.MapGet("/{leaseId:guid}/lifecycle", GetLifecycleAsync).RequireAuthorization();
+        group.MapPost("/{leaseId:guid}/lifecycle", ChangeLifecycleAsync).RequireAuthorization();
+        group.MapGet("/{leaseId:guid}/disputes", GetDisputesAsync).RequireAuthorization();
+        group.MapPost("/{leaseId:guid}/disputes/{disputeId:guid}/action", DisputeActionAsync).RequireAuthorization();
+        group.MapPost("/{leaseId:guid}/disputes/voluntary-payment", VoluntaryPaymentAsync).RequireAuthorization();
+        group.MapGet("/{leaseId:guid}/notice-deliveries", GetNoticeDeliveriesAsync).RequireAuthorization();
+        group.MapPost("/{leaseId:guid}/notice-deliveries/{logId:guid}", RecordNoticeDeliveryAsync).RequireAuthorization();
 
         var guest = app.MapGroup("/api/guarantor-guest/{token}/lease");
 
@@ -67,6 +86,22 @@ public static class LeaseEndpoints
             catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
         });
 
+        group.MapGet("/{leaseId:guid}/signing-receipt", async (Guid leaseId, LeasingDbContext db, HttpContext ctx) =>
+            TryGetUserId(ctx.User, out var actor) ? await ReceiptAsync(ctx, db, leaseId, actor) : Results.Unauthorized())
+            .RequireAuthorization();
+        guest.MapGet("/signing-receipt", async (string token, IGuarantorService guarantors, LeasingDbContext db, HttpContext ctx) =>
+        {
+            try
+            {
+                var person = await guarantors.GetByGuestTokenAsync(token);
+                var id = await db.Leases.Where(l => l.ApplicationId == person.ApplicationId && l.GuarantorRecordId == person.Id)
+                    .Select(l => l.Id).SingleOrDefaultAsync();
+                return await ReceiptAsync(ctx, db, id, person.Id, person.ApplicationId);
+            }
+            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+        });
+
         guest.MapGet("/contract", async (string token, IGuarantorService guarantorService, ILeaseService leaseService) =>
         {
             try
@@ -80,36 +115,7 @@ public static class LeaseEndpoints
             catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
             catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
             catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-            catch (FileNotFoundException e) { return Results.NotFound(e.Message); }
-        });
-
-        guest.MapPost("/request-signature", async (string token, [FromBody] RequestLeaseSignatureDto dto, IGuarantorService guarantorService, ILeaseService leaseService) =>
-        {
-            try
-            {
-                var guarantor = await guarantorService.GetByGuestTokenAsync(token);
-                var lease = await leaseService.GetLeaseByApplicationIdAsync(guarantor.ApplicationId, guarantor.Id);
-                if (lease is null) return Results.NotFound();
-                return Results.Ok(await leaseService.RequestSignatureAsync(lease.Id, guarantor.Id, dto));
-            }
-            catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
-            catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-            catch (ArgumentException e) { return Results.BadRequest(e.Message); }
-        });
-
-        guest.MapPost("/confirm-signature", async (string token, [FromBody] ConfirmLeaseSignatureDto dto, IGuarantorService guarantorService, ILeaseService leaseService) =>
-        {
-            try
-            {
-                var guarantor = await guarantorService.GetByGuestTokenAsync(token);
-                var lease = await leaseService.GetLeaseByApplicationIdAsync(guarantor.ApplicationId, guarantor.Id);
-                if (lease is null) return Results.NotFound();
-                return Results.Ok(await leaseService.ConfirmSignatureAsync(lease.Id, guarantor.Id, dto));
-            }
-            catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
-            catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
+            catch (FileNotFoundException) { return Results.NotFound("O documento não está disponível."); }
         });
 
         guest.MapPost("/accept-terms", async (string token, [FromBody] AcceptLeaseTermsDto dto, IGuarantorService guarantorService, ILeaseService leaseService) =>
@@ -126,28 +132,6 @@ public static class LeaseEndpoints
             catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
             catch (ArgumentException e) { return Results.BadRequest(e.Message); }
         });
-
-        guest.MapPost("/upload-signed-contract", async (string token, HttpRequest request, IGuarantorService guarantorService, ILeaseService leaseService) =>
-        {
-            if (!request.HasFormContentType) return Results.BadRequest("Enviar ficheiro como multipart/form-data.");
-            var form = await request.ReadFormAsync();
-            var file = form.Files.GetFile("file");
-            if (file is null || file.Length == 0) return Results.BadRequest("Ficheiro PDF não recebido.");
-            if (!file.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) return Results.BadRequest("Apenas ficheiros PDF são aceites.");
-            if (file.Length > 50 * 1024 * 1024) return Results.BadRequest("O ficheiro excede o tamanho máximo permitido (50 MB).");
-            try
-            {
-                var guarantor = await guarantorService.GetByGuestTokenAsync(token);
-                var lease = await leaseService.GetLeaseByApplicationIdAsync(guarantor.ApplicationId, guarantor.Id);
-                if (lease is null) return Results.NotFound();
-                using var ms = new MemoryStream();
-                await file.CopyToAsync(ms);
-                return Results.Ok(await leaseService.UploadSignedContractAsync(lease.Id, guarantor.Id, ms.ToArray(), file.FileName));
-            }
-            catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
-            catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-        }).DisableAntiforgery();
 
         // POST /api/leases/applications/{applicationId}/initiate
         group.MapPost("/applications/{applicationId:guid}/initiate",
@@ -235,39 +219,6 @@ public static class LeaseEndpoints
                 catch (ArgumentException e) { return Results.BadRequest(e.Message); }
             }).RequireAuthorization();
 
-        // POST /api/leases/{leaseId}/request-signature
-        group.MapPost("/{leaseId:guid}/request-signature",
-            async (Guid leaseId, [FromBody] RequestLeaseSignatureDto dto,
-                   ILeaseService service, ClaimsPrincipal user) =>
-            {
-                if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
-                try
-                {
-                    var lease = await service.RequestSignatureAsync(leaseId, userId, dto);
-                    return Results.Ok(lease);
-                }
-                catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-                catch (UnauthorizedAccessException) { return Results.Forbid(); }
-                catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-                catch (ArgumentException e) { return Results.BadRequest(e.Message); }
-            }).RequireAuthorization();
-
-        // POST /api/leases/{leaseId}/confirm-signature
-        group.MapPost("/{leaseId:guid}/confirm-signature",
-            async (Guid leaseId, [FromBody] ConfirmLeaseSignatureDto dto,
-                   ILeaseService service, ClaimsPrincipal user) =>
-            {
-                if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
-                try
-                {
-                    var lease = await service.ConfirmSignatureAsync(leaseId, userId, dto);
-                    return Results.Ok(lease);
-                }
-                catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-                catch (UnauthorizedAccessException) { return Results.Forbid(); }
-                catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-            }).RequireAuthorization();
-
         // POST /api/leases/{leaseId}/accept-terms
         group.MapPost("/{leaseId:guid}/accept-terms",
             async (Guid leaseId, [FromBody] AcceptLeaseTermsDto dto,
@@ -311,46 +262,19 @@ public static class LeaseEndpoints
                 catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-                catch (FileNotFoundException e) { return Results.NotFound(e.Message); }
+                catch (FileNotFoundException) { return Results.NotFound("O documento não está disponível."); }
             }).RequireAuthorization();
 
-        // POST /api/leases/{leaseId}/upload-signed-contract  (multipart/form-data)
-        group.MapPost("/{leaseId:guid}/upload-signed-contract",
-            async (Guid leaseId, HttpRequest request, ILeaseService service, ClaimsPrincipal user) =>
+        group.MapPost("/{leaseId:guid}/end-management",
+            async (Guid leaseId, EndManagementRequest request, ILeaseService service, ClaimsPrincipal user) =>
             {
                 if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
-                if (!request.HasFormContentType) return Results.BadRequest("Enviar ficheiro como multipart/form-data.");
-                var form = await request.ReadFormAsync();
-                var file = form.Files.GetFile("file");
-                if (file is null || file.Length == 0) return Results.BadRequest("Ficheiro PDF não recebido.");
-                if (!file.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
-                    return Results.BadRequest("Apenas ficheiros PDF são aceites.");
-                if (file.Length > 50 * 1024 * 1024) // 50MB limit
-                    return Results.BadRequest("O ficheiro excede o tamanho máximo permitido (50 MB).");
-                try
-                {
-                    using var ms = new MemoryStream();
-                    await file.CopyToAsync(ms);
-                    var lease = await service.UploadSignedContractAsync(leaseId, userId, ms.ToArray(), file.FileName);
-                    return Results.Ok(lease);
-                }
-                catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
-                catch (UnauthorizedAccessException e) { return Results.BadRequest(e.Message); }
-                catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
-            }).RequireAuthorization().DisableAntiforgery();
-
-        // GET /api/leases/{leaseId}/landlord-signed-contract
-        group.MapGet("/{leaseId:guid}/landlord-signed-contract",
-            async (Guid leaseId, ILeaseService service, ClaimsPrincipal user) =>
-            {
-                if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
-                try
-                {
-                    var bytes = await service.GetLandlordSignedContractAsync(leaseId, userId);
-                    if (bytes is null) return Results.NotFound("O contrato assinado pelo proprietário ainda não está disponível.");
-                    return Results.File(bytes, "application/pdf", $"contrato_assinado_proprietario_{leaseId}.pdf");
-                }
+                if (!request.Confirmed) return Results.BadRequest("Confirma o encerramento da gestão.");
+                try { return Results.Ok(await service.EndManagementAsync(leaseId, userId)); }
+                catch (KeyNotFoundException) { return Results.NotFound(); }
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
+                catch (InvalidOperationException e) { return Results.Conflict(e.Message); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict("O estado mudou. Verifica os movimentos."); }
             }).RequireAuthorization();
 
         // POST /api/leases/{leaseId}/cancel
@@ -372,9 +296,7 @@ public static class LeaseEndpoints
         // POST /api/leases/{leaseId}/renewal-response — respond to renewal notification
         group.MapPost("/{leaseId:guid}/renewal-response",
             async (Guid leaseId, [FromBody] RenewalResponseDto dto,
-                   LeasingDbContext db, IdentityDbContext identityDb,
-                   INotificationService notificationService, IEmailService emailService, ICommunicationContentService communicationContentService,
-                   ClaimsPrincipal user, HttpContext httpContext) =>
+                   LeasingDbContext db, ClaimsPrincipal user, HttpContext httpContext) =>
             {
                 if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
 
@@ -407,7 +329,10 @@ public static class LeaseEndpoints
                 if (userId != lease.TenantId && userId != lease.LandlordId) return Results.Forbid();
                 if (lease.Status != LeaseStatus.Active || lease.IsOpenEnded || !lease.AllowsRenewal)
                     return Results.BadRequest("Este contrato não admite renovação.");
-                if (DateTime.UtcNow.Date > LeaseValidator.ResponseDeadline(notification, userId == lease.LandlordId))
+                if (notification.Outcome == "NeedsReview" ||
+                    notification.TermEnd.HasValue && notification.TermEnd.Value.Date != lease.EndDate.Date ||
+                    LeaseDecisionPolicy.Today >= lease.EndDate.Date ||
+                    LeaseDecisionPolicy.Today > LeaseValidator.ResponseDeadline(notification, userId == lease.LandlordId))
                     return Results.BadRequest("O prazo de resposta à renovação já terminou.");
                 if (dto.Response == "Cancel" && userId == lease.LandlordId && LeaseValidator.IsFirstRenewalProtected(lease))
                     return Results.BadRequest("A oposição do senhorio à primeira renovação só pode produzir efeitos após três anos (Art. 1097.º, n.º 3).");
@@ -442,7 +367,7 @@ public static class LeaseEndpoints
                 // Registar comunicação legal com IP e timestamp
                 var communicationType = dto.Response == "Cancel" ? "NonRenewalResponse" : "RenewalResponse";
                 var content = dto.Response == "Cancel"
-                    ? $"O utilizador comunicou a sua intenção de NÃO RENOVAR o contrato de arrendamento (Lease ID: {leaseId})."
+                    ? LeaseDecisionPolicy.OppositionText(lease)
                     : $"O utilizador comunicou a sua intenção de RENOVAR o contrato de arrendamento (Lease ID: {leaseId}).";
 
                 var legalLog = new LegalCommunicationLog
@@ -460,90 +385,11 @@ public static class LeaseEndpoints
                 };
                 db.LegalCommunicationLogs.Add(legalLog);
 
-                // Se ambas as partes responderam, processar decisão imediatamente
-                if (notification.LandlordResponse != null && notification.TenantResponse != null)
-                {
-                    notification.Processed = true;
-
-                    if (notification.LandlordResponse == "Renew" && notification.TenantResponse == "Renew")
-                    {
-                        try { LeaseValidator.Renew(lease); }
-                        catch (ArgumentException ex) { return Results.BadRequest(ex.Message); }
-                        await db.SaveChangesAsync();
-
-                        await notificationService.SendNotificationAsync(
-                            lease.LandlordId, "LeaseRenewed",
-                            $"O contrato foi renovado até {lease.EndDate:dd/MM/yyyy}.", lease.Id);
-                        await notificationService.SendNotificationAsync(
-                            lease.TenantId, "LeaseRenewed",
-                            $"O contrato foi renovado até {lease.EndDate:dd/MM/yyyy}.", lease.Id);
-                    }
-                    else
-                    {
-                        // Pelo menos uma parte não quer renovar — contrato termina na data prevista
-                        lease.AllowsRenewal = false;
-                        lease.UpdatedAt = DateTime.UtcNow;
-
-                        var cancelledBy = notification.LandlordResponse == "Cancel" ? "senhorio" : "inquilino";
-                        var nonRenewalContent = $"Decisão de não renovação do contrato de arrendamento. " +
-                            $"O {cancelledBy} optou por não renovar. O contrato terminará em {lease.EndDate:dd/MM/yyyy}. " +
-                            $"Nos termos do Art. 9.º do NRAU (Lei n.º 6/2006), esta comunicação tem valor legal.";
-
-                        // Comunicação legal ao senhorio
-                        db.LegalCommunicationLogs.Add(new LegalCommunicationLog
-                        {
-                            LeaseId = leaseId,
-                            CommunicationType = "NonRenewalDecision",
-                            SenderId = Guid.Empty,
-                            RecipientId = lease.LandlordId,
-                            Content = nonRenewalContent,
-                            SentAt = DateTime.UtcNow,
-                            SenderIpAddress = "system",
-                            RenewalNotificationId = notification.Id,
-                            ContentHash = ComputeSha256(nonRenewalContent)
-                        });
-
-                        // Comunicação legal ao inquilino
-                        db.LegalCommunicationLogs.Add(new LegalCommunicationLog
-                        {
-                            LeaseId = leaseId,
-                            CommunicationType = "NonRenewalDecision",
-                            SenderId = Guid.Empty,
-                            RecipientId = lease.TenantId,
-                            Content = nonRenewalContent,
-                            SentAt = DateTime.UtcNow,
-                            SenderIpAddress = "system",
-                            RenewalNotificationId = notification.Id,
-                            ContentHash = ComputeSha256(nonRenewalContent)
-                        });
-
-                        await notificationService.SendNotificationAsync(
-                            lease.LandlordId, "LeaseNotRenewed",
-                            $"O contrato não será renovado. O {cancelledBy} optou por não renovar. Termina em {lease.EndDate:dd/MM/yyyy}.", lease.Id);
-                        await notificationService.SendNotificationAsync(
-                            lease.TenantId, "LeaseNotRenewed",
-                            $"O contrato não será renovado. O {cancelledBy} optou por não renovar. Termina em {lease.EndDate:dd/MM/yyyy}.", lease.Id);
-
-                        // Enviar emails de notificação de não renovação
-                        var landlordUser = await identityDb.Users.FindAsync(lease.LandlordId);
-                        var tenantUser = await identityDb.Users.FindAsync(lease.TenantId);
-                        var renderedTemplate = await communicationContentService.RenderEmailTemplateAsync(
-                            CommunicationEmailTemplateKeys.LeaseNonRenewalNotice,
-                            new Dictionary<string, string?>
-                            {
-                                ["LeaseReference"] = leaseId.ToString()[..8],
-                                ["DecisionActor"] = cancelledBy,
-                                ["LeaseEndDate"] = lease.EndDate.ToString("dd/MM/yyyy")
-                            });
-
-                        if (landlordUser?.Email != null)
-                            await emailService.SendEmailAsync(landlordUser.Email, renderedTemplate.Subject, renderedTemplate.BodyHtml);
-                        if (tenantUser?.Email != null)
-                            await emailService.SendEmailAsync(tenantUser.Email, renderedTemplate.Subject, renderedTemplate.BodyHtml);
-                    }
-                }
-
-                await db.SaveChangesAsync();
+                // A response records intent. Re-evaluate the latest delivery at the term boundary.
+                notification.TermEnd ??= lease.EndDate;
+                notification.DecisionVersion = Guid.NewGuid();
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict("A resposta mudou. Consulta a renovação novamente."); }
 
                 return Results.Ok(new LeaseRenewalStatusDto
                 {
@@ -559,6 +405,7 @@ public static class LeaseEndpoints
                     TenantResponse = notification.TenantResponse,
                     TenantRespondedAt = notification.TenantRespondedAt,
                     Processed = notification.Processed,
+                    Outcome = notification.Outcome,
                     LandlordNoticeDays = notification.LandlordNoticeDays,
                     TenantNoticeDays = notification.TenantNoticeDays
                 });
@@ -602,6 +449,7 @@ public static class LeaseEndpoints
                     TenantResponse = notification.TenantResponse,
                     TenantRespondedAt = notification.TenantRespondedAt,
                     Processed = notification.Processed,
+                    Outcome = notification.Outcome,
                     LandlordNoticeDays = notification.LandlordNoticeDays,
                     TenantNoticeDays = notification.TenantNoticeDays
                 });
@@ -706,9 +554,9 @@ public static class LeaseEndpoints
                 if (userId != lease.TenantId && userId != lease.LandlordId)
                     return Results.Forbid();
 
-                var now = DateTime.UtcNow;
-                var opposed = await LandlordOpposedAsync(db, lease);
-                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease, opposed);
+                var now = LeaseDecisionPolicy.Today;
+                var opposed = await LeaseDecisionPolicy.LandlordOpposedAsync(db, lease, now);
+                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease, opposed, now);
                 var canTerminate = userId == lease.TenantId && now >= eligibilityDate && lease.Status == LeaseStatus.Active;
                 var noticeStart = now.Date < eligibilityDate ? eligibilityDate : now.Date;
                 var noticeDays = LeaseValidator.GetTenantDenunciaNoticeDays(lease, noticeStart, opposed);
@@ -726,7 +574,7 @@ public static class LeaseEndpoints
                 }
 
                 var hasPending = await db.LeaseTerminationRequests
-                    .AnyAsync(r => r.LeaseId == leaseId && r.Status == "Pending");
+                    .AnyAsync(r => r.LeaseId == leaseId && (r.Status == "Pending" || r.Status == "NeedsReview"));
 
                 return Results.Ok(new EarlyTerminationInfoDto
                 {
@@ -760,9 +608,10 @@ public static class LeaseEndpoints
                 var lease = await db.Leases.FindAsync(leaseId);
                 if (lease == null) return Results.NotFound("Arrendamento não encontrado.");
 
-                var now = DateTime.UtcNow;
+                var requestedAt = DateTime.UtcNow;
+                var now = NoticeDeliveryRules.LocalDate(requestedAt).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
                 var proposedDate = dto.ProposedTerminationDate.ToUniversalTime().Date;
-                var opposed = await LandlordOpposedAsync(db, lease);
+                var opposed = await LeaseDecisionPolicy.LandlordOpposedAsync(db, lease, now);
 
                 // Validação completa (prazo certo: Art. 1098.º CC; duração indeterminada: Art. 1100.º n.º 1 CC)
                 try
@@ -770,7 +619,7 @@ public static class LeaseEndpoints
                     if (lease.IsOpenEnded)
                         LeaseValidator.ValidateTenantOpenEndedDenuncia(lease, userId, proposedDate, now);
                     else
-                        LeaseValidator.ValidateEarlyTermination(lease, userId, opposed);
+                        LeaseValidator.ValidateEarlyTermination(lease, userId, opposed, now);
                 }
                 catch (ArgumentException ex)
                 {
@@ -787,7 +636,7 @@ public static class LeaseEndpoints
 
                 // Verificar se já existe pedido pendente
                 var existingRequest = await db.LeaseTerminationRequests
-                    .AnyAsync(r => r.LeaseId == leaseId && r.Status == "Pending");
+                    .AnyAsync(r => r.LeaseId == leaseId && (r.Status == "Pending" || r.Status == "NeedsReview"));
                 if (existingRequest)
                     return Results.BadRequest("Já existe um pedido de denúncia antecipada pendente para este contrato.");
 
@@ -796,13 +645,13 @@ public static class LeaseEndpoints
 
                 if (proposedDate <= now.Date || proposedDate != LeaseValidator.MonthEnd(proposedDate))
                     return Results.BadRequest("Escolha o último dia de um mês futuro ou do mês em curso (Art. 1098.º ou 1100.º do Código Civil).");
-                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease, opposed);
+                var eligibilityDate = LeaseValidator.GetTenantDenunciaEarliestEligibilityDate(lease, opposed, now);
                 var noticeDays = LeaseValidator.GetTenantDenunciaNoticeDays(lease, now, opposed);
                 var noticeEnd = now.Date.AddDays(noticeDays);
                 var earliestDate = LeaseValidator.MonthEnd(noticeEnd);
 
                 // A data proposta não pode ser posterior ao fim do contrato em contratos com prazo certo
-                if (!lease.IsOpenEnded && proposedDate > lease.EndDate)
+                if (!lease.IsOpenEnded && proposedDate >= lease.EndDate.Date)
                     return Results.BadRequest("A data proposta não pode ser posterior à data de término do contrato. Utilize a oposição à renovação em vez da denúncia antecipada.");
 
                 // Use the notice shortfall, excluding any extra days to the end of the month.
@@ -825,6 +674,7 @@ public static class LeaseEndpoints
                     LeaseId = leaseId,
                     RequestedById = userId,
                     TerminationType = "EarlyTermination",
+                    RequestedAt = requestedAt,
                     Reason = dto.Reason,
                     RequiredNoticeDays = noticeDays,
                     EarliestTerminationDate = earliestDate,
@@ -840,22 +690,12 @@ public static class LeaseEndpoints
                 db.LeaseTerminationRequests.Add(terminationRequest);
 
                 // Criar comunicação legal
-                var content = lease.IsOpenEnded
-                    ? $"Denúncia do contrato de arrendamento de duração indeterminada (Art. 1100.º n.º 1 CC). " +
-                      $"O inquilino comunicou a sua intenção de terminar o contrato em {proposedDate:dd/MM/yyyy}. " +
-                      $"Pré-aviso legal: {noticeDays} dias. Sem indemnização (pré-aviso cumprido). " +
-                      $"Motivo: {dto.Reason}"
-                    : $"Denúncia antecipada do contrato de arrendamento (Art. 1098.º CC). " +
-                      $"O inquilino comunicou a sua intenção de terminar o contrato em {proposedDate:dd/MM/yyyy}. " +
-                      $"Pré-aviso legal: {noticeDays} dias. " +
-                      (indemnificationRequired
-                          ? $"Indemnização devida: {indemnification:F2}€. "
-                          : "Sem indemnização (pré-aviso cumprido). ") +
-                      $"Motivo: {dto.Reason}";
+                var content = LeaseDecisionPolicy.ExitText(lease, proposedDate);
 
                 var legalLog = new LegalCommunicationLog
                 {
                     LeaseId = leaseId,
+                    TerminationRequestId = terminationRequest.Id,
                     CommunicationType = "EarlyTerminationNotice",
                     SenderId = userId,
                     RecipientId = lease.LandlordId,
@@ -923,6 +763,7 @@ public static class LeaseEndpoints
                     {
                         r.Id,
                         r.TerminationType,
+                        r.DisputedAt,
                         r.Reason,
                         r.RequestedAt,
                         r.RequiredNoticeDays,
@@ -997,7 +838,7 @@ public static class LeaseEndpoints
                         "de habitação própria ou do seu descendente, pelo que é necessária a declaração expressa deste requisito.");
 
                 var hasPending = await db.LeaseTerminationRequests
-                    .AnyAsync(r => r.LeaseId == leaseId && r.Status == "Pending");
+                    .AnyAsync(r => r.LeaseId == leaseId && (r.Status == "Pending" || r.Status == "NeedsReview"));
                 if (hasPending)
                     return Results.BadRequest("Já existe um pedido de terminação pendente para este contrato.");
 
@@ -1033,8 +874,8 @@ public static class LeaseEndpoints
                     $"O senhorio comunica a denúncia para habitação própria permanente do beneficiário {beneficiaryName} " +
                     $"({(relation == "Self" ? "próprio senhorio" : "descendente de 1.º grau")}). " +
                     $"Requisitos legais do Art. 1102.º n.º 1 CC (propriedade há ≥2 anos e ausência de outra habitação própria há ≥1 ano): declaração do senhorio, não verificada pela plataforma. " +
-                    $"Pré-aviso legal: 6 meses — o contrato termina em {proposedDate:dd/MM/yyyy}. " +
-                    $"Indemnização devida ao inquilino: 12 rendas mensais = {indemnification:F2}€ (Art. 1102.º n.º 1 CC).";
+                    $"Data de saída proposta para análise: {proposedDate:dd/MM/yyyy}. " +
+                    $"Indemnização estimada para o inquilino: 12 rendas mensais = {indemnification:F2}€ (Art. 1102.º n.º 1 CC).";
 
                 db.LegalCommunicationLogs.Add(new LegalCommunicationLog
                 {
@@ -1054,8 +895,8 @@ public static class LeaseEndpoints
 
                 await notificationService.SendNotificationAsync(
                     lease.TenantId, "HousingNeed",
-                    $"O senhorio denunciou o contrato para necessidade de habitação (Art. 1102.º CC). " +
-                    $"O contrato termina em {proposedDate:dd/MM/yyyy} e é devida indemnização de 12 rendas ({indemnification:F2}€).",
+                    $"O senhorio registou uma intenção de denúncia por necessidade de habitação (Art. 1102.º CC). " +
+                    $"A data proposta de {proposedDate:dd/MM/yyyy} e a indemnização estimada de {indemnification:F2}€ requerem análise.",
                     lease.Id);
 
                 return Results.Ok(new
@@ -1082,91 +923,39 @@ public static class LeaseEndpoints
                 if (userId != lease.TenantId && userId != lease.LandlordId)
                     return Results.Forbid();
 
-                // Verificar último aumento
-                var lastIncrease = await db.RentIncreaseRequests
-                    .Where(r => r.LeaseId == leaseId && r.Applied)
-                    .OrderByDescending(r => r.ProcessedAt)
-                    .FirstOrDefaultAsync();
-
-                var lastIncreaseDate = lastIncrease?.ProcessedAt;
-                var referenceDate = lastIncreaseDate ?? lease.StartDate;
-                var oneYearAfter = referenceDate.AddYears(1);
-                var canIncreaseNow = lease.Status == LeaseStatus.Active
-                    && userId == lease.LandlordId
-                    && DateTime.UtcNow >= oneYearAfter;
-
-                string? cannotReason = null;
-                if (lease.Status != LeaseStatus.Active)
-                    cannotReason = "O contrato não está ativo.";
-                else if (userId != lease.LandlordId)
-                    cannotReason = "Apenas o senhorio pode solicitar atualização de renda.";
-                else if (DateTime.UtcNow < oneYearAfter)
-                    cannotReason = $"A atualização só é possível após {oneYearAfter:dd/MM/yyyy} (1 ano desde o início ou última atualização).";
-
-                var hasPending = await db.RentIncreaseRequests
-                    .AnyAsync(r => r.LeaseId == leaseId && (r.Status == "Pending" || r.Status == "Contested"));
-                if (hasPending)
-                {
-                    canIncreaseNow = false;
-                    cannotReason = "Já existe um pedido de aumento de renda pendente.";
-                }
-
-                // Coeficiente atual — falha explícita se o ano não tiver coeficiente configurado
-                // (nunca aplicar silenciosamente 1.0; Art. 24.º do NRAU).
-                var nextEffectiveDate = DateTime.UtcNow.AddDays(30);
-                if (nextEffectiveDate >= lease.EndDate)
-                {
-                    canIncreaseNow = false;
-                    cannotReason = "O contrato termina antes de a atualização poder produzir efeitos.";
-                }
+                var lastIncrease = await RentIncreasePolicy.LastAsync(db, leaseId);
+                var lastIncreaseDate = lastIncrease?.EffectiveDate;
+                var anchor = (lastIncreaseDate ?? lease.StartDate).Date;
+                var now = DateTime.UtcNow;
+                var nextEffectiveDate = RentIncreasePolicy.DueAfter(lease, now);
                 var currentYear = nextEffectiveDate.Year;
-                decimal currentCoeff = 0m;
-                decimal proposedRent = 0m;
-                decimal increasePercentage = 0m;
-                string? coefficientError = null;
-
+                var hasPending = await db.RentIncreaseRequests
+                    .AnyAsync(r => r.LeaseId == leaseId && RentIncreasePolicy.Open.Contains(r.Status));
+                var cannotReason = hasPending ? "Já existe um pedido em aberto." :
+                    userId != lease.LandlordId ? "Apenas o senhorio pode solicitar a atualização." :
+                    RentIncreasePolicy.BlockReason(lease, anchor, now, nextEffectiveDate);
+                decimal currentCoeff = 0m, proposedRent = 0m, increasePercentage = 0m;
+                decimal? accCoeff = null, accRent = null, accPercentage = null;
+                string? accDetails = null;
                 try
                 {
-                    currentCoeff = ineCoefficients.GetCoefficient(currentYear);
-                }
-                catch (InvalidOperationException ex)
-                {
-                    coefficientError = ex.Message;
-                    canIncreaseNow = false;
-                    cannotReason = ex.Message;
-                }
-
-                if (coefficientError == null)
-                {
+                    currentCoeff = RentIncreasePolicy.Quote(ineCoefficients, anchor, nextEffectiveDate, false).Value;
                     proposedRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, currentCoeff);
                     increasePercentage = Math.Round((currentCoeff - 1) * 100, 4);
                 }
+                catch (InvalidOperationException ex) { cannotReason ??= ex.Message; }
 
-                // Acumulação (se não aumentou nos últimos 3 anos)
-                var lastIncreaseYear = lastIncrease?.CoefficientYear ?? lease.StartDate.Year;
-                var yearsWithout = currentYear - lastIncreaseYear;
-                var canAccumulate = yearsWithout > 1;
-                decimal? accCoeff = null;
-                decimal? accRent = null;
-                decimal? accPercentage = null;
-                string? accDetails = null;
-
-                if (canAccumulate && coefficientError == null)
+                if (cannotReason == null)
                 {
                     try
                     {
-                        var (coefficient, details) = ineCoefficients.GetAccumulatedCoefficient(lastIncreaseYear, currentYear);
-                        accCoeff = coefficient;
-                        accRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, coefficient);
-                        accPercentage = Math.Round((coefficient - 1) * 100, 4);
-                        accDetails = details;
+                        var quote = RentIncreasePolicy.Quote(ineCoefficients, anchor, nextEffectiveDate, true);
+                        accCoeff = quote.Value;
+                        accDetails = quote.Details;
+                        accRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, quote.Value);
+                        accPercentage = Math.Round((quote.Value - 1) * 100, 4);
                     }
-                    catch (InvalidOperationException ex)
-                    {
-                        // Ano sem coeficiente configurado — sem no-op silencioso.
-                        canAccumulate = false;
-                        accDetails = ex.Message;
-                    }
+                    catch (InvalidOperationException ex) { accDetails = ex.Message; }
                 }
 
                 return Results.Ok(new RentIncreaseInfoDto
@@ -1178,10 +967,12 @@ public static class LeaseEndpoints
                     ProposedRent = proposedRent,
                     IncreasePercentage = increasePercentage,
                     IncreaseAmount = proposedRent - lease.MonthlyRent,
-                    CanIncreaseNow = canIncreaseNow,
+                    CanIncreaseNow = cannotReason == null,
+                    EstimatedEffectiveDate = nextEffectiveDate,
+                    AgreementDeclaration = RentIncreasePolicy.Agreement,
                     CannotIncreaseReason = cannotReason,
-                    EarliestIncreaseDate = canIncreaseNow ? null : oneYearAfter,
-                    CanAccumulate = canAccumulate,
+                    EarliestIncreaseDate = anchor.AddYears(1),
+                    CanAccumulate = accCoeff.HasValue,
                     AccumulatedCoefficient = accCoeff,
                     AccumulatedProposedRent = accRent,
                     AccumulatedIncreasePercentage = accPercentage,
@@ -1193,8 +984,7 @@ public static class LeaseEndpoints
 
         group.MapPost("/{leaseId:guid}/request-rent-increase",
             async (Guid leaseId, [FromBody] RequestRentIncreaseDto dto,
-                   LeasingDbContext db, IdentityDbContext identityDb, [FromServices] IIneCoefficientService ineCoefficients,
-                   INotificationService notificationService, IEmailService emailService, ICommunicationContentService communicationContentService,
+                   LeasingDbContext db, [FromServices] IIneCoefficientService ineCoefficients,
                    HttpContext httpContext, ClaimsPrincipal user) =>
             {
                 if (!TryGetUserId(user, out var userId))
@@ -1207,56 +997,31 @@ public static class LeaseEndpoints
                 if (lease.Status != LeaseStatus.Active)
                     return Results.BadRequest("Apenas contratos ativos podem ter a renda atualizada.");
 
-                // Verificar 1 ano desde último aumento ou início
-                var lastIncrease = await db.RentIncreaseRequests
-                    .Where(r => r.LeaseId == leaseId && r.Applied)
-                    .OrderByDescending(r => r.ProcessedAt)
-                    .FirstOrDefaultAsync();
+                if (dto.AgreementDeclaration != RentIncreasePolicy.Agreement)
+                    return Results.BadRequest("Confirma o regime de atualização aplicável ao arrendamento.");
+                if (await db.RentIncreaseRequests.AnyAsync(r => r.LeaseId == leaseId && RentIncreasePolicy.Open.Contains(r.Status)))
+                    return Results.Conflict("Já existe um pedido de atualização em aberto.");
 
-                var referenceDate = lastIncrease?.ProcessedAt ?? lease.StartDate;
-                if (DateTime.UtcNow < referenceDate.AddYears(1))
-                    return Results.BadRequest($"A atualização só é possível após {referenceDate.AddYears(1):dd/MM/yyyy} (1 ano desde o início ou última atualização).");
+                var now = DateTime.UtcNow;
+                var anchor = (await RentIncreasePolicy.LastAsync(db, leaseId))?.EffectiveDate ?? lease.StartDate;
+                var effectiveDate = RentIncreasePolicy.DueAfter(lease, now);
+                if (RentIncreasePolicy.BlockReason(lease, anchor, now, effectiveDate) is { } blocked)
+                    return Results.BadRequest(blocked);
 
-                // Verificar pedido pendente
-                var hasPending = await db.RentIncreaseRequests
-                    .AnyAsync(r => r.LeaseId == leaseId && (r.Status == "Pending" || r.Status == "Contested"));
-                if (hasPending)
-                    return Results.BadRequest("Já existe um pedido de aumento de renda pendente.");
-
-                var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
-                var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
-
-                // Calcular coeficiente — um ano sem coeficiente configurado rejeita o pedido
-                // em vez de aplicar silenciosamente 1.0 (Art. 24.º do NRAU).
-                var effectiveDate = DateTime.UtcNow.AddDays(30);
-                if (effectiveDate >= lease.EndDate)
-                    return Results.BadRequest("O contrato termina antes de a atualização poder produzir efeitos.");
                 decimal coefficient;
                 string details;
-                bool accumulated = false;
-
                 try
                 {
-                    if (dto.UseAccumulated)
-                    {
-                        var lastYear = lastIncrease?.CoefficientYear ?? lease.StartDate.Year;
-                        (coefficient, details) = ineCoefficients.GetAccumulatedCoefficient(lastYear, effectiveDate.Year);
-                        accumulated = effectiveDate.Year - lastYear > 1;
-                    }
-                    else
-                    {
-                        coefficient = ineCoefficients.GetCoefficient(effectiveDate.Year);
-                        details = $"Coeficiente {effectiveDate.Year}: {coefficient}";
-                    }
+                    (coefficient, details) = RentIncreasePolicy.Quote(ineCoefficients, anchor.Date, effectiveDate, dto.UseAccumulated);
                 }
-                catch (InvalidOperationException ex)
-                {
-                    return Results.BadRequest(ex.Message);
-                }
+                catch (InvalidOperationException ex) { return Results.BadRequest(ex.Message); }
 
                 var newRent = RentIncreaseRequest.CalculateNewRent(lease.MonthlyRent, coefficient);
+                if (dto.ExpectedRent != newRent || dto.ExpectedCoefficient != coefficient)
+                    return Results.Conflict("Os valores mudaram. Atualiza a página e confirma a nova proposta.");
                 var percentage = Math.Round((coefficient - 1) * 100, 4);
-                var contestDeadline = effectiveDate;
+                var ipAddress = IpHashHelper.Hash(httpContext.Connection.RemoteIpAddress?.ToString()) ?? "unknown";
+                var userAgent = UserAgentHelper.Simplify(httpContext.Request.Headers.UserAgent.ToString());
 
                 var request = new RentIncreaseRequest
                 {
@@ -1267,27 +1032,24 @@ public static class LeaseEndpoints
                     IncreasePercentage = percentage,
                     CoefficientApplied = coefficient,
                     CoefficientYear = effectiveDate.Year,
-                    AccumulatedCoefficients = accumulated,
-                    AccumulatedDetails = accumulated ? details : null,
+                    Status = "AwaitingDelivery",
+                    AgreementDeclaration = RentIncreasePolicy.Agreement,
+                    RequestedAt = now,
+                    AccumulatedCoefficients = dto.UseAccumulated,
+                    AccumulatedDetails = dto.UseAccumulated ? details : null,
                     EffectiveDate = effectiveDate,
-                    ContestationDeadline = contestDeadline,
+                    ContestationDeadline = RentIncreasePolicy.Day(now).AddDays(30),
                     RequesterIpAddress = ipAddress,
                     RequesterUserAgent = userAgent
                 };
                 db.RentIncreaseRequests.Add(request);
 
-                // Comunicação legal
-                var content = $"Atualização de renda comunicada pelo senhorio (Art. 1077.º CC / Art. 24.º NRAU). " +
-                    $"Renda atual: {lease.MonthlyRent:F2}€. Nova renda proposta: {newRent:F2}€ " +
-                    $"(aumento de {percentage}%, coeficiente {coefficient}). " +
-                    $"Data de entrada em vigor: {effectiveDate:dd/MM/yyyy}. " +
-                    $"Prazo para contestação: {contestDeadline:dd/MM/yyyy}. " +
-                    (accumulated ? $"Coeficientes acumulados: {details}." : $"Coeficiente {effectiveDate.Year}: {coefficient}.");
-
+                var content = RentIncreasePolicy.Notice(request);
                 db.LegalCommunicationLogs.Add(new LegalCommunicationLog
                 {
                     LeaseId = leaseId,
                     CommunicationType = "RentIncreaseNotice",
+                    RentIncreaseRequestId = request.Id,
                     SenderId = userId,
                     RecipientId = lease.TenantId,
                     Content = content,
@@ -1297,32 +1059,11 @@ public static class LeaseEndpoints
                     ContentHash = ComputeSha256(content)
                 });
 
-                await db.SaveChangesAsync();
-
-                // Notificação ao inquilino
-                await notificationService.SendNotificationAsync(
-                    lease.TenantId, "RentIncrease",
-                    $"O senhorio comunicou uma atualização de renda de {lease.MonthlyRent:F2}€ para {newRent:F2}€ (aumento de {percentage}%). " +
-                    $"Entra em vigor a {effectiveDate:dd/MM/yyyy}. Tem até {contestDeadline:dd/MM/yyyy} para contestar.",
-                    lease.Id);
-
-                // Email ao inquilino
-                var tenantUser = await identityDb.Users.FindAsync(lease.TenantId);
-                if (tenantUser?.Email != null)
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException
+                    { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation, ConstraintName: "UX_RentIncrease_Open" })
                 {
-                    var renderedTemplate = await communicationContentService.RenderEmailTemplateAsync(
-                        CommunicationEmailTemplateKeys.LeaseRentIncreaseNotice,
-                        new Dictionary<string, string?>
-                        {
-                            ["LeaseReference"] = leaseId.ToString()[..8],
-                            ["CurrentRent"] = $"{lease.MonthlyRent:F2}€",
-                            ["NewRent"] = $"{newRent:F2}€ (aumento de {percentage}%)",
-                            ["IncreasePercentage"] = $"{percentage}%",
-                            ["CoefficientApplied"] = $"{coefficient}",
-                            ["EffectiveDate"] = effectiveDate.ToString("dd/MM/yyyy"),
-                            ["ContestationDeadline"] = contestDeadline.ToString("dd/MM/yyyy")
-                        });
-                    await emailService.SendEmailAsync(tenantUser.Email, renderedTemplate.Subject, renderedTemplate.BodyHtml);
+                    return Results.Conflict("Já existe um pedido de atualização em aberto.");
                 }
 
                 return Results.Ok(new RentIncreaseResultDto
@@ -1332,10 +1073,28 @@ public static class LeaseEndpoints
                     NewRent = newRent,
                     IncreasePercentage = percentage,
                     CoefficientApplied = coefficient,
-                    EffectiveDate = effectiveDate,
-                    ContestationDeadline = contestDeadline,
-                    Status = "Pending"
+                    EstimatedEffectiveDate = effectiveDate,
+                    Status = "AwaitingDelivery"
                 });
+            }).RequireAuthorization();
+
+        group.MapPost("/{leaseId:guid}/rent-increase/{requestId:guid}/withdraw",
+            async (Guid leaseId, Guid requestId, LeasingDbContext db, ClaimsPrincipal user) =>
+            {
+                if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+                var lease = await db.Leases.FindAsync(leaseId);
+                if (lease == null) return Results.NotFound();
+                if (actor != lease.LandlordId) return Results.Forbid();
+                var request = await db.RentIncreaseRequests.SingleOrDefaultAsync(r => r.LeaseId == leaseId && r.Id == requestId);
+                if (request == null) return Results.NotFound();
+                if (request.RequestedById != actor || request.Applied || request.Contested ||
+                    request.Status is not ("AwaitingDelivery" or "NeedsReview"))
+                    return Results.Conflict("Este pedido não pode ser retirado.");
+                request.Status = "Cancelled";
+                request.ProcessedAt = DateTime.UtcNow;
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict("O pedido mudou. Volta a consultar a atualização."); }
+                return Results.Ok(new { request.Status });
             }).RequireAuthorization();
 
         group.MapPost("/{leaseId:guid}/rent-increase/{requestId:guid}/contest",
@@ -1355,9 +1114,9 @@ public static class LeaseEndpoints
                 var request = await db.RentIncreaseRequests.FindAsync(requestId);
                 if (request == null || request.LeaseId != leaseId)
                     return Results.NotFound("Pedido de aumento não encontrado.");
-                if (request.Status != "Pending")
+                if (!RentIncreasePolicy.Open.Contains(request.Status) || request.Contested || request.Applied)
                     return Results.BadRequest("Este pedido já não pode ser contestado.");
-                if (DateTime.UtcNow > request.ContestationDeadline)
+                if (request.Status == "Scheduled" && RentIncreasePolicy.Day(DateTime.UtcNow) > request.ContestationDeadline)
                     return Results.BadRequest($"O prazo para contestação expirou em {request.ContestationDeadline:dd/MM/yyyy}.");
                 if (string.IsNullOrWhiteSpace(dto.Reason))
                     return Results.BadRequest("O motivo da contestação é obrigatório.");
@@ -1379,6 +1138,7 @@ public static class LeaseEndpoints
                 {
                     LeaseId = leaseId,
                     CommunicationType = "RentIncreaseContestation",
+                    RentIncreaseRequestId = request.Id,
                     SenderId = userId,
                     RecipientId = lease.LandlordId,
                     Content = content,
@@ -1388,7 +1148,8 @@ public static class LeaseEndpoints
                     ContentHash = ComputeSha256(content)
                 });
 
-                await db.SaveChangesAsync();
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict("O pedido mudou. Volta a consultar a atualização."); }
 
                 // Notificação ao senhorio
                 await notificationService.SendNotificationAsync(
@@ -1426,6 +1187,7 @@ public static class LeaseEndpoints
                 if (userId != lease.TenantId && userId != lease.LandlordId)
                     return Results.Forbid();
 
+                var today = RentIncreasePolicy.Day(DateTime.UtcNow);
                 var history = await db.RentIncreaseRequests
                     .Where(r => r.LeaseId == leaseId)
                     .OrderByDescending(r => r.RequestedAt)
@@ -1440,8 +1202,11 @@ public static class LeaseEndpoints
                         r.AccumulatedCoefficients,
                         r.AccumulatedDetails,
                         r.RequestedAt,
-                        r.EffectiveDate,
-                        r.ContestationDeadline,
+                        EffectiveDate = r.Status == "Scheduled" || r.Applied ? (DateTime?)r.EffectiveDate : null,
+                        ContestationDeadline = r.Status == "Scheduled" ? (DateTime?)r.ContestationDeadline : null,
+                        ReviewReason = r.Status == "Pending" ? RentIncreasePolicy.Legacy : r.ReviewReason,
+                        CanContest = !r.Applied && !r.Contested && RentIncreasePolicy.Open.Contains(r.Status)
+                            && (r.Status != "Scheduled" || today <= r.ContestationDeadline),
                         r.Status,
                         r.Contested,
                         r.ContestedAt,
@@ -1667,14 +1432,17 @@ public static class LeaseEndpoints
         // Step 1: Request PIN code (authenticated)
         group.MapPost("/{leaseId:guid}/request-signing-pin",
             async (Guid leaseId, HttpContext ctx,
-                   DocumentSigningPinService pinSvc) =>
+                   DocumentSigningPinService pinSvc, LeasingDbContext db) =>
             {
                 if (!TryGetUserId(ctx.User, out var userId))
                     return Results.Unauthorized();
                 try
                 {
+                    var lease = await db.Leases.AsNoTracking().Include(l => l.Signatures).SingleOrDefaultAsync(l => l.Id == leaseId);
+                    if (lease == null || !SigningProviderService.CanRequestPin(lease, userId)) return Results.Forbid();
+                    var convention = SigningConvention.Offer(lease.ContractFileHash);
                     var result = await pinSvc.RequestPinAsync(userId, leaseId);
-                    return Results.Ok(result);
+                    return Results.Ok(new { result.SentVia, convention });
                 }
                 catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
@@ -1683,16 +1451,20 @@ public static class LeaseEndpoints
         // Step 2: Verify PIN + get embedded signing URL (authenticated)
         group.MapPost("/{leaseId:guid}/verify-signing-pin",
             async (Guid leaseId, VerifyPinRequest body, HttpContext ctx,
-                   DocumentSigningPinService pinSvc, ISigningProviderService svc) =>
+                   DocumentSigningPinService pinSvc, ISigningProviderService svc, LeasingDbContext db) =>
             {
                 if (!TryGetUserId(ctx.User, out var userId))
                     return Results.Unauthorized();
                 try
                 {
+                    var hash = await db.Leases.AsNoTracking().Where(l => l.Id == leaseId)
+                        .Select(l => l.ContractFileHash).SingleOrDefaultAsync();
+                    if (body.Acceptance?.Matches(hash) != true)
+                        return Results.BadRequest(new { error = SigningConvention.Error });
                     var valid = await pinSvc.VerifyPinAsync(userId, leaseId, body.Code);
                     if (!valid)
                         return Results.BadRequest(new { error = "Código inválido ou expirado." });
-                    var result = await svc.InitiateEmbeddedSigningAsync(leaseId, userId);
+                    var result = await svc.InitiateEmbeddedSigningAsync(leaseId, userId, body.Acceptance);
                     return Results.Ok(result);
                 }
                 catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
@@ -1700,56 +1472,122 @@ public static class LeaseEndpoints
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
             }).RequireAuthorization();
 
-        // Guest guarantor: request PIN (token-based, unauthenticated)
-        guest.MapPost("/request-signing-pin",
-            async (string token, DocumentSigningPinService pinSvc) =>
+        guest.MapPost("/request-signing-pin", async (string token, IGuarantorService guarantors,
+            LeasingDbContext db, DocumentSigningPinService pins) =>
+        {
+            try
             {
-                try
-                {
-                    var result = await pinSvc.RequestPinForGuestAsync(token);
-                    return Results.Ok(result);
-                }
-                catch (NotImplementedException) { return Results.StatusCode(501); }
-            });
+                var (leaseId, recordId, email, hash) = await GuestSignerAsync(token, guarantors, db);
+                var convention = SigningConvention.Offer(hash);
+                var result = await pins.RequestGuestPinAsync(recordId, email, leaseId);
+                return Results.Ok(new { result.SentVia, convention });
+            }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+            catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
+        });
 
-        // Guest guarantor: verify PIN + get embedded signing URL (token-based)
-        guest.MapPost("/verify-signing-pin",
-            async (string token, VerifyPinRequest body,
-                   DocumentSigningPinService pinSvc, ISigningProviderService svc) =>
+        guest.MapPost("/verify-signing-pin", async (string token, VerifyPinRequest body, IGuarantorService guarantors,
+            LeasingDbContext db, DocumentSigningPinService pins, ISigningProviderService signing) =>
+        {
+            try
             {
-                try
-                {
-                    var valid = await pinSvc.VerifyPinForGuestAsync(token, body.Code);
-                    if (!valid)
-                        return Results.BadRequest(new { error = "Código inválido ou expirado." });
-                    var result = await svc.InitiateEmbeddedSigningForGuestAsync(token);
-                    return Results.Ok(result);
-                }
-                catch (NotImplementedException) { return Results.StatusCode(501); }
-            });
+                var (leaseId, recordId, _, hash) = await GuestSignerAsync(token, guarantors, db);
+                if (body.Acceptance?.Matches(hash) != true)
+                    return Results.BadRequest(new { error = SigningConvention.Error });
+                if (!await pins.VerifyPinAsync(recordId, leaseId, body.Code))
+                    return Results.BadRequest(new { error = "Código inválido ou expirado." });
+                return Results.Ok(await signing.InitiateEmbeddedSigningAsync(leaseId, recordId, body.Acceptance));
+            }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+            catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
+        });
 
-        // Webhook: Documenso (no auth — HMAC verified in handler)
-        app.MapPost("/api/leases/signature-webhook/documenso",
-            async (HttpContext ctx, ISigningProviderService svc) =>
-            {
-                var body = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
-                var sig = ctx.Request.Headers["Documenso-Signature"].ToString();
-                await svc.HandleWebhookAsync("Documenso", body, sig);
-                return Results.Ok();
-            });
+        group.MapPost("/{leaseId:guid}/refresh-signing", async (Guid leaseId, ClaimsPrincipal user,
+            ISigningProviderService signing, ILeaseService leases) =>
+        {
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            return await RefreshSigningAsync(leaseId, userId, signing, leases);
+        }).RequireAuthorization();
 
-        // Webhook: DocuSeal (no auth — HMAC verified in handler)
-        app.MapPost("/api/leases/signature-webhook/docuseal",
-            async (HttpContext ctx, ISigningProviderService svc) =>
+        guest.MapPost("/refresh-signing", async (string token, IGuarantorService guarantors,
+            ISigningProviderService signing, ILeaseService leases) =>
+        {
+            try
             {
-                var body = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
-                var sig = ctx.Request.Headers["DocuSeal-Signature"].ToString();
-                await svc.HandleWebhookAsync("DocuSeal", body, sig);
-                return Results.Ok();
-            });
+                var guestSigner = await guarantors.GetByGuestTokenAsync(token);
+                var lease = await leases.GetLeaseByApplicationIdAsync(guestSigner.ApplicationId, guestSigner.Id);
+                if (lease == null) return Results.NotFound();
+                return await RefreshSigningAsync(lease.Id, guestSigner.Id, signing, leases);
+            }
+            catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+        });
+
+        app.MapSigningWebhooks();
     }
 
-    public record VerifyPinRequest(string Code);
+    private static async Task<IResult> ReceiptAsync(HttpContext ctx, LeasingDbContext db, Guid leaseId, Guid actor, Guid? guest = null)
+    {
+        ctx.Response.Headers.CacheControl = "private, no-store";
+        try
+        {
+            var pdf = await SigningReceipt.CreateAsync(db, leaseId, actor, guest);
+            return Results.File(pdf, "application/pdf", $"comprovativo-{leaseId}.pdf");
+        }
+        catch (UnauthorizedAccessException) { return Results.NotFound(); }
+        catch (IOException) { return Results.NotFound(); }
+        catch (InvalidOperationException) { return Results.Conflict("O comprovativo ainda não está disponível."); }
+    }
+
+    public static void MapSigningWebhooks(this WebApplication app)
+    {
+        app.MapPost("/api/leases/signature-webhook/documenso",
+            (HttpContext ctx, ISigningProviderService svc) => HandleSigningEventAsync(ctx, svc, "Documenso", "X-Documenso-Secret"));
+    }
+
+    private static async Task<IResult> HandleSigningEventAsync(HttpContext ctx, ISigningProviderService svc,
+        string provider, string header)
+    {
+        if (!ctx.Request.Headers.TryGetValue(header, out var value) || value.Count != 1)
+            return Results.Unauthorized();
+        using var reader = new StreamReader(ctx.Request.Body);
+        var body = await reader.ReadToEndAsync(ctx.RequestAborted);
+        try { await svc.HandleWebhookAsync(provider, body, value.ToString()); }
+        catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
+        catch (System.Text.Json.JsonException) { return Results.BadRequest(); }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or DbUpdateConcurrencyException)
+        { return Results.StatusCode(503); }
+        return Results.Ok();
+    }
+
+    private static async Task<IResult> RefreshSigningAsync(Guid leaseId, Guid userId, ISigningProviderService signing, ILeaseService leases)
+    {
+        try
+        {
+            await signing.RefreshAsync(leaseId, userId);
+            return Results.Ok(await leases.GetSignatureStatusAsync(leaseId, userId));
+        }
+        catch (UnauthorizedAccessException) { return Results.StatusCode(403); }
+        catch (KeyNotFoundException) { return Results.NotFound(); }
+        catch (InvalidOperationException) { return Results.Conflict(new { error = "Não foi possível confirmar a assinatura. O documento está em conferência." }); }
+        catch (HttpRequestException) { return Results.StatusCode(503); }
+        catch (TaskCanceledException) { return Results.StatusCode(503); }
+    }
+
+    private static async Task<(Guid, Guid, string, string?)> GuestSignerAsync(string token, IGuarantorService guarantors, LeasingDbContext db)
+    {
+        var guest = await guarantors.GetByGuestTokenAsync(token);
+        var lease = await db.Leases.AsNoTracking().Include(l => l.Signatures).SingleOrDefaultAsync(l => l.ApplicationId == guest.ApplicationId &&
+            l.ContractType == "Official" && l.GuarantorRecordId == guest.Id && l.GuarantorUserId == null &&
+            l.Status == LeaseStatus.PendingGuarantorSignature && l.Signatures.Any(s => s.UserId == guest.Id &&
+                s.Role == LeaseSignatoryRole.Guarantor && !s.Signed));
+        if (lease == null || !SigningProviderService.CanRequestPin(lease, guest.Id) || string.IsNullOrWhiteSpace(guest.GuestEmail)) throw new UnauthorizedAccessException();
+        return (lease.Id, guest.Id, guest.GuestEmail, lease.ContractFileHash);
+    }
+
+    public record VerifyDocumentRequest(string? Sha256);
+    public record VerifyPinRequest(string Code, SigningAcceptance? Acceptance = null);
 
     public record CureBreachResolutionDto(string? Note);
 
@@ -1869,10 +1707,6 @@ public static class LeaseEndpoints
 
         return builder.ToString().Normalize(NormalizationForm.FormC).ToUpperInvariant().Trim();
     }
-
-    private static Task<bool> LandlordOpposedAsync(LeasingDbContext db, Lease lease) =>
-        lease.IsOpenEnded ? Task.FromResult(false) : db.LeaseRenewalNotifications.AnyAsync(n =>
-            n.LeaseId == lease.Id && n.LandlordResponse == "Cancel" && n.LandlordRespondedAt >= lease.StartDate);
 
     private static string BuildLeaseNoticeEmail(string title, string intro, string legalNote, params (string Label, string Value)[] details)
     {

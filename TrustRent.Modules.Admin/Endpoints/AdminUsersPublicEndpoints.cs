@@ -353,6 +353,21 @@ public static class AdminUsersPublicEndpoints
                 })
                 .ToListAsync();
 
+            var noticeDeliveries = await ldb.NoticeDeliveries.AsNoTracking()
+                .Where(d => d.ActorId == id || d.RecipientId == id)
+                .OrderBy(d => d.RecordedAt)
+                .Select(d => new
+                {
+                    d.CommunicationId, d.Communication.LeaseId, d.Communication.CommunicationType,
+                    DeclaredByMe = d.ActorId == id, d.Revision, d.RecordedAt, d.Method, d.ServedOn,
+                    Reference = d.ActorId == id ? d.Reference : null,
+                    DeliveredContent = d.ActorId == id ? d.DeliveredContent : null,
+                    ContentHash = d.ActorId == id ? d.ContentHash : null,
+                    Declaration = d.ActorId == id ? d.Declaration : null,
+                    RecipientDeclaration = d.ActorId == id ? d.RecipientDeclaration : null,
+                    CorrectionReason = d.ActorId == id ? d.CorrectionReason : null
+                }).ToListAsync();
+
             var platformTermsAcceptances = await communications.PlatformTermsAcceptances.AsNoTracking()
                 .Where(a => a.UserId == id)
                 .OrderBy(a => a.AcceptedAt)
@@ -382,7 +397,7 @@ public static class AdminUsersPublicEndpoints
                 .Select(a => new { a.Id, a.Action, a.Reason, a.CreatedAt })
                 .ToListAsync();
 
-            var sections = new[] { "profile", "contact", "verifications", "applications", "properties", "leases", "payments", "terminationRequests", "platformTermsAcceptances", "consents", "adminAuditEntries" };
+            var sections = new[] { "profile", "contact", "verifications", "applications", "properties", "leases", "payments", "terminationRequests", "noticeDeliveries", "platformTermsAcceptances", "consents", "adminAuditEntries" };
 
             await audit.WriteAsync(GetAdminId(ctx), "user.rgpd_export", "User", id.ToString(), null,
                 JsonSerializer.Serialize(new { sections }), null, ctx);
@@ -400,6 +415,7 @@ public static class AdminUsersPublicEndpoints
                 leases,
                 payments,
                 terminationRequests,
+                noticeDeliveries,
                 platformTermsAcceptances,
                 consents,
                 adminAuditEntries

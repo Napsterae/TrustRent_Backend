@@ -603,7 +603,7 @@ public static class PropertyEndpoints
             // Private listings stay accessible to the owner and existing participants.
             if (currentUserId != property.LandlordId && !(currentUserId.HasValue && currentUserId == property.TenantId)
                 && (existingApplication == null || !IsActiveApplicationStatus(existingApplication.Status))
-                && (!property.IsPublic || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance || property.TenantId.HasValue
+                && (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance || property.TenantId.HasValue
                     || string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
                 || !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date)))
                 return Results.NotFound();

@@ -3,7 +3,9 @@ using Microsoft.Extensions.Logging;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Services;
 using TrustRent.Shared.Models;
+using TrustRent.Shared.Contracts.Interfaces;
 
 namespace TrustRent.Modules.Leasing.Jobs;
 
@@ -18,6 +20,8 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
     private readonly LeasingDbContext _db;
     private readonly IStripePaymentService _paymentService;
     private readonly ILogger<MonthlyRentCollectionJob> _logger;
+    private readonly LeaseBoundaryProcessor _boundaries;
+    private readonly RentIncreaseProcessor _increases;
     private readonly IArrearsService? _arrearsService;
 
     // Optional parameter preserved for unit-test compatibility; DI always injects IArrearsService.
@@ -25,8 +29,12 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
         LeasingDbContext db,
         IStripePaymentService paymentService,
         ILogger<MonthlyRentCollectionJob> logger,
+        RentIncreaseProcessor increases,
+        INotificationService notifications,
         IArrearsService? arrearsService = null)
     {
+        _increases = increases;
+        _boundaries = new LeaseBoundaryProcessor(db, notifications, logger);
         _db = db;
         _paymentService = paymentService;
         _logger = logger;
@@ -35,37 +43,39 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
 
     public async Task ExecuteAsync()
     {
-        var today = DateTime.UtcNow.Date;
+        var today = LeaseDecisionPolicy.Today;
+        await _boundaries.ProcessAsync(today);
+        await _increases.ApplyDueAsync(today);
         _logger.LogInformation("Starting monthly rent collection for {Date}", today);
 
         // Collect rent on the same day-of-month as lease start date.
         // Handle months with fewer days: a lease starting on the 31st collects on the
         // last day of shorter months (e.g. Feb 28/29, Apr 30).
-        var dueLeases = await _db.Leases
+        var dueLeases = await _db.Leases.AsNoTracking().Include(l => l.Disputes)
             .Where(l => l.Status == LeaseStatus.Active
                 && l.EndDate > today)
             .ToListAsync();
 
         // Filter in-memory for the day-of-month match with edge-case handling
         var dueToday = dueLeases.Where(l => RentSchedule.IsBillable(l, today)
-            && RentSchedule.DueDate(l, today) == today).ToList();
+            && !RentDisputePolicy.Held(l, today) && RentSchedule.DueDate(l, today) == today).ToList();
 
         _logger.LogInformation("Found {Count} leases due for rent collection (of {Total} active leases)",
             dueToday.Count, dueLeases.Count);
 
         foreach (var lease in dueToday)
         {
-            try
+            foreach (var (tenantId, amount) in RentSchedule.GetExpectedPayers(lease, lease.MonthlyRent))
             {
-                foreach (var (tenantId, amount) in RentSchedule.GetExpectedPayers(lease, lease.MonthlyRent))
+                if (amount <= 0) continue;
+                try
                 {
-                    if (amount > 0)
-                        await _paymentService.CreateMonthlyRentPaymentAsync(lease.Id, tenantId, today, 0, amount);
+                    await _paymentService.CreateMonthlyRentPaymentAsync(lease.Id, tenantId, today, 0, amount);
                 }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to collect rent for lease {LeaseId}", lease.Id);
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Failed to collect rent for lease {LeaseId} and payer {TenantId}", lease.Id, tenantId);
+                }
             }
         }
 

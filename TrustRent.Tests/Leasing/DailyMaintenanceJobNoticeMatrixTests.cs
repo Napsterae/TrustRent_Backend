@@ -215,6 +215,10 @@ public class DailyMaintenanceJobNoticeMatrixTests
         notice.TenantResponse = "Renew";
         await db.SaveChangesAsync();
         await CreateJob(db).ExecuteAsync();
+        Assert.False(notice.Processed);
+        var boundaries = new TrustRent.Modules.Leasing.Services.LeaseBoundaryProcessor(db,
+            Mock.Of<INotificationService>(), Mock.Of<ILogger<DailyMaintenanceJob>>());
+        await boundaries.ProcessAsync(end);
         Assert.True(notice.Processed);
         Assert.Equal(end.AddYears(-1), lease.StartDate);
         Assert.Equal(end.AddYears(3), lease.EndDate);

@@ -3,11 +3,13 @@
   <ItemGroup>
     <PackageReference Include="Hangfire.Core" Version="1.8.23" />
     <PackageReference Include="itext7" Version="8.0.5" />
+    <PackageReference Include="itext.bouncy-castle-adapter" Version="8.0.5" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="8.0.2" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="8.0.1" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.26" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8.0.11" />
+    <PackageReference Include="QRCoder" Version="1.7.0" />
     <PackageReference Include="QuestPDF" Version="2024.10.4" />
     <PackageReference Include="Stripe.net" Version="47.4.0" />
   </ItemGroup>
@@ -15,6 +17,13 @@
   <ItemGroup>
     <ProjectReference Include="..\TrustRent.Modules.Identity\TrustRent.Modules.Identity.csproj" />
     <ProjectReference Include="..\TrustRent.Shared\TrustRent.Shared.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TrustRent.Tests" />
+    <EmbeddedResource Include="Contracts/Assets/WeKazaLogo.png" LogicalName="LeaseContract.WeKazaLogo.png" />
+    <EmbeddedResource Include="Contracts/Assets/SourceSerif4-Semibold.otf" LogicalName="LeaseContract.SourceSerif4-Semibold.otf" />
+    <None Update="Contracts/Assets/SourceSerif4-LICENSE.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <PropertyGroup>

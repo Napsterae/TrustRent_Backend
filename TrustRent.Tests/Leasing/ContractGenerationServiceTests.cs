@@ -42,6 +42,7 @@ public class ContractGenerationServiceTests
                 MonthlyRent = 950m,
                 Deposit = 1900m,
                 AdvanceRentMonths = 1,
+                AdvanceAtStart = true,
                 LeaseRegime = LeaseRegime.OpenEnded,
                 HousingPurpose = LeaseRegime.PermanentHousing,
                 ContractType = "Official",
@@ -67,8 +68,18 @@ public class ContractGenerationServiceTests
 
             var pdfBytes = await File.ReadAllBytesAsync(pdfPath);
             var text = ExtractAllPdfText(pdfBytes);
+            var fields = SignaturePlacement.Find(pdfBytes, 2);
+            Assert.True(fields[0].X < fields[1].X);
+            await ProviderProtocolTests.ExerciseDocumensoAsync(pdfBytes);
 
+            Assert.Contains("O encerramento da gestão não termina o arrendamento", text);
+            Assert.Contains("A escolha do arrendatário cabe ao senhorio", text);
+            Assert.DoesNotContain("em perfeito funcionamento", text);
+            Assert.DoesNotContain("taxa de ativação", text);
             Assert.DoesNotContain("9999", text);
+            Assert.Contains("Segundo mês do arrendamento", text);
+            Assert.Contains("01/02/2027", text);
+            Assert.DoesNotContain("Último mês do prazo inicial", text);
             Assert.DoesNotContain("0 meses", text);
             Assert.DoesNotContain("Habitação Não Permanente", text);
             Assert.DoesNotContain("Automática por regra legal", text);
@@ -83,6 +94,183 @@ public class ContractGenerationServiceTests
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData(true, 3, 2, "Segundo e terceiro meses do arrendamento")]
+    [InlineData(false, 12, 1, "Segundo mês do arrendamento")]
+    public async Task FixedTermPdf_RecordsTheAgreedTermsAndSeparatesLandlordPricing(
+        bool temporary, int months, int advances, string allocation)
+    {
+        var path = Directory.CreateTempSubdirectory("wk-contract-");
+        try
+        {
+            var service = new ContractGenerationService(new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Storage:ContractPath"] = path.FullName }).Build());
+            var start = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var lease = new Lease
+            {
+                Id = Guid.NewGuid(), StartDate = start, EndDate = start.AddMonths(months),
+                ContractType = "Official", HandoverDays = 14, DurationMonths = months, AllowsRenewal = !temporary,
+                MonthlyRent = 950m, Deposit = 1900m, AdvanceRentMonths = advances, AdvanceAtStart = true,
+                RentDeclarationId = Guid.Parse("12001001-1200-1200-1200-120012001200"),
+                TemporaryPurpose = temporary ? "Formação académica" : null,
+                LeaseRegime = temporary ? LeaseRegime.NonPermanentHousing : LeaseRegime.PermanentHousing
+            };
+            var file = await service.GenerateContractPdfAsync(lease, "Senhorio", "000000000", "Lisboa",
+                "Inquilina", "000000000", "Lisboa", new ContractPropertyInfo
+                {
+                    Street = "Rua de Exemplo", DoorNumber = "10", PostalCode = "1250-096", Municipality = "Lisboa",
+                    NonPermanentReason = "Obras na residência habitual"
+                });
+            var pdf = await File.ReadAllBytesAsync(file);
+            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
+                File.WriteAllBytes(Path.Combine(render, $"lease-{temporary}.pdf"), pdf);
+            using (var doc = DocLib.Instance.GetDocReader(pdf, new PageDimensions(1)))
+            {
+                Assert.Equal(3, doc.GetPageCount());
+                using var cover = doc.GetPageReader(0);
+                var overview = Regex.Replace(cover.GetText(), @"\s+", "");
+                Assert.Contains("TOTALINICIAL", overview);
+                Assert.Contains("VerificarPDFfinal", overview);
+                Assert.Contains(temporary ? "4750,00€" : "3800,00€", overview);
+                using var signatures = doc.GetPageReader(doc.GetPageCount() - 1);
+                var lastPage = signatures.GetText();
+                Assert.Contains("O PRIMEIRO OUTORGANTE", lastPage);
+                Assert.Contains("O SEGUNDO OUTORGANTE", lastPage);
+                Assert.Contains("Senhorio", lastPage);
+                Assert.Contains("Inquilina", lastPage);
+                Assert.Contains("Documenso", lastPage);
+                Assert.Contains(SigningConvention.Title, Regex.Replace(lastPage, @"\s+", " "));
+                Assert.Contains(SigningConvention.Text, Regex.Replace(lastPage, @"\s+", " "));
+                Assert.Contains("direito de os contestar", Regex.Replace(lastPage, @"\s+", " "));
+                Assert.Contains("não constitui uma assinatura", Regex.Replace(lastPage, @"\s+", " "));
+                Assert.Contains("Data e hora no registo de assinaturas", lastPage);
+            }
+            var text = ExtractAllPdfText(pdf);
+            Assert.Contains(temporary ? "Formação académica" : "Habitação Permanente", text);
+            Assert.DoesNotContain("Obras na residência habitual", text);
+            Assert.Contains(temporary ? "Sem renovação" : "por períodos de 36 meses, salvo oposição válida", text);
+            Assert.Contains(temporary ? "31/03/2027, inclusive" : "31/12/2027, inclusive", text);
+            Assert.Contains("6. Cessação do contrato", text);
+            Assert.Contains("4. Caução", text);
+            Assert.Contains("4-A. Rendas Antecipadas", text);
+            Assert.Contains(allocation, text);
+            Assert.Contains("14 dias seguidos", text);
+            Assert.Contains("4-C. Acerto de valores", text);
+            Assert.Contains("não autoriza pagamentos", text);
+            Assert.Contains(advances == 1 ? "Este mês não volta a ser cobrado" : "Estes meses não voltam a ser cobrados", text);
+            Assert.Contains(temporary ? "cobre todas as rendas" : "01/03/2027", text);
+            Assert.Contains(lease.RentDeclarationId.Value.ToString(), text.Replace(" ", ""));
+            Assert.Contains("Comunicações legais", text);
+            Assert.DoesNotContain("descontos previstos", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("taxa de ativação", text, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            path.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(2027, "28/02/2027")]
+    [InlineData(2028, "29/02/2028")]
+    public async Task ContractSummary_HandlesLongIdentitiesAndShortMonths(int year, string due)
+    {
+        var path = Directory.CreateTempSubdirectory("wk-layout-");
+        try
+        {
+            var service = new ContractGenerationService(new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Storage:ContractPath"] = path.FullName }).Build());
+            var start = new DateTime(year, 1, 31, 0, 0, 0, DateTimeKind.Utc);
+            var lease = new Lease
+            {
+                Id = Guid.NewGuid(), StartDate = start, EndDate = start.AddYears(1), DurationMonths = 12,
+                ContractType = "Official", LeaseRegime = LeaseRegime.PermanentHousing, AllowsRenewal = true,
+                AdvanceAtStart = false, AdvanceRentMonths = 2, MonthlyRent = 1234.56m, HandoverDays = 14
+            };
+            const string address = "Avenida dos Descobrimentos e das Comunidades Portuguesas, lote 12, 4.º esquerdo, 1000-001 Lisboa";
+            var file = await service.GenerateContractPdfAsync(lease,
+                "Francisco Manuel de Castro e Albuquerque da Silva Martins", "000000000", address,
+                "Rita Maria de Sousa e Albuquerque da Costa Rodrigues", "000000000", address,
+                new ContractPropertyInfo
+                {
+                    Street = address, MatrixArticle = "12345", PropertyFraction = "AB",
+                    PostalCode = "1000-001", Parish = "Santa Maria Maior", Municipality = "Lisboa",
+                    Typology = "T3", UsageLicenseNumber = "1234", UsageLicenseDate = "01/01/2021",
+                    UsageLicenseIssuer = "Câmara Municipal de Lisboa", EnergyCertificateNumber = "SCE-000001", EnergyClass = "A+"
+                });
+            var pdf = await File.ReadAllBytesAsync(file);
+            var text = ExtractAllPdfText(pdf);
+            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
+                File.WriteAllBytes(Path.Combine(render, $"lease-long-{year}.pdf"), pdf);
+            Assert.Contains(due, text);
+            Assert.Contains("Últimos dois meses do prazo inicial", text);
+            Assert.Contains("Não é exigida caução", text);
+            Assert.DoesNotContain("declaração — .", text);
+            Assert.DoesNotContain("Referência de assinatura", text);
+            using var doc = DocLib.Instance.GetDocReader(pdf, new PageDimensions(1));
+            using var last = doc.GetPageReader(doc.GetPageCount() - 1);
+            Assert.Contains("Rodrigues", last.GetText());
+            Assert.Contains("Martins", last.GetText());
+            Assert.Equal(3, doc.GetPageCount());
+        }
+        finally
+        {
+            path.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task ExtraSignersHaveExplicitRolesAndOnlyAgreedGuarantee(bool joint, bool guest)
+    {
+        var path = Directory.CreateTempSubdirectory("wk-parties-");
+        try
+        {
+            var service = new ContractGenerationService(new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Storage:ContractPath"] = path.FullName }).Build());
+            var start = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var lease = new Lease
+            {
+                Id = Guid.NewGuid(), StartDate = start, EndDate = start.AddYears(1), ContractType = "Official",
+                MonthlyRent = 900, DurationMonths = 12, HandoverDays = 14, AdvanceAtStart = true,
+                CoTenantId = joint ? Guid.NewGuid() : null, GuarantorRecordId = guest ? Guid.NewGuid() : null
+            };
+            if (guest)
+            {
+                Assert.Throws<ArgumentException>(() => ContractParticipants.CheckLimit(lease, 0, new DateOnly(2027, 12, 31)));
+                Assert.Throws<ArgumentException>(() => ContractParticipants.CheckLimit(lease, 1800, new DateOnly(2028, 1, 1)));
+                lease.GuaranteeThrough = new DateOnly(2027, 12, 31);
+                lease.GuaranteeLimit = 1800;
+                Assert.Throws<InvalidOperationException>(() => ContractParticipants.CheckLimit(lease, 1900, lease.GuaranteeThrough));
+            }
+            var file = await service.GenerateContractPdfAsync(lease, "Alice", "000000000", "Lisboa", "Bruno", "000000000", "Faro",
+                new ContractPropertyInfo
+                {
+                    CoTenant = joint ? new("Carla", "000000000", "Porto") : null,
+                    Guarantor = guest ? new("Diogo", null, "Coimbra") : null
+                });
+            var bytes = await File.ReadAllBytesAsync(file);
+            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
+                File.WriteAllBytes(Path.Combine(render, $"lease-{joint}-{guest}.pdf"), bytes);
+            var text = ExtractAllPdfText(bytes);
+            Assert.Equal(guest, text.Contains("O limite é único"));
+            Assert.Contains("31/12/2027", text);
+            Assert.Equal(guest, text.Contains("limite total acumulado"));
+            Assert.Equal(joint, text.Contains("dos dois arrendatários"));
+            using var doc = DocLib.Instance.GetDocReader(bytes, new PageDimensions(1));
+            using var page = doc.GetPageReader(doc.GetPageCount() - 1);
+            Assert.Contains("direito de os contestar", Regex.Replace(page.GetText(), @"\s+", " "));
+            Assert.Contains(SigningConvention.Text, Regex.Replace(page.GetText(), @"\s+", " "));
+            Assert.Contains("Alice", page.GetText());
+            Assert.Contains("Bruno", page.GetText());
+            Assert.Equal(guest, page.GetText().Contains("Diogo"));
+            Assert.Equal(joint, page.GetText().Contains("Carla"));
+        }
+        finally { path.Delete(true); }
     }
 
     private static string ExtractAllPdfText(byte[] pdfBytes)

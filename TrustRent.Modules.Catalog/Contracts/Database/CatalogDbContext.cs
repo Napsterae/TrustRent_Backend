@@ -46,6 +46,7 @@ public class CatalogDbContext : DbContext
         {
             builder.HasKey(p => p.Id);
             builder.Property(p => p.RentDeclarationId).IsConcurrencyToken();
+            builder.Property(p => p.TenantId).IsConcurrencyToken();
 
             builder.HasMany(p => p.Images)
                    .WithOne()
@@ -137,6 +138,7 @@ public class CatalogDbContext : DbContext
         modelBuilder.Entity<Application>(builder =>
         {
             builder.HasKey(a => a.Id);
+            builder.Property(a => a.Status).IsConcurrencyToken();
             builder.HasOne(a => a.Property).WithMany().HasForeignKey(a => a.PropertyId).OnDelete(DeleteBehavior.Cascade);
             builder.HasMany(a => a.History).WithOne().HasForeignKey(h => h.ApplicationId).OnDelete(DeleteBehavior.Cascade);
 

@@ -215,6 +215,9 @@ public class PropertyService : IPropertyService
 
         if (property == null) throw new Exception("Imóvel não encontrado ou não te pertence.");
 
+        if (dto.IsPublic && property.TenantId.HasValue)
+            throw new InvalidOperationException("Confirme a entrega do imóvel antes de voltar a publicar.");
+
         // 2. Atualizar campos de texto (Usando o Mapper)
         var cadernetaChanged =
             !string.Equals(property.MatrixArticle, dto.MatrixArticle, StringComparison.Ordinal) ||
@@ -551,6 +554,9 @@ public class PropertyService : IPropertyService
         if (nonPositivePeriods.Count > 0)
             throw new InvalidOperationException("As periodicidades de arrendamento tem de ser superiores a 0 meses.");
 
+        if (dto.IsPublic && acceptedPeriodicities.Any(months => months <= dto.AdvanceRentMonths))
+            throw new InvalidOperationException("A primeira renda e as rendas antecipadas não podem ultrapassar a duração mais curta anunciada.");
+
         // Lei do Arrendamento (Art. 1095.º/2 CC): Habitacao Permanente requer duracao minima de 12 meses (1 ano).
         if (regime == LeaseRegime.PermanentHousing)
         {
@@ -566,6 +572,7 @@ public class PropertyService : IPropertyService
     {
         var applications = await _context.Applications
             .AsNoTracking()
+            .Where(application => !application.History.Any(h => h.Action == "PropertyReturned"))
             .Where(application => application.TenantId == userId || application.CoTenantUserId == userId)
             .Select(application => new
             {

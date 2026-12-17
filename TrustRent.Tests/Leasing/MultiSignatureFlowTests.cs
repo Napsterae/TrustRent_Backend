@@ -25,8 +25,6 @@ public class MultiSignatureFlowTests
             db, catalog.Object,
             Mock.Of<INotificationService>(),
             Mock.Of<IContractGenerationService>(),
-            Mock.Of<IDigitalSignatureService>(),
-            Mock.Of<ISignedPdfVerificationService>(),
             Mock.Of<IUserService>(),
             Mock.Of<ICommunicationContentService>(),
             Mock.Of<IEmailService>(),

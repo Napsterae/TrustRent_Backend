@@ -23,11 +23,53 @@ namespace TrustRent.Modules.Leasing.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.AdvanceRentPolicy", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("HandoverDays")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("PermanentAtStart")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("TemporaryAtStart")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("AdvanceRentPolicies", "leasing");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            HandoverDays = 14,
+                            PermanentAtStart = true,
+                            Revision = 0,
+                            TemporaryAtStart = true
+                        });
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.Lease", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<bool?>("AdvanceAtStart")
+                        .HasColumnType("boolean");
 
                     b.Property<int>("AdvanceRentMonths")
                         .ValueGeneratedOnAdd()
@@ -43,10 +85,17 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid>("ApplicationId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid>("BillingVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
                     b.Property<bool>("BreachCureUsed")
                         .HasColumnType("boolean");
 
                     b.Property<DateTime?>("BreachCureUsedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("CoTenantHandoverAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("CoTenantId")
@@ -88,7 +137,11 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasColumnType("text");
 
                     b.Property<DateTime>("EndDate")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ExtensionRequestedBy")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("ExternalSigningRequestId")
                         .HasMaxLength(200)
@@ -98,11 +151,30 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<decimal?>("GuaranteeLimit")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
+
+                    b.Property<DateOnly?>("GuaranteeThrough")
+                        .HasColumnType("date");
+
                     b.Property<Guid?>("GuarantorRecordId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid?>("GuarantorUserId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("HandoverAssumedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("HandoverDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly?>("HandoverDueOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("HandoverPausedOn")
+                        .HasColumnType("date");
 
                     b.Property<string>("HousingPurpose")
                         .HasMaxLength(100)
@@ -110,6 +182,9 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<bool>("IsRegisteredWithTaxAuthority")
                         .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("LandlordHandoverAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("LandlordId")
                         .HasColumnType("uuid");
@@ -143,11 +218,33 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<Guid?>("LifecycleVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ManagementEndedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<decimal>("MonthlyRent")
+                        .IsConcurrencyToken()
                         .HasColumnType("numeric");
+
+                    b.Property<string>("OriginalContractPath")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<Guid>("PropertyId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("PropertyReleasedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("ProviderSealCheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ProviderSealSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<DateTime?>("RegisteredLatePaymentNoticeSentAt")
                         .HasColumnType("timestamp with time zone");
@@ -161,6 +258,21 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<int>("RequiredSignaturesCount")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("RequiresServiceActivation")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("ServiceAcceptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ServiceIntentId")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ServicePaidAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ServiceTermsVersion")
+                        .HasColumnType("text");
+
                     b.Property<string>("SignatureProvider")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
@@ -169,6 +281,7 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
@@ -178,6 +291,12 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<string>("TaxRegistrationReference")
                         .HasColumnType("text");
+
+                    b.Property<string>("TemporaryPurpose")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("TenantHandoverAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid");
@@ -226,7 +345,77 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.HasIndex("PropertyId");
 
+                    b.HasIndex("ServiceIntentId")
+                        .IsUnique();
+
+                    b.HasIndex("SignatureProvider", "ExternalSigningRequestId")
+                        .IsUnique()
+                        .HasFilter("\"ExternalSigningRequestId\" IS NOT NULL");
+
                     b.ToTable("Leases", "leasing");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LeaseDispute", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("DecisionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal?>("DisputedAmount")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
+
+                    b.Property<DateTime?>("HoldFrom")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("IssueReason")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("OpenedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OpenedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Proposal")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("ProposedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ReferredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Resolution")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DecisionId")
+                        .IsUnique()
+                        .HasFilter("\"ResolvedAt\" IS NULL");
+
+                    b.HasIndex("LeaseId");
+
+                    b.ToTable("LeaseDisputes", "leasing");
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LeaseHistory", b =>
@@ -271,6 +460,16 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<DateTime>("DeadlineDate")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid>("DecisionVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("DisputedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DisputedById")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("LandlordNoticeDays")
                         .HasColumnType("integer");
 
@@ -290,7 +489,11 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<DateTime>("NotifiedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Outcome")
+                        .HasColumnType("text");
+
                     b.Property<bool>("Processed")
+                        .IsConcurrencyToken()
                         .HasColumnType("boolean");
 
                     b.Property<int>("TenantNoticeDays")
@@ -306,11 +509,17 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<string>("TenantResponseIpAddress")
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("TermEnd")
+                        .HasColumnType("timestamp with time zone");
+
                     b.HasKey("Id");
 
                     b.HasIndex("LeaseId");
 
                     b.HasIndex("Processed");
+
+                    b.HasIndex("LeaseId", "TermEnd")
+                        .IsUnique();
 
                     b.ToTable("LeaseRenewalNotifications", "leasing");
                 });
@@ -320,6 +529,10 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<string>("CertificateSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<string>("ChallengeId")
                         .HasMaxLength(100)
@@ -390,12 +603,14 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsUnique()
                         .HasFilter("\"SignatureRef\" IS NOT NULL");
 
+                    b.HasIndex("SignedFileHash");
+
                     b.HasIndex("LeaseId", "SequenceOrder")
                         .IsUnique();
 
                     b.HasIndex("LeaseId", "SignedFileHash")
                         .IsUnique()
-                        .HasFilter("\"SignedFileHash\" IS NOT NULL");
+                        .HasFilter("\"SignedFileHash\" IS NOT NULL AND \"SignatureVerified\"");
 
                     b.HasIndex("LeaseId", "UserId", "Role")
                         .IsUnique();
@@ -462,8 +677,18 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<DateTime?>("CuredAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid>("DecisionVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
                     b.Property<bool?>("DeclaresNoAlternativeHousing")
                         .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("DisputedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DisputedById")
+                        .HasColumnType("uuid");
 
                     b.Property<DateTime>("EarliestTerminationDate")
                         .HasColumnType("timestamp with time zone");
@@ -515,6 +740,7 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasColumnType("integer");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasColumnType("text");
 
@@ -575,6 +801,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid?>("RenewalNotificationId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("RentIncreaseRequestId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("SenderId")
                         .HasColumnType("uuid");
 
@@ -619,11 +848,134 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("LegalCommunicationLogs", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.ManagementDocument", b =>
+                {
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .HasColumnType("text");
+
+                    b.Property<int>("Attempts")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Hash")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("LandlordId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("QuoteJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("RetryAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReviewReference")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReviewedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("SentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("LeaseId", "Kind");
+
+                    b.HasIndex("SentAt", "RetryAt");
+
+                    b.HasIndex("Kind", "ReviewedAt", "RecordedAt");
+
+                    b.ToTable("ManagementDocuments", "leasing");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.NoticeDelivery", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CommunicationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("CorrectionReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Declaration")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("DeliveredContent")
+                        .IsRequired()
+                        .HasMaxLength(20000)
+                        .HasColumnType("character varying(20000)");
+
+                    b.Property<string>("Method")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("RecipientDeclaration")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("RecipientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Reference")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("ServedOn")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CommunicationId", "Revision")
+                        .IsUnique()
+                        .HasDatabaseName("UX_NoticeDelivery_Revision");
+
+                    b.ToTable("NoticeDeliveries", "leasing");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.Payment", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<decimal>("ActivationDiscount")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
 
                     b.Property<decimal>("AdvanceRentAmount")
                         .HasPrecision(18, 2)
@@ -645,9 +997,25 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<decimal>("DisputeDebits")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<string>("DisputeStatus")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<decimal>("DisputedAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
                     b.Property<string>("FailureReason")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<decimal>("FeeRefunded")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<string>("IdempotencyKey")
                         .HasMaxLength(200)
@@ -676,9 +1044,16 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<decimal>("RefundedAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
                     b.Property<decimal>("RentAmount")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
+
+                    b.Property<bool>("RequiresReconciliation")
+                        .HasColumnType("boolean");
 
                     b.Property<int>("RetryAttempt")
                         .HasColumnType("integer");
@@ -687,6 +1062,10 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<string>("StripeDestination")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.Property<string>("StripePaymentIntentId")
                         .IsRequired()
@@ -700,12 +1079,17 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid");
 
+                    b.Property<decimal>("TransferReversed")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
                     b.Property<DateTime?>("UpdatedAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
@@ -735,6 +1119,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<string>("AccumulatedDetails")
                         .HasColumnType("text");
 
+                    b.Property<string>("AgreementDeclaration")
+                        .HasColumnType("text");
+
                     b.Property<bool>("Applied")
                         .HasColumnType("boolean");
 
@@ -761,6 +1148,10 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<decimal>("CurrentRent")
                         .HasColumnType("numeric");
+
+                    b.Property<Guid?>("DeliveryId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
 
                     b.Property<DateTime>("EffectiveDate")
                         .HasColumnType("timestamp with time zone");
@@ -789,11 +1180,22 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<string>("RequesterUserAgent")
                         .HasColumnType("text");
 
+                    b.Property<string>("ReviewReason")
+                        .HasColumnType("text");
+
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DeliveryId");
+
+                    b.HasIndex("LeaseId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_RentIncrease_Open")
+                        .HasFilter("\"Status\" IN ('AwaitingDelivery', 'Scheduled')");
 
                     b.ToTable("RentIncreaseRequests", "leasing");
                 });
@@ -863,6 +1265,48 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.HasIndex("TicketId");
 
                     b.ToTable("Reviews", "leasing");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.SigningDelivery", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<string>("EncryptedEmail")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("Final")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("RetryAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("SentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("SignerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SentAt", "RetryAt");
+
+                    b.HasIndex("LeaseId", "SignerId", "Final")
+                        .IsUnique();
+
+                    b.ToTable("SigningDeliveries", "leasing");
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.StripeAccount", b =>
@@ -1080,6 +1524,15 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("TicketComments", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LeaseDispute", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany("Disputes")
+                        .HasForeignKey("LeaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LeaseHistory", b =>
                 {
                     b.HasOne("TrustRent.Modules.Leasing.Models.Lease", "Lease")
@@ -1113,6 +1566,43 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Navigation("Lease");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.ManagementDocument", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany()
+                        .HasForeignKey("LeaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.NoticeDelivery", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.LegalCommunicationLog", "Communication")
+                        .WithMany()
+                        .HasForeignKey("CommunicationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Communication");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.RentIncreaseRequest", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.NoticeDelivery", null)
+                        .WithMany()
+                        .HasForeignKey("DeliveryId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.SigningDelivery", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany()
+                        .HasForeignKey("LeaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.TicketAttachment", b =>
                 {
                     b.HasOne("TrustRent.Modules.Leasing.Models.Ticket", "Ticket")
@@ -1137,6 +1627,8 @@ namespace TrustRent.Modules.Leasing.Migrations
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.Lease", b =>
                 {
+                    b.Navigation("Disputes");
+
                     b.Navigation("History");
 
                     b.Navigation("Signatures");

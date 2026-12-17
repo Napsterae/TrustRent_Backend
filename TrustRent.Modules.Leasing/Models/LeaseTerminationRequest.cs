@@ -9,6 +9,9 @@ public class LeaseTerminationRequest
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid LeaseId { get; set; }
+    public Guid DecisionVersion { get; set; }
+    public Guid? DisputedById { get; set; }
+    public DateTime? DisputedAt { get; set; }
     public Guid RequestedById { get; set; }
 
     /// <summary>Tipo: "EarlyTermination", "BreachResolution", "HousingNeed"</summary>

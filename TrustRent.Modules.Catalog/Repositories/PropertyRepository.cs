@@ -1,3 +1,4 @@
+using TrustRent.Shared.Models;
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Catalog.Contracts.DTOs;
@@ -56,6 +57,7 @@ public class PropertyRepository : IPropertyRepository
         var q = _context.Properties
             .Include(p => p.Images)
             .Where(p => p.IsPublic && p.RentDeclarationId.HasValue && !p.IsUnderMaintenance && !p.IsBlocked && p.TenantId == null
+                && (p.LeaseRegime != LeaseRegime.NonPermanentHousing || TemporaryHousing.Reasons.Contains(p.NonPermanentReason))
                 && !string.IsNullOrWhiteSpace(p.EnergyClass) && !string.IsNullOrWhiteSpace(p.EnergyCertificateNumber)
                 && p.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date);
 

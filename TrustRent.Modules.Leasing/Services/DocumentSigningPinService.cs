@@ -17,13 +17,12 @@ public class DocumentSigningPinService
     private const int CodeTtlMinutes = 10;
     private const int MaxAttempts = 5;
     private const int ResendCooldownSeconds = 60;
-    private const string DocumentSigningPurpose = "document_signing";
+    private static string SigningPurpose(Guid leaseId) => $"document_signing:{leaseId:N}";
 
     private readonly IdentityDbContext _identityDb;
     private readonly IUserRepository _userRepository;
-    private readonly IUserService _userService;
     private readonly ITelegramMessagingPlatformService? _telegramMessagingPlatformService;
-    private readonly IWhatsAppCodeService? _whatsAppCodeService;
+    private readonly IWhatsAppService? _whatsAppService;
     private readonly ICommunicationContentService _communicationContentService;
     private readonly IEmailService _emailService;
     private readonly IConfiguration _config;
@@ -32,23 +31,21 @@ public class DocumentSigningPinService
     public DocumentSigningPinService(
         IdentityDbContext identityDb,
         IUserRepository userRepository,
-        IUserService userService,
         ICommunicationContentService communicationContentService,
         IEmailService emailService,
         IConfiguration config,
         ILogger<DocumentSigningPinService> logger,
         ITelegramMessagingPlatformService? telegramMessagingPlatformService = null,
-        IWhatsAppCodeService? whatsAppCodeService = null)
+        IWhatsAppService? whatsAppService = null)
     {
         _identityDb = identityDb;
         _userRepository = userRepository;
-        _userService = userService;
         _communicationContentService = communicationContentService;
         _emailService = emailService;
         _config = config;
         _logger = logger;
         _telegramMessagingPlatformService = telegramMessagingPlatformService;
-        _whatsAppCodeService = whatsAppCodeService;
+        _whatsAppService = whatsAppService;
     }
 
     /// <summary>
@@ -60,12 +57,21 @@ public class DocumentSigningPinService
         var user = await _userRepository.GetByIdAsync(userId)
             ?? throw new KeyNotFoundException("Utilizador não encontrado.");
 
+        return await SendAsync(user, leaseId);
+    }
+
+    public Task<PinSentResult> RequestGuestPinAsync(Guid recordId, string email, Guid leaseId)
+        => SendAsync(new User { Id = recordId, Email = email }, leaseId);
+
+    private async Task<PinSentResult> SendAsync(User user, Guid leaseId)
+    {
+        var userId = user.Id;
         var now = DateTime.UtcNow;
 
         // Check cooldown: any active code for this user + purpose
         var latestActiveCode = await _identityDb.WhatsAppOneTimeCodes
             .Where(x => x.UserId == userId
-                        && x.Purpose == DocumentSigningPurpose
+                        && x.Purpose == SigningPurpose(leaseId)
                         && x.VerifiedAt == null
                         && x.InvalidatedAt == null
                         && x.ExpiresAt > now)
@@ -78,7 +84,7 @@ public class DocumentSigningPinService
         // Invalidate any existing pending codes
         var pendingCodes = await _identityDb.WhatsAppOneTimeCodes
             .Where(x => x.UserId == userId
-                        && x.Purpose == DocumentSigningPurpose
+                        && x.Purpose == SigningPurpose(leaseId)
                         && x.VerifiedAt == null
                         && x.InvalidatedAt == null
                         && x.ExpiresAt > now)
@@ -98,8 +104,8 @@ public class DocumentSigningPinService
             Id = Guid.NewGuid(),
             UserId = userId,
             PhoneNumber = phoneNumber,
-            Purpose = DocumentSigningPurpose,
-            CodeHash = HashCode(userId.ToString(), DocumentSigningPurpose, code),
+            Purpose = SigningPurpose(leaseId),
+            CodeHash = HashCode(userId.ToString(), SigningPurpose(leaseId), code),
             RequestedAt = now,
             ExpiresAt = now.AddMinutes(CodeTtlMinutes)
         };
@@ -125,10 +131,10 @@ public class DocumentSigningPinService
 
                 if (platform == PhoneContactPlatforms.WhatsApp)
                 {
-                    if (_whatsAppCodeService == null)
+                    if (_whatsAppService == null)
                         throw new InvalidOperationException("O serviço de envio por WhatsApp não está disponível.");
 
-                    await _whatsAppCodeService.SendLoginCodeAsync(phoneNumber, null, null);
+                    await _whatsAppService.SendLoginCodeAsync(phoneNumber, code);
                     return new PinSentResult("whatsapp");
                 }
             }
@@ -145,7 +151,7 @@ public class DocumentSigningPinService
             await _emailService.SendEmailAsync(
                 user.Email,
                 renderedTemplate.Subject,
-                renderedTemplate.BodyHtml);
+                renderedTemplate.BodyHtml, new EmailSendOptions(BypassUserNotificationPreferences: true));
 
             return new PinSentResult("email");
         }
@@ -171,7 +177,7 @@ public class DocumentSigningPinService
 
         var storedCode = await _identityDb.WhatsAppOneTimeCodes
             .Where(x => x.UserId == userId
-                        && x.Purpose == DocumentSigningPurpose
+                        && x.Purpose == SigningPurpose(leaseId)
                         && x.VerifiedAt == null
                         && x.InvalidatedAt == null)
             .OrderByDescending(x => x.RequestedAt)
@@ -180,11 +186,29 @@ public class DocumentSigningPinService
         if (storedCode == null || storedCode.ExpiresAt <= now)
             return false;
 
+        // Consume once even when two API instances receive a verification concurrently.
+        if (_identityDb.Database.IsRelational())
+        {
+            var pending = _identityDb.WhatsAppOneTimeCodes.Where(c => c.Id == storedCode.Id &&
+                c.VerifiedAt == null && c.InvalidatedAt == null && c.ExpiresAt > now && c.AttemptCount < MaxAttempts);
+            if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(storedCode.CodeHash),
+                Convert.FromHexString(HashCode(userId.ToString(), SigningPurpose(leaseId), sanitizedCode))))
+            {
+                await pending.ExecuteUpdateAsync(update => update
+                    .SetProperty(c => c.AttemptCount, c => c.AttemptCount + 1)
+                    .SetProperty(c => c.InvalidatedAt, c => c.AttemptCount >= MaxAttempts - 1 ? now : (DateTime?)null));
+                return false;
+            }
+            return await pending.ExecuteUpdateAsync(update => update
+                .SetProperty(c => c.AttemptCount, c => c.AttemptCount + 1)
+                .SetProperty(c => c.VerifiedAt, now)) == 1;
+        }
+
         storedCode.AttemptCount++;
 
         if (!CryptographicOperations.FixedTimeEquals(
                 Convert.FromHexString(storedCode.CodeHash),
-                Convert.FromHexString(HashCode(userId.ToString(), DocumentSigningPurpose, sanitizedCode))))
+                Convert.FromHexString(HashCode(userId.ToString(), SigningPurpose(leaseId), sanitizedCode))))
         {
             if (storedCode.AttemptCount >= MaxAttempts)
                 storedCode.InvalidatedAt = now;
@@ -196,24 +220,6 @@ public class DocumentSigningPinService
         storedCode.VerifiedAt = now;
         await _identityDb.SaveChangesAsync();
         return true;
-    }
-
-    /// <summary>
-    /// Request PIN for a guest guarantor (token-based, unauthenticated).
-    /// </summary>
-    public Task<PinSentResult> RequestPinForGuestAsync(string guestToken)
-    {
-        // TODO Phase 2/3: implement guest guarantor PIN flow
-        throw new NotImplementedException("Guest PIN flow not yet implemented.");
-    }
-
-    /// <summary>
-    /// Verify PIN for a guest guarantor (token-based, unauthenticated).
-    /// </summary>
-    public Task<bool> VerifyPinForGuestAsync(string guestToken, string code)
-    {
-        // TODO Phase 2/3: implement guest guarantor PIN verification
-        throw new NotImplementedException("Guest PIN verification not yet implemented.");
     }
 
     private string HashCode(string identifier, string purpose, string code)

@@ -16,6 +16,7 @@ public interface IContractGenerationJob
 
 public class ContractGenerationJob : IContractGenerationJob
 {
+    private readonly ISigningProvider? _provider;
     private readonly LeasingDbContext _context;
     private readonly ICatalogAccessService _catalogAccess;
     private readonly IContractGenerationService _contractGenerationService;
@@ -27,8 +28,9 @@ public class ContractGenerationJob : IContractGenerationJob
         ICatalogAccessService catalogAccess,
         IContractGenerationService contractGenerationService,
         IUserService userService,
-        INotificationService notificationService)
+        INotificationService notificationService, ISigningProvider? provider = null)
     {
+        _provider = provider;
         _context = context;
         _catalogAccess = catalogAccess;
         _contractGenerationService = contractGenerationService;
@@ -42,7 +44,7 @@ public class ContractGenerationJob : IContractGenerationJob
             .Include(l => l.History)
             .FirstOrDefaultAsync(l => l.Id == leaseId);
 
-        if (lease == null || lease.ContractType != "Official" || lease.Status != LeaseStatus.GeneratingContract)
+        if (lease == null || (lease.RequiresServiceActivation && !Services.ServicePricing.Activated(lease)) || lease.ContractType != "Official" || lease.Status != LeaseStatus.GeneratingContract)
             return;
 
         try
@@ -55,16 +57,7 @@ public class ContractGenerationJob : IContractGenerationJob
             var landlordProfile = await _userService.GetProfileAsync(lease.LandlordId);
             var tenantProfile = await _userService.GetProfileAsync(lease.TenantId);
 
-            if (string.IsNullOrWhiteSpace(landlordProfile?.Nif) || string.IsNullOrWhiteSpace(landlordProfile?.Address))
-                throw new InvalidOperationException("O contrato não pode ser gerado: o Proprietário não tem o NIF ou a Morada preenchidos no perfil.");
-
-            // NIF do inquilino: preferir o NIF congelado no lease (recolhido na candidatura); fallback ao perfil.
-            var tenantNif = !string.IsNullOrWhiteSpace(lease.TenantNif) ? lease.TenantNif : tenantProfile?.Nif;
-            if (string.IsNullOrWhiteSpace(tenantNif) || string.IsNullOrWhiteSpace(tenantProfile?.Address))
-                throw new InvalidOperationException("O contrato não pode ser gerado: o Inquilino não tem o NIF ou a Morada preenchidos no perfil.");
-
-            if (string.IsNullOrWhiteSpace(appContext.Street) || string.IsNullOrWhiteSpace(appContext.PostalCode) || string.IsNullOrWhiteSpace(appContext.Municipality))
-                throw new InvalidOperationException("O contrato não pode ser gerado: o Imóvel não tem a Morada, Código Postal ou Localidade devidamente preenchidos.");
+            var tenantNif = Services.LeaseValidator.ValidateContractDetails(lease, appContext, landlordProfile, tenantProfile);
 
             var landlordName = landlordProfile?.Name ?? $"Proprietário {lease.LandlordId.ToString()[..8]}";
             var landlordNif = landlordProfile?.Nif ?? "000000000";
@@ -77,8 +70,12 @@ public class ContractGenerationJob : IContractGenerationJob
             if (!string.IsNullOrEmpty(tenantProfile?.PostalCode))
                 tenantAddress += $", {tenantProfile.PostalCode}";
 
+            Services.ContractParticipants.CheckLimit(lease, lease.GuaranteeLimit, lease.GuaranteeThrough);
+            var participants = await Services.ContractParticipants.ResolveAsync(lease, appContext, _userService);
             var propertyInfo = new ContractPropertyInfo
             {
+                CoTenant = participants.CoTenant,
+                Guarantor = participants.Guarantor,
                 Street = appContext.Street,
                 DoorNumber = appContext.DoorNumber,
                 PostalCode = appContext.PostalCode,
@@ -101,7 +98,8 @@ public class ContractGenerationJob : IContractGenerationJob
                 lease, landlordName, landlordNif, landlordAddress,
                 tenantName, tenantNif, tenantAddress, propertyInfo);
 
-            lease.ContractFilePath = filePath;
+            lease.SignatureProvider = _provider?.Name;
+            lease.OriginalContractPath = lease.ContractFilePath = filePath;
             lease.ContractGeneratedAt = DateTime.UtcNow;
 
             var contractBytes = await File.ReadAllBytesAsync(filePath);

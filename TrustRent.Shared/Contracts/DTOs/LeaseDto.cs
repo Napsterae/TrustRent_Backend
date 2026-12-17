@@ -2,8 +2,11 @@ using TrustRent.Shared.Models;
 
 namespace TrustRent.Shared.Contracts.DTOs;
 
+public record ManagementConfirmationDto(string Role, DateTime AcceptedAt, string? AcceptedDocumentHash);
+
 public class LeaseDto
 {
+    public List<ManagementConfirmationDto> ManagementConfirmations { get; set; } = new();
     public string? AgreementText { get; set; }
     public string? AgreementHash { get; set; }
     public Guid Id { get; set; }
@@ -13,6 +16,8 @@ public class LeaseDto
     public Guid ApplicationId { get; set; }
     public Guid? CoTenantId { get; set; }
     public Guid? GuarantorUserId { get; set; }
+    public decimal? GuaranteeLimit { get; set; }
+    public DateOnly? GuaranteeThrough { get; set; }
     public Guid? GuarantorRecordId { get; set; }
     public int RequiredSignaturesCount { get; set; }
     public DateTime StartDate { get; set; }
@@ -20,10 +25,12 @@ public class LeaseDto
     public int DurationMonths { get; set; }
     public bool IsOpenEnded { get; set; }
     public string DurationType { get; set; } = "FixedTerm"; // "FixedTerm" | "OpenEnded"
+    public string? TemporaryPurpose { get; set; }
     public bool AllowsRenewal { get; set; }
     public DateTime? RenewalDate { get; set; }
     public decimal MonthlyRent { get; set; }
     public decimal? Deposit { get; set; }
+    public string? AdvanceAllocation { get; set; }
     public int AdvanceRentMonths { get; set; }
     public LeaseRegime? LeaseRegime { get; set; }
     public string ContractType { get; set; } = string.Empty;
@@ -48,7 +55,8 @@ public class LeaseDto
     public DateTime TaxRegistrationDeadline { get; set; }
     public decimal ImpostoDoSeloAmount { get; set; }
     public string? FiscalWarning { get; set; }
-    public string? SignatureProvider { get; set; }  // "Documenso" | "DocuSeal" | null (legacy upload)
+    public bool EmbeddedStarted { get; set; }
+    public string? SignatureProvider { get; set; }  // "Documenso" or a historical value
     public string Status { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }

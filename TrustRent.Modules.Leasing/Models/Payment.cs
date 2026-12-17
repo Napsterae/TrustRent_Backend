@@ -14,11 +14,22 @@ public class Payment
     public string StripePaymentIntentId { get; set; } = string.Empty;
     public string? StripeTransferId { get; set; }
 
+    // Provider totals are snapshots of the original charge, never additional receipts.
+    public string? StripeDestination { get; set; }
+    public decimal RefundedAmount { get; set; }
+    public decimal FeeRefunded { get; set; }
+    public decimal TransferReversed { get; set; }
+    public string? DisputeStatus { get; set; }
+    public decimal DisputedAmount { get; set; }
+    public decimal DisputeDebits { get; set; }
+    public bool RequiresReconciliation { get; set; }
+
     // Tipo de pagamento
     public PaymentType Type { get; set; }
 
     // Valores (em euros)
     public decimal Amount { get; set; }          // Total cobrado ao inquilino
+    public decimal ActivationDiscount { get; set; }
     public decimal PlatformFee { get; set; }     // Taxa da plataforma
     public decimal LandlordAmount { get; set; }  // Valor recebido pelo proprietário
     public decimal RentAmount { get; set; }       // Parcela de renda corrente

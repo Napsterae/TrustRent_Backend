@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.DTOs;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
@@ -19,12 +20,11 @@ namespace TrustRent.Modules.Leasing.Services;
 
 public class LeaseService : ILeaseService
 {
+    private readonly ILogger<LeaseService> _managementLogger;
     private readonly LeasingDbContext _context;
     private readonly ICatalogAccessService _catalogAccess;
     private readonly INotificationService _notificationService;
     private readonly IContractGenerationService _contractGenerationService;
-    private readonly IDigitalSignatureService _digitalSignatureService;
-    private readonly ISignedPdfVerificationService _signedPdfVerification;
     private readonly IUserService _userService;
     private readonly ICommunicationContentService _communicationContentService;
     private readonly IEmailService _emailService;
@@ -37,21 +37,19 @@ public class LeaseService : ILeaseService
         ICatalogAccessService catalogAccess,
         INotificationService notificationService,
         IContractGenerationService contractGenerationService,
-        IDigitalSignatureService digitalSignatureService,
-        ISignedPdfVerificationService signedPdfVerification,
         IUserService userService,
         ICommunicationContentService communicationContentService,
         IEmailService emailService,
         IBackgroundJobClient backgroundJobs,
         IConfiguration? configuration = null,
-        IIneCoefficientService? ineCoefficientService = null)
+        IIneCoefficientService? ineCoefficientService = null,
+        ILogger<LeaseService>? logger = null)
     {
+        _managementLogger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<LeaseService>.Instance;
         _context = context;
         _catalogAccess = catalogAccess;
         _notificationService = notificationService;
         _contractGenerationService = contractGenerationService;
-        _digitalSignatureService = digitalSignatureService;
-        _signedPdfVerification = signedPdfVerification;
         _userService = userService;
         _communicationContentService = communicationContentService;
         _emailService = emailService;
@@ -84,8 +82,7 @@ public class LeaseService : ILeaseService
             appContext.UsageLicensePre1951Exempt);
 
         LeaseValidator.ValidateEnergyCertificate(appContext.EnergyCertificateNumber, appContext.EnergyClass, appContext.EnergyCertificateExpiryDate);
-        if (!isOpenEnded && appContext.LeaseRegime == LeaseRegime.NonPermanentHousing
-            && string.IsNullOrWhiteSpace(appContext.NonPermanentReason))
+        if (!TemporaryHousing.Supports(appContext.LeaseRegime, appContext.NonPermanentReason))
             throw new ArgumentException("Indique a finalidade do arrendamento não permanente.");
         await ValidateNewContractRentCapAsync(appContext);
         LeaseValidator.ValidateDepositCap(appContext.Price, appContext.Deposit);
@@ -102,8 +99,14 @@ public class LeaseService : ILeaseService
             ? Lease.OpenEndedSentinelEndDate
             : dto.ProposedStartDate.AddMonths(effectiveDurationMonths).ToUniversalTime();
 
+        var allocation = await _context.AdvanceRentPolicies.AsNoTracking().SingleOrDefaultAsync(p => p.Id == 1)
+            ?? new AdvanceRentPolicy();
         var lease = new Lease
         {
+            HandoverDays = allocation.HandoverDays,
+            AdvanceAtStart = isOpenEnded || (appContext.LeaseRegime == LeaseRegime.NonPermanentHousing
+                ? allocation.TemporaryAtStart : allocation.PermanentAtStart),
+            RequiresServiceActivation = true,
             PropertyId = appContext.PropertyId,
             TenantId = appContext.TenantId,
             TenantNif = appContext.TenantNif,
@@ -121,6 +124,7 @@ public class LeaseService : ILeaseService
             AdvanceRentMonths = appContext.AdvanceRentMonths,
             LeaseRegime = isOpenEnded ? Shared.Models.LeaseRegime.OpenEnded : appContext.LeaseRegime,
             HousingPurpose = appContext.LeaseRegime,
+            TemporaryPurpose = appContext.LeaseRegime == LeaseRegime.NonPermanentHousing ? appContext.NonPermanentReason : null,
             RentDeclarationId = appContext.RentDeclarationId,
             ContractType = appContext.HasOfficialContract ? "Official" : "Informal",
             CondominiumFeesPaidBy = appContext.CondominiumFeesPaidBy,
@@ -162,6 +166,8 @@ public class LeaseService : ILeaseService
                 SequenceOrder = seq++
             });
         }
+        if (lease.Signatures.Select(s => s.UserId).Distinct().Count() != lease.Signatures.Count)
+            throw new ArgumentException("Cada interveniente deve ter uma identidade distinta.");
         lease.RequiredSignaturesCount = lease.Signatures.Count;
 
         var durationLabel = isOpenEnded ? "Duração indeterminada (sem prazo)" : $"{effectiveDurationMonths} meses";
@@ -227,6 +233,13 @@ public class LeaseService : ILeaseService
             ?? throw new KeyNotFoundException("Candidatura associada não encontrada.");
 
         LeaseValidator.ValidateConfirmStartDate(lease, userId, dto.StartDate);
+        var latestProposal = lease.History.Where(h => h.Action is "LeaseInitiated" or "StartDateCounterProposed")
+            .OrderByDescending(h => h.CreatedAt).FirstOrDefault();
+        if (latestProposal?.ActorId == userId)
+            throw new InvalidOperationException("A outra parte tem de confirmar a tua proposta.");
+        if (latestProposal != null && lease.StartDate.Date != dto.StartDate.Date)
+            throw new InvalidOperationException("A data mudou. Revê a última proposta ou sugere outra data.");
+        lease.BillingVersion = Guid.NewGuid();
         LeaseValidator.ValidateDeclaration(lease, appContext);
         await ValidateNewContractRentCapAsync(appContext);
         LeaseValidator.ValidateEnergyCertificate(appContext.EnergyCertificateNumber, appContext.EnergyClass, appContext.EnergyCertificateExpiryDate);
@@ -256,6 +269,47 @@ public class LeaseService : ILeaseService
             Message = $"Data de início confirmada: {dto.StartDate:dd/MM/yyyy}, Duração: {durationLabel}."
         });
 
+        if (lease.RequiresServiceActivation)
+        {
+            lease.Status = LeaseStatus.AwaitingServiceActivation;
+            await _context.SaveChangesAsync();
+            await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.LeaseStartDateConfirmed,
+                userId, "Data confirmada", "O senhorio já pode ativar a gestão na WeKaza.");
+            await _notificationService.SendNotificationAsync(lease.LandlordId, "lease",
+                "Data confirmada. Ativa a gestão na candidatura para avançar.", lease.Id);
+            return lease.ToDto();
+        }
+
+        return await StartManagementAsync(lease, appContext, userId);
+    }
+
+    public async Task<LeaseDto> CompleteServiceActivationAsync(Guid leaseId, string? verifiedIntentId)
+    {
+        var lease = await _context.Leases.Include(l => l.History).Include(l => l.Signatures)
+            .SingleAsync(l => l.Id == leaseId);
+        var free = ServicePricing.Activation(lease) == 0;
+        if (!lease.RequiresServiceActivation || (free ? verifiedIntentId != null : string.IsNullOrEmpty(verifiedIntentId)) ||
+            lease.ServiceIntentId != verifiedIntentId || lease.ServiceAcceptedAt == null ||
+            lease.ServiceTermsVersion != ServicePricing.VersionFor(lease))
+            throw new InvalidOperationException("Não foi possível confirmar a ativação.");
+        if (ServicePricing.Activated(lease)) return lease.ToDto();
+        if (lease.Status != LeaseStatus.AwaitingServiceActivation)
+            throw new InvalidOperationException("A ativação já não está pendente.");
+        var application = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId)
+            ?? throw new KeyNotFoundException("Candidatura não encontrada.");
+        LeaseValidator.ValidateDeclaration(lease, application);
+        lease.UpdatedAt = DateTime.UtcNow;
+        if (!free) lease.ServicePaidAt = lease.UpdatedAt;
+        lease.History.Add(new LeaseHistory
+        {
+            LeaseId = lease.Id, ActorId = lease.LandlordId, Action = "ServiceActivated",
+            Message = "O senhorio ativou a gestão na WeKaza."
+        });
+        return await StartManagementAsync(lease, application, lease.LandlordId);
+    }
+
+    private async Task<LeaseDto> StartManagementAsync(Lease lease, TrustRent.Shared.Contracts.Interfaces.ApplicationContext appContext, Guid userId)
+    {
         // Generate contract if official (background job) or move to signatures
         if (lease.ContractType == "Official")
         {
@@ -263,24 +317,23 @@ public class LeaseService : ILeaseService
         }
         else
         {
-            lease.AgreementText = BuildServiceAcknowledgment(lease, appContext);
+            lease.AgreementText = await ManagementAcknowledgment.BuildAsync(lease, appContext, _userService);
             lease.Status = LeaseStatus.AwaitingSignatures;
         }
 
         await _context.SaveChangesAsync();
 
         var periodHistoryLabel = lease.IsOpenEnded
-            ? $"Data: {dto.StartDate:dd/MM/yyyy}, Duração indeterminada (sem prazo)"
-            : $"Data: {dto.StartDate:dd/MM/yyyy}, Fim: {lease.EndDate:dd/MM/yyyy}";
+            ? $"Data: {lease.StartDate:dd/MM/yyyy}, Duração indeterminada (sem prazo)"
+            : $"Data: {lease.StartDate:dd/MM/yyyy}, Fim: {lease.EndDate:dd/MM/yyyy}";
 
         if (lease.ContractType == "Official")
         {
-            // Enqueue PDF generation as a background job
-            _backgroundJobs.Enqueue<IContractGenerationJob>(job => job.GenerateContractAsync(lease.Id));
-
             await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.GeneratingContract, userId,
                 "Data de Início Confirmada",
                 $"{periodHistoryLabel}. A gerar contrato...");
+            // Publish the generating status before the worker can finish and move past it.
+            _backgroundJobs.Enqueue<IContractGenerationJob>(job => job.GenerateContractAsync(lease.Id));
 
             var recipientId = userId == lease.LandlordId ? lease.TenantId : lease.LandlordId;
             await _notificationService.SendNotificationAsync(recipientId, "lease",
@@ -337,6 +390,8 @@ public class LeaseService : ILeaseService
             ?? throw new KeyNotFoundException("Candidatura associada não encontrada.");
 
         LeaseValidator.ValidateCounterProposeStartDate(lease, userId, dto.StartDate);
+        LeaseValidator.ValidateDeclaration(lease, appContext);
+        lease.BillingVersion = Guid.NewGuid();
 
         lease.StartDate = dto.StartDate.ToUniversalTime();
         if (lease.IsOpenEnded)
@@ -376,130 +431,6 @@ public class LeaseService : ILeaseService
         return lease.ToDto();
     }
 
-    public async Task<LeaseDto> RequestSignatureAsync(Guid leaseId, Guid userId, RequestLeaseSignatureDto dto)
-    {
-        var lease = await _context.Leases
-            .Include(l => l.History)
-            .Include(l => l.Signatures)
-            .FirstOrDefaultAsync(l => l.Id == leaseId)
-            ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
-
-        LeaseValidator.ValidateRequestSignature(lease, userId, dto.PhoneNumber);
-
-        if (string.IsNullOrEmpty(lease.ContractFilePath) || !File.Exists(lease.ContractFilePath))
-            throw new InvalidOperationException("O contrato ainda não foi gerado. Por favor confirme a data de início primeiro.");
-
-        var contractBytes = await _contractGenerationService.GetContractBytesAsync(lease.ContractFilePath);
-        var documentHash = Convert.ToBase64String(SHA256.HashData(contractBytes));
-
-        var userEmail = $"{userId}@trustrent.local";
-
-        var result = await _digitalSignatureService.InitiateCmdSignatureAsync(documentHash, dto.PhoneNumber, userEmail);
-        if (!result.Success)
-            throw new InvalidOperationException($"Falha ao iniciar assinatura CMD: {result.ErrorMessage}");
-
-        lease.History.Add(new LeaseHistory
-        {
-            LeaseId = lease.Id,
-            ActorId = userId,
-            Action = "SignatureRequested",
-            Message = $"Assinatura CMD solicitada para {dto.PhoneNumber}.",
-            EventData = result.ProcessId
-        });
-
-        lease.UpdatedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
-
-        return lease.ToDto();
-    }
-
-    public async Task<LeaseDto> ConfirmSignatureAsync(Guid leaseId, Guid userId, ConfirmLeaseSignatureDto dto)
-    {
-        var lease = await _context.Leases
-            .Include(l => l.History)
-            .Include(l => l.Signatures)
-            .FirstOrDefaultAsync(l => l.Id == leaseId)
-            ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
-
-        LeaseValidator.ValidateConfirmSignature(lease, userId);
-
-        var result = await _digitalSignatureService.VerifyCmdSignatureAsync(dto.TransactionId, dto.OtpCode);
-        if (!result.Success)
-            throw new InvalidOperationException($"Falha na verificação da assinatura: {result.ErrorMessage}");
-
-        var now = DateTime.UtcNow;
-
-        // Legacy fields (Tenant/Landlord) preservados para compat
-        if (userId == lease.LandlordId)
-        {
-            lease.LandlordSigned = true;
-            lease.LandlordSignedAt = now;
-            lease.LandlordSignatureRef = result.SignatureRef;
-        }
-        else if (userId == lease.TenantId)
-        {
-            lease.TenantSigned = true;
-            lease.TenantSignedAt = now;
-            lease.TenantSignatureRef = result.SignatureRef;
-        }
-
-        // Multi-parte: marca a row de assinatura correspondente
-        var sig = lease.Signatures.FirstOrDefault(s => s.UserId == userId);
-        if (sig != null)
-        {
-            sig.Signed = true;
-            sig.SignedAt = now;
-            sig.SignatureRef = result.SignatureRef;
-            sig.SignatureVerified = true;
-            sig.UpdatedAt = now;
-        }
-
-        lease.History.Add(new LeaseHistory
-        {
-            LeaseId = lease.Id,
-            ActorId = userId,
-            Action = "SignatureConfirmed",
-            Message = $"Assinatura confirmada via CMD ({sig?.Role.ToString() ?? "-"}).",
-            EventData = result.SignatureRef
-        });
-
-        lease.UpdatedAt = now;
-
-        var allSigned = lease.Signatures.Count > 0
-            ? lease.Signatures.All(s => s.Signed)
-            : (lease.LandlordSigned && lease.TenantSigned);
-        if (allSigned)
-            await ActivateLeaseAsync(lease);
-
-        await _context.SaveChangesAsync();
-
-        if (lease.Status != LeaseStatus.AwaitingPayment)
-        {
-            var nextSignature = GetNextPendingSignature(lease);
-            if (nextSignature != null)
-            {
-                await NotifySignaturePendingAsync(lease, nextSignature,
-                    "Uma das partes assinou o contrato. É a tua vez de assinar.");
-            }
-        }
-
-        return lease.ToDto();
-    }
-
-    private static string BuildServiceAcknowledgment(Lease lease, ApplicationContext property)
-    {
-        var pt = System.Globalization.CultureInfo.GetCultureInfo("pt-PT");
-        var duration = lease.IsOpenEnded ? "duração indeterminada" : $"{lease.DurationMonths} meses, até {lease.EndDate:dd/MM/yyyy}";
-        return string.Join("\n\n",
-            $"Gestão do arrendamento na WeKaza · {lease.Id}",
-            $"Imóvel em {property.Street}, {property.DoorNumber}, {property.PostalCode} {property.Municipality}.",
-            $"Início previsto em {lease.StartDate:dd/MM/yyyy}, {duration}.",
-            $"Renda mensal de {lease.MonthlyRent.ToString("C2", pt)}. A primeira renda integra o pagamento inicial. As seguintes estão previstas para o dia {lease.StartDate.Day} de cada mês ou o último dia de um mês mais curto.",
-            $"Caução de {(lease.Deposit ?? 0).ToString("C2", pt)}. Rendas antecipadas para os últimos meses — {lease.AdvanceRentMonths}.",
-            "Confirmo os dados para a gestão de pagamentos, pedidos de manutenção, comunicações e avaliações na WeKaza. A plataforma não gera uma minuta nesta modalidade. Cabe ao senhorio e ao arrendatário celebrar o contrato por escrito e cumprir as obrigações legais e fiscais. Esta confirmação não substitui o contrato de arrendamento nem constitui uma fiança.",
-            "As comunicações na plataforma não dispensam as formalidades legais aplicáveis às notificações.");
-    }
-
     public async Task<LeaseDto> AcceptLeaseTermsAsync(Guid leaseId, Guid userId, AcceptLeaseTermsDto dto)
     {
         using var activity = Telemetry.Source.StartActivity("LeaseStateTransition");
@@ -524,17 +455,9 @@ public class LeaseService : ILeaseService
 
         var now = DateTime.UtcNow;
 
-        // Legacy fields
-        if (userId == lease.LandlordId)
-        {
-            lease.LandlordSigned = true;
-            lease.LandlordSignedAt = now;
-        }
-        else if (userId == lease.TenantId)
-        {
-            lease.TenantSigned = true;
-            lease.TenantSignedAt = now;
-        }
+        if (lease.TermAcceptances.Any(a => a.AcceptedDocumentHash != dto.AcceptedDocumentHash))
+            throw new InvalidOperationException("As confirmações têm de corresponder à mesma versão.");
+        lease.BillingVersion = Guid.NewGuid();
 
         // Resolve role
         var role = userId == lease.LandlordId ? LeaseSignatoryRole.Landlord
@@ -552,16 +475,6 @@ public class LeaseService : ILeaseService
             AcceptedDocumentHash = RentalDeclaration.Hash(lease.AgreementText)
         });
 
-        // Reuse the participant sequence for management consent without verifying a signature.
-        var sig = lease.Signatures.FirstOrDefault(s => s.UserId == userId);
-        if (sig != null)
-        {
-            sig.Signed = true;
-            sig.SignedAt = now;
-            sig.SignatureVerified = false; // Acceptance is tracked separately from certificate verification.
-            sig.UpdatedAt = now;
-        }
-
         lease.History.Add(new LeaseHistory
         {
             LeaseId = lease.Id,
@@ -572,17 +485,15 @@ public class LeaseService : ILeaseService
 
         lease.UpdatedAt = now;
 
-        var allSigned = lease.Signatures.Count > 0
-            ? lease.Signatures.All(s => s.Signed)
-            : (lease.LandlordSigned && lease.TenantSigned);
-        if (allSigned)
+        if (LeaseValidator.NextConfirmation(lease) == null)
             await ActivateLeaseAsync(lease);
 
         await _context.SaveChangesAsync();
 
         if (lease.Status != LeaseStatus.AwaitingPayment)
         {
-            var nextSignature = GetNextPendingSignature(lease);
+            var next = LeaseValidator.NextConfirmation(lease);
+            var nextSignature = lease.Signatures.SingleOrDefault(s => s.UserId == next);
             if (nextSignature != null)
             {
                 await NotifySignaturePendingAsync(lease, nextSignature,
@@ -597,6 +508,7 @@ public class LeaseService : ILeaseService
     {
         var lease = await _context.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .FirstOrDefaultAsync(l => l.Id == leaseId);
 
         if (lease == null) return null;
@@ -610,6 +522,7 @@ public class LeaseService : ILeaseService
     {
         var lease = await _context.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .FirstOrDefaultAsync(l => l.ApplicationId == applicationId);
 
         if (lease == null) return null;
@@ -645,6 +558,8 @@ public class LeaseService : ILeaseService
 
         return new LeaseSignatureStatusDto
         {
+            SigningIssue = lease.Signatures.FirstOrDefault(x => !x.Signed && x.VerificationError != null)?.VerificationError,
+            EmbeddedStarted = lease.ExternalSigningRequestId != null,
             LeaseId = lease.Id,
             LandlordSigned = landlordSignatory?.Signed ?? lease.LandlordSigned,
             LandlordSignedAt = landlordSignatory?.SignedAt ?? lease.LandlordSignedAt,
@@ -664,7 +579,7 @@ public class LeaseService : ILeaseService
 
     public async Task<byte[]> GenerateContractAsync(Guid leaseId, Guid userId)
     {
-        var lease = await _context.Leases.FirstOrDefaultAsync(l => l.Id == leaseId)
+        var lease = await _context.Leases.Include(l => l.Signatures).FirstOrDefaultAsync(l => l.Id == leaseId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
 
         if (!IsLeaseParty(lease, userId))
@@ -673,7 +588,97 @@ public class LeaseService : ILeaseService
         if (string.IsNullOrEmpty(lease.ContractFilePath) || !File.Exists(lease.ContractFilePath))
             throw new InvalidOperationException("O contrato ainda não foi gerado.");
 
-        return await _contractGenerationService.GetContractBytesAsync(lease.ContractFilePath);
+        var bytes = await _contractGenerationService.GetContractBytesAsync(lease.ContractFilePath);
+        var latest = lease.Signatures.Where(s => s.Signed && s.SignedFilePath != null)
+            .OrderByDescending(s => s.SequenceOrder).FirstOrDefault();
+        if (latest != null && latest.SignedFilePath != lease.ContractFilePath)
+            throw new InvalidOperationException("A versão do contrato está em conferência.");
+        ContractEvidence.RequireHash(bytes, latest == null ? lease.ContractFileHash : latest.SignedFileHash);
+        return bytes;
+    }
+
+    public async Task<ManagementReceiptDto> WithdrawManagementAsync(Guid leaseId, Guid userId)
+    {
+        var lease = await _context.Leases.SingleOrDefaultAsync(l => l.Id == leaseId)
+            ?? throw new KeyNotFoundException();
+        if (lease.LandlordId != userId) throw new UnauthorizedAccessException();
+        if (!lease.RequiresServiceActivation || !lease.ServiceAcceptedAt.HasValue)
+            throw new InvalidOperationException("Não há uma aceitação de gestão registada.");
+        var existing = await _context.ManagementDocuments.FindAsync(leaseId, ManagementDocument.Withdrawal);
+        if (existing != null) return existing.Receipt();
+
+        // Record even late declarations. Eligibility and financial settlement need individual review.
+        var now = DateTime.UtcNow;
+        var document = ManagementDocument.Record(lease, now);
+        _context.ManagementDocuments.Add(document);
+        var stop = lease.Status is not (LeaseStatus.ManagementEnded or LeaseStatus.Cancelled
+            or LeaseStatus.Expired or LeaseStatus.TerminatedEarly);
+        const string message = "A gestão na WeKaza foi encerrada pelo senhorio. Não haverá novas cobranças automáticas. " +
+            "O encerramento não termina o arrendamento nem decide o destino da caução. " +
+            "Verifiquem os movimentos em curso e acordem por escrito como proceder.";
+        lease.BillingVersion = Guid.NewGuid();
+        lease.UpdatedAt = now;
+        if (stop)
+        {
+            lease.Status = LeaseStatus.ManagementEnded;
+            lease.ManagementEndedAt = now;
+            _context.LeaseHistories.Add(new LeaseHistory
+            {
+                LeaseId = leaseId, ActorId = userId, Action = "ManagementEnded", Message = message
+            });
+        }
+        try { await _context.SaveChangesAsync(); }
+        catch (DbUpdateException)
+        {
+            var concurrent = await _context.ManagementDocuments.AsNoTracking().SingleOrDefaultAsync(d =>
+                d.LeaseId == leaseId && d.LandlordId == userId && d.Kind == ManagementDocument.Withdrawal);
+            if (concurrent == null) throw;
+            return concurrent.Receipt();
+        }
+
+        await ManagementEmailJob.DispatchAsync(_context, document, _userService, _emailService, _managementLogger);
+        if (lease.ServiceIntentId != null && !lease.ServicePaidAt.HasValue)
+        {
+            try { _backgroundJobs.Enqueue<IStripePaymentService>(p => p.CancelWithdrawnActivationAsync(leaseId)); }
+            catch (Exception ex) { _managementLogger.LogError(ex, "Pending activation requires review for {LeaseId}", leaseId); }
+        }
+        if (stop)
+        {
+            try
+            {
+                await _notificationService.SendNotificationAsync(lease.TenantId, "lease", message, lease.Id);
+                await NotifyExtraPartiesAsync(lease, userId, "lease", message);
+            }
+            catch (Exception ex) { _managementLogger.LogWarning(ex, "Management closure notification failed for {LeaseId}", leaseId); }
+        }
+        return document.Receipt();
+    }
+
+    public async Task<LeaseDto> EndManagementAsync(Guid leaseId, Guid userId)
+    {
+        var lease = await _context.Leases.Include(l => l.History).SingleOrDefaultAsync(l => l.Id == leaseId)
+            ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
+        if (lease.LandlordId != userId) throw new UnauthorizedAccessException();
+        if (lease.Status == LeaseStatus.ManagementEnded) return lease.ToDto();
+        if (lease.Status != LeaseStatus.Active)
+            throw new InvalidOperationException("Só é possível encerrar uma gestão ativa.");
+
+        // Do not change the legal term, occupancy, application, disputes or past transactions.
+        const string message = "O senhorio encerrou a gestão na WeKaza. O arrendamento mantém-se. " +
+            "Não haverá novas cobranças automáticas. Verifiquem os movimentos em curso, os prazos e a caução " +
+            "e acordem por escrito como continuar a pagar a renda. O histórico mantém-se disponível na candidatura.";
+        lease.Status = LeaseStatus.ManagementEnded;
+        lease.ManagementEndedAt = DateTime.UtcNow;
+        lease.UpdatedAt = lease.ManagementEndedAt.Value;
+        lease.BillingVersion = Guid.NewGuid();
+        lease.History.Add(new LeaseHistory
+        {
+            LeaseId = lease.Id, ActorId = userId, Action = "ManagementEnded", Message = message
+        });
+        await _context.SaveChangesAsync();
+        await _notificationService.SendNotificationAsync(lease.TenantId, "lease", message, lease.Id);
+        await NotifyExtraPartiesAsync(lease, userId, "lease", message);
+        return lease.ToDto();
     }
 
     public async Task<LeaseDto> CancelLeaseAsync(Guid leaseId, Guid userId, CancelLeaseDto dto)
@@ -683,10 +688,21 @@ public class LeaseService : ILeaseService
         activity?.SetTag("lease.new_status", "Cancelled");
         var lease = await _context.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .FirstOrDefaultAsync(l => l.Id == leaseId)
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
 
         LeaseValidator.ValidateCancel(lease, userId);
+        if (lease.Status == LeaseStatus.AwaitingServiceActivation && lease.ServiceIntentId != null)
+        {
+            // Invalidate any checkout already open in another tab before releasing the application.
+            var intents = new Stripe.PaymentIntentService();
+            var intent = await intents.GetAsync(lease.ServiceIntentId);
+            if (intent.Status is "succeeded" or "processing")
+                throw new InvalidOperationException("Confirma o pagamento da ativação antes de cancelar.");
+            if (intent.Status != "canceled")
+                await intents.CancelAsync(intent.Id);
+        }
 
         lease.Status = LeaseStatus.Cancelled;
         lease.UpdatedAt = DateTime.UtcNow;
@@ -715,6 +731,7 @@ public class LeaseService : ILeaseService
     {
         var leases = await _context.Leases
             .Include(l => l.History)
+            .Include(l => l.TermAcceptances)
             .Where(l => l.TenantId == tenantId
                         || l.CoTenantId == tenantId
                         || l.GuarantorUserId == tenantId)
@@ -723,153 +740,6 @@ public class LeaseService : ILeaseService
 
         return leases.Select(l => l.ToDto());
     }
-
-    // ---- Upload Sequencial de PDF Assinado ----
-
-    public async Task<LeaseDto> UploadSignedContractAsync(Guid leaseId, Guid userId, byte[] pdfBytes, string originalFileName)
-    {
-        var lease = await _context.Leases
-            .Include(l => l.History)
-            .Include(l => l.Signatures)
-            .FirstOrDefaultAsync(l => l.Id == leaseId)
-            ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
-
-        if (!IsLeaseParty(lease, userId))
-            throw new UnauthorizedAccessException("Sem permissão para fazer upload neste arrendamento.");
-
-        var now = DateTime.UtcNow;
-
-        var expectedRole = GetExpectedUploadRole(lease.Status)
-            ?? throw new InvalidOperationException($"Este arrendamento não está numa fase de upload de assinatura (estado atual: {lease.Status}).");
-        var signature = lease.Signatures
-            .Where(s => !s.Signed)
-            .OrderBy(s => s.SequenceOrder)
-            .FirstOrDefault()
-            ?? throw new InvalidOperationException("Todas as partes já assinaram este contrato.");
-
-        if (signature.Role != expectedRole || signature.UserId != userId)
-            throw new UnauthorizedAccessException("Este contrato tem de ser assinado pela próxima parte definida na sequência.");
-
-        var expectedSignatureCount = signature.SequenceOrder;
-        var verification = await _signedPdfVerification.VerifySignaturesAsync(pdfBytes, expectedSignatureCount);
-        if (!verification.IsValid)
-            throw new InvalidOperationException($"O documento não contém as assinaturas esperadas. {verification.ErrorMessage}");
-
-        var baseHash = verification.PreSignatureDocumentHashes.ElementAtOrDefault(expectedSignatureCount - 1);
-        var expectedBaseHash = signature.SequenceOrder == 1
-            ? lease.ContractFileHash
-            : lease.Signatures
-                .Where(s => s.SequenceOrder == signature.SequenceOrder - 1)
-                .Select(s => s.SignedFileHash)
-                .FirstOrDefault();
-        if (!string.IsNullOrEmpty(expectedBaseHash)
-            && !string.IsNullOrEmpty(baseHash)
-            && baseHash != expectedBaseHash)
-        {
-            throw new InvalidOperationException("O documento que assinou não corresponde à versão anterior do contrato.");
-        }
-
-        var path = SaveSignedPdf(pdfBytes, lease.Id, signature.Role.ToString().ToLowerInvariant(), originalFileName);
-        var signedFileHash = Convert.ToBase64String(SHA256.HashData(pdfBytes));
-        var certSubject = verification.Signatures.ElementAtOrDefault(expectedSignatureCount - 1)?.CertificateSubject
-            ?? verification.Signatures.LastOrDefault()?.CertificateSubject;
-
-        signature.Signed = true;
-        signature.SignedAt = now;
-        signature.SignedFilePath = path;
-        signature.SignedFileHash = signedFileHash;
-        signature.SignatureCertSubject = certSubject;
-        signature.SignatureVerified = true;
-        signature.UpdatedAt = now;
-
-        if (signature.Role == LeaseSignatoryRole.Landlord)
-        {
-            lease.LandlordSignedFilePath = path;
-            lease.LandlordSignedFileHash = signedFileHash;
-            lease.LandlordSigned = true;
-            lease.LandlordSignedAt = now;
-            lease.LandlordSignatureVerified = true;
-            lease.LandlordSignatureCertSubject = certSubject;
-        }
-        else if (signature.Role == LeaseSignatoryRole.Tenant)
-        {
-            lease.TenantSignedFilePath = path;
-            lease.TenantSigned = true;
-            lease.TenantSignedAt = now;
-            lease.TenantSignatureVerified = true;
-            lease.TenantSignatureCertSubject = certSubject;
-        }
-
-        lease.ContractFilePath = path;
-        lease.UpdatedAt = now;
-        lease.History.Add(new LeaseHistory
-        {
-            LeaseId = lease.Id,
-            ActorId = userId,
-            Action = "ContractUploaded",
-            Message = $"{signature.Role} fez upload do contrato assinado. Cert: {certSubject}"
-        });
-
-        var nextSignature = GetNextPendingSignature(lease);
-        if (nextSignature == null)
-        {
-            await ActivateLeaseAsync(lease);
-        }
-        else
-        {
-            lease.Status = GetPendingUploadStatus(nextSignature.Role);
-            await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.ContractPendingSignature, userId,
-                "Contrato Parcialmente Assinado",
-                $"Aguarda assinatura de {nextSignature.Role}.");
-
-            await NotifySignaturePendingAsync(lease, nextSignature,
-                "A parte anterior assinou o contrato. Descarrega, assina com a tua Chave Móvel Digital e faz upload.");
-        }
-
-        await _context.SaveChangesAsync();
-        return lease.ToDto();
-    }
-
-    public async Task<byte[]?> GetLandlordSignedContractAsync(Guid leaseId, Guid userId)
-    {
-        var lease = await _context.Leases.FirstOrDefaultAsync(l => l.Id == leaseId);
-        if (lease == null) return null;
-        if (userId != lease.TenantId && userId != lease.LandlordId)
-            throw new UnauthorizedAccessException("Sem permissão.");
-        if (string.IsNullOrEmpty(lease.LandlordSignedFilePath) || !File.Exists(lease.LandlordSignedFilePath))
-            return null;
-        return await File.ReadAllBytesAsync(lease.LandlordSignedFilePath);
-    }
-
-    private static string SaveSignedPdf(byte[] pdfBytes, Guid leaseId, string party, string originalFileName)
-    {
-        var dir = Path.Combine("contracts", "signed", leaseId.ToString());
-        Directory.CreateDirectory(dir);
-        var fileName = $"{party}_{DateTime.UtcNow:yyyyMMddHHmmss}.pdf";
-        var path = Path.Combine(dir, fileName);
-        File.WriteAllBytes(path, pdfBytes);
-        return path;
-    }
-
-    private static LeaseSignatoryRole? GetExpectedUploadRole(LeaseStatus status)
-        => status switch
-        {
-            LeaseStatus.PendingLandlordSignature => LeaseSignatoryRole.Landlord,
-            LeaseStatus.PendingTenantSignature => LeaseSignatoryRole.Tenant,
-            LeaseStatus.PendingCoTenantSignature => LeaseSignatoryRole.CoTenant,
-            LeaseStatus.PendingGuarantorSignature => LeaseSignatoryRole.Guarantor,
-            _ => null
-        };
-
-    private static LeaseStatus GetPendingUploadStatus(LeaseSignatoryRole role)
-        => role switch
-        {
-            LeaseSignatoryRole.Landlord => LeaseStatus.PendingLandlordSignature,
-            LeaseSignatoryRole.Tenant => LeaseStatus.PendingTenantSignature,
-            LeaseSignatoryRole.CoTenant => LeaseStatus.PendingCoTenantSignature,
-            LeaseSignatoryRole.Guarantor => LeaseStatus.PendingGuarantorSignature,
-            _ => LeaseStatus.PendingTenantSignature
-        };
 
     private static LeaseSignature? GetNextPendingSignature(Lease lease)
         => lease.Signatures
@@ -892,14 +762,16 @@ public class LeaseService : ILeaseService
             Message = lease.ContractType == "Official" ? "Contrato assinado. Aguarda pagamento inicial." : "Gestão confirmada. Aguarda pagamento inicial."
         });
 
+        // The catalog must never offer payment before the last acceptance is durable.
+        await _context.SaveChangesAsync();
         await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.AwaitingPayment, Guid.Empty,
             "Aguarda Pagamento",
             "O inquilino deve efetuar o pagamento inicial para ativar a gestão do arrendamento.");
 
         await _notificationService.SendNotificationAsync(lease.TenantId, "payment",
-            "O contrato foi aceite por ambas as partes. Efetua o pagamento inicial para ativar o arrendamento.", lease.Id);
+            "Todos os intervenientes concluíram a etapa de confirmação. Efetua o pagamento inicial para ativar a gestão.", lease.Id);
         await _notificationService.SendNotificationAsync(lease.LandlordId, "payment",
-            "O contrato foi aceite por ambas as partes. Aguarda o pagamento inicial do inquilino.", lease.Id);
+            "Aguarda o pagamento inicial do inquilino para ativar a gestão.", lease.Id);
 
         // Check if tenant has a saved payment method — if not, send a dedicated notification
         var hasPaymentMethod = await _context.TenantPaymentMethods
@@ -989,7 +861,7 @@ public class LeaseService : ILeaseService
            || userId == lease.TenantId
            || (lease.CoTenantId.HasValue && lease.CoTenantId.Value == userId)
            || (lease.GuarantorUserId.HasValue && lease.GuarantorUserId.Value == userId)
-           || (lease.GuarantorRecordId.HasValue && lease.GuarantorRecordId.Value == userId);
+           || (!lease.GuarantorUserId.HasValue && lease.GuarantorRecordId == userId);
 
     private async Task<List<LeaseSignatoryDto>> BuildSignatureStatusSignatoriesAsync(Lease lease, Guid userId, ApplicationContext? appContext)
     {
@@ -1007,8 +879,7 @@ public class LeaseService : ILeaseService
                 signature.SignatureVerified,
                 signature.SignatureCertSubject,
                 userId,
-                appContext,
-                useAcceptedTermsAsSignatureFallback: false));
+                appContext));
         }
 
         return signatories;
@@ -1029,8 +900,7 @@ public class LeaseService : ILeaseService
             lease.LandlordSignatureVerified,
             lease.LandlordSignatureCertSubject,
             userId,
-            appContext,
-            useAcceptedTermsAsSignatureFallback: true));
+            appContext));
 
         signatories.Add(await BuildSignatoryDtoAsync(
             lease,
@@ -1042,8 +912,7 @@ public class LeaseService : ILeaseService
             lease.TenantSignatureVerified,
             lease.TenantSignatureCertSubject,
             userId,
-            appContext,
-            useAcceptedTermsAsSignatureFallback: true));
+            appContext));
 
         if (lease.CoTenantId.HasValue)
         {
@@ -1057,8 +926,7 @@ public class LeaseService : ILeaseService
                 false,
                 null,
                 userId,
-                appContext,
-                useAcceptedTermsAsSignatureFallback: true));
+                appContext));
         }
 
         var guarantorId = lease.GuarantorUserId ?? lease.GuarantorRecordId;
@@ -1074,8 +942,7 @@ public class LeaseService : ILeaseService
                 false,
                 null,
                 userId,
-                appContext,
-                useAcceptedTermsAsSignatureFallback: true));
+                appContext));
         }
 
         return signatories;
@@ -1091,8 +958,7 @@ public class LeaseService : ILeaseService
         bool signatureVerified,
         string? signatureCertSubject,
         Guid userId,
-        ApplicationContext? appContext,
-        bool useAcceptedTermsAsSignatureFallback = false)
+        ApplicationContext? appContext)
     {
         var acceptedTermsAt = lease.TermAcceptances.FirstOrDefault(t => t.UserId == signatoryUserId)?.AcceptedAt;
         var isGuestGuarantor = role == LeaseSignatoryRole.Guarantor
@@ -1100,8 +966,8 @@ public class LeaseService : ILeaseService
             && lease.GuarantorRecordId.Value == signatoryUserId
             && !lease.GuarantorUserId.HasValue;
         var profile = isGuestGuarantor ? null : await _userService.GetPublicProfileAsync(signatoryUserId, userId);
-        var effectiveSigned = signed || (useAcceptedTermsAsSignatureFallback && acceptedTermsAt.HasValue);
-        var effectiveSignedAt = effectiveSigned ? signedAt ?? acceptedTermsAt : null;
+        var effectiveSigned = lease.ContractType == "Official" && signed;
+        var effectiveSignedAt = effectiveSigned ? signedAt : null;
         var effectiveSignatureVerified = lease.ContractType == "Official" && signatureVerified;
 
         return new LeaseSignatoryDto

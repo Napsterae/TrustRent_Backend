@@ -129,6 +129,7 @@ public class ApplicationServiceTests
         var (service, context) = CreateService();
         var property = CreateTestProperty();
         property.LeaseRegime = LeaseRegime.NonPermanentHousing;
+        property.NonPermanentReason = "Formação académica";
         context.Properties.Add(property);
         await context.SaveChangesAsync();
 
@@ -687,6 +688,37 @@ public class ApplicationServiceTests
         Assert.Equal(ApplicationStatus.InterestConfirmed, updated.Status); // unchanged
 
         context.Dispose();
+    }
+
+    [Fact]
+    public async Task Approval_RechecksListingAndInvitations_AndPreservesPreviousRental()
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var property = CreateTestProperty();
+        Application Candidate(ApplicationStatus status) => new()
+        {
+            Id = Guid.NewGuid(), PropertyId = property.Id, TenantId = Guid.NewGuid(), Status = status, DurationMonths = 12
+        };
+        var chosen = Candidate(ApplicationStatus.InterestConfirmed);
+        var other = Candidate(ApplicationStatus.Pending);
+        var historical = Candidate(ApplicationStatus.LeaseActive);
+        var invite = new ApplicationCoTenantInvite { Id = Guid.NewGuid(), ApplicationId = chosen.Id, InviteeEmail = "co@example.test" };
+        db.AddRange(property, chosen, other, historical, invite);
+        await db.SaveChangesAsync();
+        Task Approve() => service.UpdateVisitStatusAsync(chosen.Id, property.LandlordId, new UpdateApplicationVisitDto { Action = "Accepted" });
+        await Assert.ThrowsAsync<InvalidOperationException>(Approve);
+        invite.Status = CoTenantInviteStatus.Cancelled;
+        property.EnergyCertificateExpiryDate = DateTime.UtcNow.AddDays(-1);
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(Approve);
+        property.EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1);
+        await db.SaveChangesAsync();
+        await Approve();
+        Assert.False(property.IsPublic);
+        Assert.Equal(chosen.TenantId, property.TenantId);
+        Assert.Equal(ApplicationStatus.Rejected, other.Status);
+        Assert.Equal(ApplicationStatus.LeaseActive, historical.Status);
     }
 
     [Fact]

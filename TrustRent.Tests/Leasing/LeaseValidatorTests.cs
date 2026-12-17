@@ -252,7 +252,7 @@ public class LeaseValidatorTests
     {
         var lease = CreateTestLease(LeaseStatus.AwaitingSignatures);
         lease.ContractType = "Informal";
-        LeaseValidator.ValidateAcceptTerms(lease, lease.TenantId);
+        LeaseValidator.ValidateAcceptTerms(lease, lease.LandlordId);
     }
 
     [Fact]

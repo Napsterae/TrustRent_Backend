@@ -12,6 +12,9 @@ namespace TrustRent.Api.Endpoints;
 
 public static class StripeEndpoints
 {
+    public record ServiceConsent(string Version, bool Accepted, bool StartNow, string OfferHash,
+        decimal? GuaranteeLimit = null, DateOnly? GuaranteeThrough = null);
+
     public static void MapStripeEndpoints(this WebApplication app)
     {
         var connect = app.MapGroup("/api/stripe/connect");
@@ -183,6 +186,56 @@ public static class StripeEndpoints
 
         #region Payments
 
+        payments.MapGet("/lease/{leaseId:guid}/service", async (Guid leaseId, ClaimsPrincipal user,
+            IStripePaymentService service, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+            try { return Results.Ok(await service.GetServicePricingAsync(leaseId, actor)); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        }).RequireAuthorization();
+
+        payments.MapPost("/lease/{leaseId:guid}/service", async (Guid leaseId, ServiceConsent consent, ClaimsPrincipal user,
+            IStripePaymentService service, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+            if (!consent.Accepted || !consent.StartNow || string.IsNullOrEmpty(consent.OfferHash)) return Results.BadRequest();
+            try { return Results.Ok(await service.BeginActivationAsync(leaseId, actor, consent.Version, consent.OfferHash,
+                consent.GuaranteeLimit, consent.GuaranteeThrough)); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (ArgumentException e) { return Results.Conflict(new { error = e.Message }); }
+            catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
+            catch (StripeException) { return Results.StatusCode(502); }
+        }).RequireAuthorization();
+
+        payments.MapPost("/lease/{leaseId:guid}/service/withdraw", async (Guid leaseId, LeaseEndpoints.EndManagementRequest request,
+            ClaimsPrincipal user, [FromServices] ILeaseService service, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+            if (!request.Confirmed) return Results.BadRequest();
+            try { return Results.Ok(await service.WithdrawManagementAsync(leaseId, actor)); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
+        }).RequireAuthorization();
+
+        payments.MapPost("/lease/{leaseId:guid}/service/confirm", async (Guid leaseId, ClaimsPrincipal user,
+            IStripePaymentService service) =>
+        {
+            if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+            try { return Results.Ok(new { paid = await service.ConfirmActivationAsync(leaseId, actor) }); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (InvalidOperationException) { return Results.Conflict(); }
+            catch (StripeException) { return Results.StatusCode(502); }
+        }).RequireAuthorization();
+
         // GET /api/stripe/payments/lease/{leaseId}/breakdown
         payments.MapGet("/lease/{leaseId:guid}/breakdown",
             async (Guid leaseId, IStripePaymentService paymentService, ClaimsPrincipal user) =>
@@ -241,6 +294,24 @@ public static class StripeEndpoints
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
             }).RequireAuthorization();
 
+        // Retrieve a known checkout after browser confirmation. Never create or confirm an intent here.
+        payments.MapPost("/{paymentId:guid}/refresh", async (Guid paymentId, IStripePaymentService paymentService, ClaimsPrincipal user) =>
+        {
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            try
+            {
+                var payment = await paymentService.GetPaymentByIdAsync(paymentId, userId);
+                if (payment == null) return Results.NotFound();
+                if (!payment.IsPayer || payment.StripePaymentIntentId?.StartsWith("pi_", StringComparison.Ordinal) != true)
+                    return Results.Forbid();
+                var status = await paymentService.ReconcileIntentAsync(payment.StripePaymentIntentId);
+                return Results.Ok(new { Status = status });
+            }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (InvalidOperationException) { return Results.Conflict("Aguarda a confirmação do pagamento."); }
+            catch (StripeException) { return Results.StatusCode(503); }
+        }).RequireAuthorization();
+
         // POST /api/stripe/payments/lease/{leaseId}/refund-deposit
         payments.MapPost("/lease/{leaseId:guid}/refund-deposit",
             async (Guid leaseId, [FromBody] RefundDepositRequest dto,
@@ -249,6 +320,7 @@ public static class StripeEndpoints
                 if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
                 try
                 {
+                    if (!dto.Confirmed) return Results.BadRequest("É necessária a autorização expressa do senhorio para devolver a caução.");
                     var result = await paymentService.RefundDepositAsync(leaseId, dto.Amount, userId);
                     return Results.Ok(result);
                 }
@@ -290,12 +362,12 @@ public static class StripeEndpoints
         // The idempotency + billing-period-wide check in CreateMonthlyRentPaymentAsync
         // prevents duplicate charges.
         payments.MapPost("/monthly-rent/{leaseId:guid}/retry",
-            async (Guid leaseId, IStripePaymentService paymentService, ClaimsPrincipal user) =>
+            async (Guid leaseId, [FromQuery] Guid? paymentId, IStripePaymentService paymentService, ClaimsPrincipal user) =>
             {
                 if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
                 try
                 {
-                    var result = await paymentService.RetryMonthlyRentPaymentAsync(leaseId, userId);
+                    var result = await paymentService.RetryMonthlyRentPaymentAsync(leaseId, userId, paymentId);
                     if (result == null)
                         return Results.NotFound("Nenhum pagamento de renda mensal encontrado para este contrato.");
                     return Results.Ok(result);
@@ -326,120 +398,67 @@ public static class StripeEndpoints
         #region Webhook
 
         // POST /api/stripe/webhook — NÃO requer autenticação JWT
-        app.MapPost("/api/stripe/webhook",
-            async (HttpContext httpContext, IStripePaymentService paymentService,
-                   IStripeAccountService accountService, IConfiguration configuration,
-                   AdminDbContext adminDb) =>
-            {
-                var json = await new StreamReader(httpContext.Request.Body).ReadToEndAsync();
-                var webhookSecret = configuration["Stripe:WebhookSecret"];
-
-                Event stripeEvent;
-                try
-                {
-                    stripeEvent = EventUtility.ConstructEvent(json,
-                        httpContext.Request.Headers["Stripe-Signature"],
-                        webhookSecret);
-                }
-                catch (StripeException)
-                {
-                    return Results.BadRequest("Assinatura do webhook inválida.");
-                }
-
-                // Idempotency: check if this Stripe event was already received
-                var existingEvent = await adminDb.WebhookEvents
-                    .FirstOrDefaultAsync(w => w.StripeEventId == stripeEvent.Id);
-                if (existingEvent != null)
-                {
-                    // Already processed or being processed — return 200 to stop Stripe retries
-                    return Results.Ok();
-                }
-
-                // Extract the actual Stripe object ID for replay purposes
-                string payloadObjectId = "unknown";
-                if (stripeEvent.Data?.Object is PaymentIntent pi)
-                    payloadObjectId = pi.Id;
-                else if (stripeEvent.Data?.Object is Account acct)
-                    payloadObjectId = acct.Id;
-                else if (stripeEvent.Data?.Object is Charge ch)
-                    payloadObjectId = ch.Id;
-
-                // Log webhook event with "received" status (will be updated after processing)
-                var webhookEvent = new TrustRent.Modules.Admin.Models.WebhookEvent
-                {
-                    Id = Guid.NewGuid(),
-                    StripeEventId = stripeEvent.Id,
-                    EventType = stripeEvent.Type,
-                    Status = "received",
-                    PayloadSummary = payloadObjectId,
-                    CreatedAt = DateTime.UtcNow
-                };
-                adminDb.WebhookEvents.Add(webhookEvent);
-                await adminDb.SaveChangesAsync();
-
-                try
-                {
-                    switch (stripeEvent.Type)
-                    {
-                        case EventTypes.PaymentIntentSucceeded:
-                            var piSucceeded = stripeEvent.Data.Object as PaymentIntent;
-                            if (piSucceeded != null)
-                                await paymentService.HandlePaymentSucceededAsync(piSucceeded.Id);
-                            break;
-
-                        case EventTypes.PaymentIntentPaymentFailed:
-                            var piFailed = stripeEvent.Data.Object as PaymentIntent;
-                            if (piFailed != null)
-                                await paymentService.HandlePaymentFailedAsync(piFailed.Id,
-                                    piFailed.LastPaymentError?.Message);
-                            break;
-
-                        case EventTypes.PaymentIntentRequiresAction:
-                            var piAction = stripeEvent.Data.Object as PaymentIntent;
-                            if (piAction != null)
-                                await paymentService.HandlePaymentRequiresActionAsync(piAction.Id);
-                            break;
-
-                        case EventTypes.AccountUpdated:
-                            var account = stripeEvent.Data.Object as Account;
-                            if (account != null)
-                                await accountService.HandleAccountUpdatedWebhookAsync(account.Id);
-                            break;
-
-                        case EventTypes.PaymentIntentProcessing:
-                            var piProcessing = stripeEvent.Data.Object as PaymentIntent;
-                            if (piProcessing != null)
-                                await paymentService.HandlePaymentProcessingAsync(piProcessing.Id);
-                            break;
-
-                        case EventTypes.PaymentIntentCanceled:
-                            var piCanceled = stripeEvent.Data.Object as PaymentIntent;
-                            if (piCanceled != null)
-                                await paymentService.HandlePaymentCanceledAsync(piCanceled.Id);
-                            break;
-
-                        case EventTypes.ChargeRefunded:
-                            var charge = stripeEvent.Data.Object as Charge;
-                            if (charge != null)
-                                await paymentService.HandleChargeRefundedAsync(charge.Id, charge.AmountRefunded);
-                            break;
-                    }
-
-                    webhookEvent.Status = "processed";
-                    webhookEvent.ProcessedAt = DateTime.UtcNow;
-                }
-                catch (Exception ex)
-                {
-                    webhookEvent.Status = "failed";
-                    webhookEvent.Error = ex.Message;
-                }
-
-                await adminDb.SaveChangesAsync();
-
-                return Results.Ok();
-            });
+        app.MapPost("/api/stripe/webhook", HandleStripeWebhookAsync);
 
         #endregion
+    }
+
+    public static async Task<IResult> HandleStripeWebhookAsync(HttpContext httpContext, IStripePaymentService paymentService,
+        IStripeAccountService accountService, IConfiguration configuration, AdminDbContext adminDb)
+    {
+        var json = await new StreamReader(httpContext.Request.Body).ReadToEndAsync();
+        var webhookSecret = configuration["Stripe:WebhookSecret"];
+
+        if (webhookSecret?.StartsWith("whsec_", StringComparison.Ordinal) != true)
+            return Results.StatusCode(503);
+
+        Event stripeEvent;
+        try
+        {
+            stripeEvent = EventUtility.ConstructEvent(json,
+                httpContext.Request.Headers["Stripe-Signature"],
+                webhookSecret);
+        }
+        catch (StripeException)
+        {
+            return Results.BadRequest("Assinatura do webhook inválida.");
+        }
+
+        var now = DateTime.UtcNow;
+        var entry = await adminDb.WebhookEvents.SingleOrDefaultAsync(w => w.StripeEventId == stripeEvent.Id);
+        if (entry?.Status == "processed") return Results.Ok();
+        if (entry is { Status: "received" or "processing" } && entry.CreatedAt > now.AddMinutes(-5))
+            return Results.StatusCode(503);
+        if (entry == null)
+        {
+            entry = new TrustRent.Modules.Admin.Models.WebhookEvent
+            {
+                Id = Guid.NewGuid(), StripeEventId = stripeEvent.Id, EventType = stripeEvent.Type, CreatedAt = now
+            };
+            adminDb.WebhookEvents.Add(entry);
+        }
+
+        entry.PayloadSummary = StripePaymentEvents.Reference(stripeEvent.Data?.Object);
+        entry.Status = "processing";
+        entry.Error = null;
+        try { await adminDb.SaveChangesAsync(); }
+        catch (DbUpdateException) { return Results.StatusCode(503); }
+
+        try
+        {
+            await StripePaymentEvents.DispatchAsync(entry.EventType, entry.PayloadSummary, paymentService, accountService);
+            entry.Status = "processed";
+            entry.ProcessedAt = DateTime.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            entry.Status = "failed";
+            entry.Error = $"Falha na reconciliação ({ex.GetType().Name}).";
+            await adminDb.SaveChangesAsync();
+            return Results.StatusCode(503);
+        }
+        await adminDb.SaveChangesAsync();
+        return Results.Ok();
     }
 
     private static bool TryGetUserId(ClaimsPrincipal user, out Guid userId)
@@ -529,5 +548,5 @@ public static class StripeEndpoints
 
 // Request DTOs para os endpoints
 public record SavePaymentMethodRequest(string StripePaymentMethodId);
-public record RefundDepositRequest(decimal Amount);
+public record RefundDepositRequest(decimal Amount, bool Confirmed = false);
 public record RefundMonthlyRentRequest(decimal Amount);

@@ -14,7 +14,9 @@ public enum LeaseStatus
     Cancelled,          // 9
     GeneratingContract = 10,
     PendingCoTenantSignature = 11,
-    PendingGuarantorSignature = 12
+    PendingGuarantorSignature = 12,
+    AwaitingServiceActivation = 13,
+    ManagementEnded = 14
 }
 
 public enum ApplicationStatus

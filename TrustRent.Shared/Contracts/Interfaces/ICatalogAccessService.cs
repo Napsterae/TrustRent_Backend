@@ -11,6 +11,7 @@ public interface ICatalogAccessService
     Task<ApplicationContext?> GetApplicationContextAsync(Guid applicationId);
     Task<PropertyContext?> GetPropertyContextAsync(Guid propertyId);
     Task UpdateApplicationStatusAsync(Guid applicationId, int newStatus, Guid actorId, string action, string? message = null);
+    Task<bool> ReleaseAfterHandoverAsync(Guid applicationId, Guid leaseId, Guid propertyId, Guid landlordId, Guid tenantId);
     Task SetPropertyTenantAsync(Guid propertyId, Guid tenantId);
     Task RejectOtherApplicationsAsync(Guid propertyId, Guid excludeApplicationId, INotificationService notificationService);
 }
@@ -62,6 +63,7 @@ public class ApplicationContext
     public Guid? CoTenantUserId { get; set; }
     public Guid? GuarantorUserId { get; set; }
     public Guid? GuarantorRecordId { get; set; }
+    public string? GuarantorGuestAddress { get; set; }
     public string? GuarantorGuestEmail { get; set; }
     public string? GuarantorGuestName { get; set; }
     public string? GuarantorGuestAccessToken { get; set; }

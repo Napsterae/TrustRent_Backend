@@ -11,3 +11,6 @@ TrustRent.Api/appsettings.Development.json
 
 build_errors.txt
 Diagnostic.cs
+
+# Local-only signing environment and certificates
+local-documenso/

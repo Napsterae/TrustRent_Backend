@@ -5,6 +5,7 @@ namespace TrustRent.Modules.Leasing.Contracts.Interfaces;
 public interface ISigningProvider
 {
     string Name { get; }
+    Task<SigningSnapshot> InspectAsync(string externalRequestId);
 
     /// <summary>
     /// Create a signing request in the provider with all signers in sequence.
@@ -15,14 +16,14 @@ public interface ISigningProvider
         List<SignerInfo> signers);
 
     /// <summary>
-    /// Get the embedded signing URL for a specific signer.
+    /// Get the standard signing URL for a specific signer.
     /// </summary>
     Task<EmbeddedUrlResult> GetEmbeddedUrlAsync(
         string externalRequestId,
         string signerEmail);
 
     /// <summary>
-    /// Download the signed document (final or partial).
+    /// Download the completed document.
     /// </summary>
     Task<byte[]> DownloadSignedDocumentAsync(string externalRequestId);
 
@@ -42,13 +43,16 @@ public interface ISigningProvider
     WebhookEvent ParseWebhookEvent(string requestBody);
 }
 
+public record RecipientEvidence(string Id, string Email, int Order, DateTime? SignedAt, string? Name = null);
+public record SigningSnapshot(string RequestId, ProviderSigningStatus Status, IReadOnlyList<RecipientEvidence> Recipients, string? OriginalHash = null);
+
 public record SignerInfo(Guid UserId, string Email, string Name, LeaseSignatoryRole Role, int SequenceOrder);
 public record InitiateSigningResult(
     string ExternalRequestId,
     DateTime ExpiresAt,
     IReadOnlyDictionary<string, string>? RecipientIds = null);
 
-public record EmbeddedUrlResult(string EmbeddedUrl, DateTime ExpiresAt);
+public record EmbeddedUrlResult(string EmbeddedUrl, DateTime ExpiresAt, string? RecipientId = null, string? OriginalHash = null, string? ReturnUrl = null, string? RecipientName = null);
 
 public record WebhookEvent(
     string ExternalRequestId,
@@ -62,7 +66,8 @@ public enum WebhookEventType
     SignerCompleted,
     AllCompleted,
     Rejected,
-    Expired
+    Expired,
+    Ignored
 }
 
 public enum ProviderSigningStatus

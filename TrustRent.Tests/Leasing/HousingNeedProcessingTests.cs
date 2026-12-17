@@ -80,7 +80,7 @@ public class HousingNeedProcessingTests
         };
 
     [Fact]
-    public async Task ExecuteAsync_HousingNeedDueDatePassed_TerminatesLeaseAndCompletesRequest()
+    public async Task ExecuteAsync_HousingNeedDueDatePassed_RequiresReview()
     {
         using var db = CreateContext();
         var lease = CreateActiveLease();
@@ -91,20 +91,17 @@ public class HousingNeedProcessingTests
 
         await CreateJob(db).ExecuteAsync();
 
-        Assert.Equal(LeaseStatus.TerminatedEarly, lease.Status);
-        Assert.Equal("Completed", request.Status);
-        Assert.NotNull(request.ProcessedAt);
+        Assert.Equal(LeaseStatus.Active, lease.Status);
+        Assert.Equal("NeedsReview", request.Status);
+        Assert.Null(request.ProcessedAt);
 
         var logs = await db.LegalCommunicationLogs
             .Where(l => l.LeaseId == lease.Id && l.CommunicationType == "HousingNeedCompleted")
             .ToListAsync();
-        Assert.Equal(2, logs.Count); // inquilino + senhorio
-        Assert.All(logs, l => Assert.False(string.IsNullOrWhiteSpace(l.ContentHash)));
-        Assert.Contains("1102", logs[0].Content);
-
+        Assert.Empty(logs);
         _notificationMock.Verify(n => n.SendNotificationAsync(
             It.IsAny<Guid>(), "LeaseTerminatedEarly", It.IsAny<string>(), lease.Id),
-            Times.Exactly(2));
+            Times.Never);
     }
 
     [Fact]
@@ -174,7 +171,7 @@ public class HousingNeedProcessingTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_EarlyTerminationStillProcessed_BySharedTerminationPath()
+    public async Task ExecuteAsync_EarlyTerminationWithoutService_RequiresReview()
     {
         using var db = CreateContext();
         var lease = CreateActiveLease();
@@ -195,12 +192,12 @@ public class HousingNeedProcessingTests
 
         await CreateJob(db).ExecuteAsync();
 
-        Assert.Equal(LeaseStatus.TerminatedEarly, lease.Status);
-        Assert.Equal("Completed", request.Status);
+        Assert.Equal(LeaseStatus.Active, lease.Status);
+        Assert.Equal("NeedsReview", request.Status);
 
         var logs = await db.LegalCommunicationLogs
             .Where(l => l.LeaseId == lease.Id && l.CommunicationType == "EarlyTerminationCompleted")
             .ToListAsync();
-        Assert.Equal(2, logs.Count);
+        Assert.Empty(logs);
     }
 }

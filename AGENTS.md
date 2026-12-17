@@ -73,16 +73,11 @@ Lease flow:
 - Tax registration is a lease flow with document extraction, not a free text toggle.
 
 Embedded signing:
-- Default signing method is embedded in-browser signing via `ISigningProvider` abstraction.
-- Two providers implemented: `DocumensoSigningProvider` (self-hosted, primary) and `DocuSealSigningProvider` (cloud, fallback/QES path).
-- Active provider is config-driven: `ElectronicSignature:Provider` (`"Documenso"` or `"DocuSeal"`).
-- `SigningProviderService` orchestrates: creates document in provider with all signers in sequence, gets embedded URL, handles webhook completion.
-- `DocumentSigningPinService` sends a 6-digit PIN via user's preferred channel (Telegram/WhatsApp/email) before returning the embedded signing URL. Reuses `WhatsAppOneTimeCodes` with `Purpose = "document_signing"`.
-- Webhook is source of truth: provider fires `DOCUMENT_SIGNED`/`DOCUMENT_COMPLETED` (Documenso) or `form.completed` (DocuSeal) → backend verifies HMAC, downloads signed PDF, updates `LeaseSignature`, transitions status.
-- New endpoints: `POST /api/leases/{leaseId}/request-signing-pin`, `POST /api/leases/{leaseId}/verify-signing-pin`, `POST /api/leases/signature-webhook/{provider}`. Guest guarantor variants under `/api/guarantor-guest/{token}/lease/`.
-- `Lease.SignatureProvider` and `Lease.ExternalSigningRequestId` track provider state. `LeaseSignature.ExternalSignerId` tracks per-signer provider ID.
-- Legacy upload path (`UploadSignedContractAsync`) is preserved as "modo avançado" fallback. Do not remove it.
-- Legacy CMD mock (`DigitalSignatureService`) is dead code. Do not wire new features to it.
+- Use Documenso’s standard signing page via `ISigningProvider`. The client receives `signingUrl` and an optional `returnUrl`. The return address contains no user data.
+- Documenso is the only provider. The API no longer accepts manual signing uploads. Management acknowledgments remain separate.
+- `DocumentSigningPinService` uses a lease-specific PIN. Authenticated and guest verify endpoints require the current `consentVersion`. Consent opens a session, and the final provider confirmation signs.
+- Authenticate Documenso v1 webhook deliveries, then re-read the envelope. Verify the source hash, expected participant, order, final PDF content and pinned certificate. A provider seal is separate from individual signature verification.
+- See `local-documenso/README.md` for the real Docker provider and rollout checklist.
 - Email template `leases.document_signing_code` sends the PIN via email when messaging channels are unavailable. Seeded in `CommunicationCatalog`, admin-editable in backoffice.
 
 Payments and legal flows:

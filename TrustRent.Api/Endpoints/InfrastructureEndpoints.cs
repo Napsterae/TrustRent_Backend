@@ -76,7 +76,7 @@ public static class InfrastructureEndpoints
             capabilities = new
             {
                 emailMode = "stub",
-                cmdMode = configuration.GetValue<bool?>("DigitalSignature:CMD:MockEnabled") != false ? "mock" : "unconfigured-real",
+                signingProvider = "Documenso",
             },
             checks,
         };
@@ -127,6 +127,10 @@ public static class InfrastructureEndpoints
 
         var recommendedKeys = new[]
         {
+            "ElectronicSignature:Documenso:BaseUrl",
+            "ElectronicSignature:Documenso:ApiKey",
+            "ElectronicSignature:Documenso:WebhookSecret",
+            "ElectronicSignature:Documenso:SealSha256",
             "Stripe:SecretKey",
             "Stripe:WebhookSecret",
             "CloudinarySettings:CloudName",

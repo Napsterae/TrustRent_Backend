@@ -22,7 +22,17 @@ public record PaymentDto(
     string? StripePaymentIntentId,
     int RetryAttempt,
     DateTime? UpdatedAt,
-    string? BillingPeriod
+    string? BillingPeriod,
+    bool CollectionHeld = false,
+    bool Voluntary = false,
+    decimal? ActivationDiscount = null,
+    decimal RefundedAmount = 0,
+    decimal? FeeRefunded = null,
+    decimal? TransferReversed = null,
+    string? DisputeStatus = null,
+    decimal DisputedAmount = 0,
+    bool RequiresReconciliation = false,
+    bool IsPayer = false
 );
 
 // PlatformFee/LandlordReceives are role-filtered: null for tenant callers,
@@ -37,6 +47,16 @@ public record PaymentBreakdownDto(
     decimal? LandlordReceives
 );
 
+public record ServicePricingDto(string Version, decimal SetupFee, decimal MonthlyFee, decimal MonthlyDiscount,
+    decimal Used, decimal Reserved, decimal Available, DateTime? PaidAt, DateTime? EndedAt,
+    string Conditions, string Consent, DateTime? AcceptedAt, decimal? EstimatedFees = null,
+    decimal? EstimatedDiscount = null, int? RegularMonths = null, string? StartRequest = null,
+    string? OfferText = null, string? OfferHash = null, ManagementReceiptDto? Acceptance = null,
+    ManagementReceiptDto? Withdrawal = null, string? AccountName = null, string? AccountEmail = null,
+    bool PaymentStarted = false, decimal? GuaranteeLimit = null, DateOnly? GuaranteeThrough = null, decimal UnusedAtClosure = 0);
+
+public record ManagementReceiptDto(string Body, string Hash, DateTime RecordedAt, DateTime? SentAt, DateTime? ReviewedAt);
+
 public record CreatePaymentDto(
     string? PaymentMethodId,
     bool SavePaymentMethod
@@ -47,5 +67,6 @@ public record PaymentClientSecretDto(
     Guid PaymentId,
     decimal Amount,
     string Currency,
-    string? Status = null
+    string? Status = null,
+    ManagementReceiptDto? Acceptance = null
 );

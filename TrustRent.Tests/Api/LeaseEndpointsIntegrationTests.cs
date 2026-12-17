@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -29,7 +30,7 @@ using TrustRent.Shared.Models;
 
 namespace TrustRent.Tests.Api;
 
-public class LeaseEndpointsIntegrationTests
+public partial class LeaseEndpointsIntegrationTests
 {
     [Fact]
     public async Task SignatureStatus_WhenAuthenticated_ReturnsLeaseSignaturePayload()
@@ -653,10 +654,27 @@ public class LeaseEndpointsIntegrationTests
         }
 
         public HttpClient Client { get; }
+        public IServiceScope CreateScope() => _app.Services.CreateScope();
 
         public Mock<ILeaseService> LeaseService { get; }
 
         public Mock<IArrearsService> ArrearsService { get; }
+
+        public async Task<LegalCommunicationLog> SeedNoticeAsync(Guid leaseId, Guid sender, Guid recipient,
+            string type = "RentIncreaseNotice", bool tampered = false)
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+            var log = new LegalCommunicationLog
+            {
+                LeaseId = leaseId, SenderId = sender, RecipientId = recipient, CommunicationType = type,
+                SentAt = DateTime.UtcNow.AddDays(-3), Content = "Original",
+                ContentHash = NoticeDeliveryRules.Hash(tampered ? "Alterado" : "Original")
+            };
+            db.LegalCommunicationLogs.Add(log);
+            await db.SaveChangesAsync();
+            return log;
+        }
 
         public async Task SeedLeaseForRenewalAsync(Guid leaseId, Guid landlordId, Guid tenantId, decimal monthlyRent, decimal? deposit)
         {
@@ -757,9 +775,23 @@ public class LeaseEndpointsIntegrationTests
 
             var leaseService = new Mock<ILeaseService>(MockBehavior.Strict);
             var arrearsService = new Mock<IArrearsService>(MockBehavior.Strict);
+            // Exercise future effective dates independently of the last published coefficient.
+            builder.Services.AddSingleton<IIneCoefficientService>(new IneCoefficientService(
+                new ConfigurationBuilder()
+                    .AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        [$"Leasing:IneCoefficients:{DateTime.UtcNow.Year}"] = "1.0224",
+                        [$"Leasing:IneCoefficients:{DateTime.UtcNow.Year + 1}"] = "1.0256"
+                    }).Build()));
             builder.Services.AddSingleton(leaseService.Object);
             builder.Services.AddSingleton(arrearsService.Object);
+            builder.Services.AddSingleton(Mock.Of<IStripePaymentService>());
             builder.Services.AddSingleton(Mock.Of<IGuarantorService>());
+            var catalogName = $"catalog-handover-{Guid.NewGuid()}";
+            builder.Services.AddDbContext<TrustRent.Modules.Catalog.Contracts.Database.CatalogDbContext>(options =>
+                options.UseInMemoryDatabase(catalogName));
+            builder.Services.AddScoped<ICatalogAccessService, TrustRent.Api.Services.CatalogAccessService>();
+            builder.Services.AddSingleton(Mock.Of<IReviewService>());
             builder.Services.AddSingleton(Mock.Of<INotificationService>());
             builder.Services.AddSingleton(Mock.Of<IEmailService>());
             builder.Services.AddSingleton(Mock.Of<ICommunicationContentService>());
