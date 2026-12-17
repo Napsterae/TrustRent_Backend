@@ -19,7 +19,7 @@ public class SigningEvidenceTests
         return buffer.ToArray();
     }
 
-    internal static (byte[] Bytes, string Fingerprint) Seal(byte[] source, bool expired = false)
+    internal static (byte[] Bytes, string Fingerprint) Seal(byte[] source, bool expired = false, ITSAClient? tsa = null)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=Test Seal", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -30,7 +30,7 @@ public class SigningEvidenceTests
         using var output = new MemoryStream();
         var signer = new PdfSigner(new PdfReader(new MemoryStream(source)), output, new StampingProperties().UseAppendMode());
         signer.SignDetached(new PrivateKeySignature(new PrivateKeyBC(bcKey), "SHA256"),
-            new[] { new X509CertificateBC(bcCert) }, null, null, null, 0, PdfSigner.CryptoStandard.CADES);
+            new[] { new X509CertificateBC(bcCert) }, null, null, tsa, 0, PdfSigner.CryptoStandard.CADES);
         return (output.ToArray(), cert.GetCertHashString(HashAlgorithmName.SHA256));
     }
 

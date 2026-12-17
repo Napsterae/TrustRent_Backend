@@ -7,7 +7,8 @@ using TrustRent.Modules.Leasing.Contracts.Interfaces;
 
 namespace TrustRent.Modules.Leasing.Services;
 
-public class SignedPdfVerificationService(ILogger<SignedPdfVerificationService> logger) : ISignedPdfVerificationService
+public class SignedPdfVerificationService(ILogger<SignedPdfVerificationService> logger,
+    Microsoft.Extensions.Configuration.IConfiguration? configuration = null) : ISignedPdfVerificationService
 {
     public Task<PdfSignatureVerificationResult> VerifySignaturesAsync(byte[] pdfBytes, int expectedMinSignatureCount)
         => Task.Run(() => Verify(pdfBytes, expectedMinSignatureCount, null));
@@ -57,8 +58,20 @@ public class SignedPdfVerificationService(ILogger<SignedPdfVerificationService> 
                     var trusted = name == names[^1] && !string.IsNullOrWhiteSpace(seal)
                         ? valid && StringComparer.OrdinalIgnoreCase.Equals(fingerprint, seal.Trim())
                         : trustedChain;
+                    DateTime? timestamp = null;
+                    string? tsa = null;
+                    if (name == names[^1] && seal != null)
+                    {
+                        var pin = configuration?["ElectronicSignature:Documenso:TimestampSignerSha256"];
+                        if (!string.IsNullOrWhiteSpace(pin))
+                        {
+                            timestamp = SignatureTimestamp.Validate(util.GetSignatureDictionary(name)
+                                .GetAsString(PdfName.Contents).GetValueBytes(), pin.Trim());
+                            tsa = pin.Trim().ToUpperInvariant();
+                        }
+                    }
                     infos.Add(new PdfSignatureInfo(certificate.GetNameInfo(X509NameType.SimpleName, false),
-                        certificate.Subject, data.GetSignDate(), intact, trustedChain, fingerprint));
+                        certificate.Subject, data.GetSignDate(), intact, trustedChain, fingerprint, timestamp, tsa));
                     if (!intact || !trusted)
                         return Reject("A integridade da assinatura ou a confiança no certificado não foi confirmada.");
                 }

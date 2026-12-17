@@ -9,3 +9,4 @@ $env:ElectronicSignature__Documenso__ReturnOrigin = 'http://localhost:5173'
 $env:ElectronicSignature__Documenso__ApiKey = $apiKey
 $env:ElectronicSignature__Documenso__WebhookSecret = $settings.WEBHOOK_SECRET
 $env:ElectronicSignature__Documenso__SealSha256 = $settings.SEAL_SHA256
+$env:ElectronicSignature__Documenso__TimestampSignerSha256 = $settings.WK_TSA_PIN

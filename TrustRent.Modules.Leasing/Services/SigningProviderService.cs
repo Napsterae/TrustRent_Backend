@@ -259,6 +259,7 @@ public class SigningProviderService : ISigningProviderService
 
         string? path = null;
         string? hash = null;
+        PdfSignatureInfo? verifiedSeal = null;
         var evidence = snapshot.Recipients.OrderBy(r => r.Order).ToList();
         var last = people[^1] == current;
         try
@@ -294,7 +295,8 @@ public class SigningProviderService : ISigningProviderService
                     requireCertificate: _provider is DocumensoSigningProvider { IsLocal: false });
                 path = await ContractEvidence.SaveAsync(_configuration["Storage:ContractPath"], lease.Id, signed);
                 hash = ContractEvidence.Hash(signed);
-                lease.ProviderSealSha256 = result.Signatures[^1].Fingerprint;
+                verifiedSeal = result.Signatures[^1];
+                lease.ProviderSealSha256 = verifiedSeal.Fingerprint;
                 lease.ProviderSealCheckedAt = DateTime.UtcNow;
                 lease.OriginalContractPath ??= lease.ContractFilePath;
             }
@@ -319,7 +321,8 @@ public class SigningProviderService : ISigningProviderService
             EventData = System.Text.Json.JsonSerializer.Serialize(new
             {
                 current.SequenceOrder, current.SignedAt, current.SignatureRef, lease.ContractFileHash,
-                FinalHash = hash, lease.ProviderSealSha256
+                FinalHash = hash, lease.ProviderSealSha256,
+                VerifiedTimestampUtc = verifiedSeal?.VerifiedTimestampUtc, TimestampSignerSha256 = verifiedSeal?.TimestampSignerSha256
             })
         });
         current.SignatureVerified = false;
