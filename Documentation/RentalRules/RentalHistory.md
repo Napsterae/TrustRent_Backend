@@ -1,0 +1,21 @@
+# 2.02 · Rental history source review
+
+Status on 18 December 2026 · initial inventory. No history is published and no payment or incident is included in the score.
+
+[CompareRentalHistory.sql](CompareRentalHistory.sql) reports aggregate counts in a read-only transaction. Run it against each target database before interpreting data. It checks the availability of reconciliation and dispute fields and flags missing evidence in older data. Counts of recorded successes describe source rows only. A complete inventory does not establish that a payment has settled.
+
+## Evidence required for the history calculation
+
+| Fact | Source and handling |
+|---|---|
+| Relationship | Use lease and participant IDs. Confirm activation through `LeaseActivatedAfterPayment` and the underlying initial settlement. Include both Official and Informal paths. Never infer activity from a signature, acknowledgment or service fee. Keep older ambiguous records for reconciliation. |
+| Observed duration | Use the agreed start and the period actually managed. Limit open terms to the observation date. Stop observing when management ends. Count a completed relationship only with a supported ending. A management exit, assumed handover or missed payment cannot establish termination. An early ending may have a completed request with a proposed termination date different from the original end date. |
+| Rent | Check payment type, payer, lease, actual rent component and provider evidence. Count a shared month once per responsible payer. Separate initial rent from advances, deposits and service fees. Reconcile refunds, disputes and reversals. Exclude another participant's share and avoid counting an advance twice. |
+| Period | Group by lease, payer and explicit period. Verify against `RentSchedule` and the applicable historical rent. Use the same due-day clamping and advance allocation as billing. Exclude ambiguous duplicate successes. Retries and technical failures are not separate obligations. |
+| Timeliness | The payment service can set `PaidAt` when it handles a callback. Delayed processing can therefore look like a late payment. Do not assign a late incident from that timestamp alone. The billing helper can fall back to creation month for legacy keys. Do not use this fallback as historical proof. Preserve unknown timing separately from on-time and late. |
+| Corrections | Exclude disputed and unresolved records. Rebuild from corrected evidence. Arrears processing can mark a failed attempt for the whole period. Never treat a retry flag or the other payer's unpaid share as a personal incident. |
+| Access | Before exposing history, test access for the subject, an eligible applicant reviewer, unrelated users, former parties, guests and operators. Avoid disclosing counterparties, addresses, balances, provider references and individual disputes. Verify audience, retention and correction rules first. |
+
+## Next tests
+
+Use separate synthetic tenants, an initial collection with advances and deposit, a split month with one failed share, a delayed callback, replay, a provider reversal, a dispute with correction, an open term and closure without termination. Reconcile both official and management-only leases. Verify that uncertain data cannot lower a person's score or become an adverse claim.
