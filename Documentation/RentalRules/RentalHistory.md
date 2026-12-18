@@ -1,6 +1,6 @@
 # 2.02 · Rental history source review
 
-Status on 18 December 2026 · 2.02.4 resumed after [local fixture cleanup](#local-fixture-cleanup). No history is published and no payment or incident is included in the score.
+Status on 18 December 2026 · Local fixture cleanup complete. [Provider and sharing checks](#provider-and-sharing-checks) remain open. No history is published and no payment or incident is included in the score.
 
 [CompareRentalHistory.sql](CompareRentalHistory.sql) reports aggregate counts in a read-only transaction. Run it against each target database before interpreting data. It checks the availability of reconciliation and dispute fields and flags missing evidence in older data. Counts of recorded successes describe source rows only. A complete inventory does not establish that a payment has settled.
 
@@ -78,3 +78,23 @@ Stripe returned HTTP 404 for both stored event IDs. The original event contents 
 The same tenant had a separate successful test. The payment, webhook, lease, application and property for that case were compared before and after the transaction and were unchanged. A subsequent read found one non-seeded initial payment with a matching processed webhook and activation, plus the five expected demo payments. This resolves the local contamination. It does not establish how the original test generated the mismatch.
 
 The full QA run is deferred until the delivery stages are complete. Add isolated scenarios for an unpaid intent with a simulated success callback, a genuine success with replay, a failed retry followed by recovery, and a shared tenant with independent leases. Run both contract choices and check the property, activation, balance and factual history before and after each case. Use disposable fixtures and verify cleanup by case ID.
+
+## Provider and sharing checks
+
+18 December 2026. Paused after cleanup. No additional checkout, refund, simulated webhook or customer history was created. Full QA remains deferred.
+
+### 2.02.4 · Reconciliation
+
+- The retained successful payment points to the same test Connect account cached by QA. On a read-only check, Stripe test mode reported charges_enabled and payouts_enabled both false with requirements.past_due. This is the account's current test state. The earlier confirmed transfer remains recorded. Three other test destinations reported enabled capabilities. No destination was changed or chosen for a new run.
+- StripeTestModeTests explicitly sets the first lease to Informal. The second fixture inherits the same default from Lease. Give the second fixture an explicit Official path and check both paths, including an unpaid intent with a simulated success callback. Retain the dispute and recovery coverage. Before publishing evidence, verify the destination and reconcile a management-only payment in test mode.
+- The older workspace check verify-payments.sql still estimates missing billing periods from creation dates. Do not rely on that estimate for history. Align it with RentSchedule before repeating reconciliation. Keep ambiguous periods unknown.
+
+### 2.02.5 · Audience decision
+
+The web application payload in PropertyApplication/index.jsx and the mobile payload in services/workflowService.js both set ShareProfile to true. SubmitApplicationDto accepts the flag, but ApplicationService sets it to true regardless of input. The mobile notice refers to sharing a profile. No separate applicant choice for payment history is recorded. Do not interpret existing profile flags as permission to disclose rental history. This is a design gap before release. No current disclosure of the new history was observed.
+
+The proposed default is private history for the subject, with a separate optional grant per applicant and application. Show the exact summary before sharing. Grant only the reviewing property owner access while the application is open. End access on withdrawal, rejection or closure. Never expose raw payments, counterparties, addresses or another person's share. Test opt-out and revocation, stale or purged applications, co-applicant independence and direct API requests. Do not change trust scores.
+
+### Mobile application parity
+
+ApplicationScreen calls submitApplication without a tenant NIF and workflowService omits TenantNif. ApplicationService rejects a missing NIF before saving. This is a source-level mismatch. Verify missing, invalid and valid submissions on mobile when updating the application flow. No live application was submitted.
