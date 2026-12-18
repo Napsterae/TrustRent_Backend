@@ -14,6 +14,7 @@ namespace TrustRent.Modules.Leasing.Services;
 
 public class ReviewService : IReviewService
 {
+    private readonly ITrustScoreService _scores;
     private readonly TimeProvider _clock;
     private readonly LeasingDbContext _db;
     private readonly IUserService _userService;
@@ -28,11 +29,13 @@ public class ReviewService : IReviewService
         IUserService userService,
         INotificationService notificationService,
         ILogger<ReviewService> logger,
+        ITrustScoreService scores,
         ICommunicationContentService? communicationContentService = null,
         IEmailService? emailService = null,
         IConfiguration? configuration = null,
         TimeProvider? clock = null)
     {
+        _scores = scores;
         _clock = clock ?? TimeProvider.System;
         _db = db;
         _userService = userService;
@@ -79,15 +82,9 @@ public class ReviewService : IReviewService
             _logger.LogInformation("Review pair {PairId} published — both reviews submitted", request.PairId);
         }
 
-        await _db.SaveChangesAsync();
-
-        // Recalculate trust scores if published
+        await _db.SaveReviewsAsync(_scores);
         if (review.Status == ReviewStatus.Published)
         {
-            await RecalculateTrustScoreAsync(review.ReviewedUserId);
-            if (pairedReview != null)
-                await RecalculateTrustScoreAsync(pairedReview.ReviewedUserId);
-
             await NotifyReviewPublishedAsync(review);
             if (pairedReview?.Status == ReviewStatus.Published)
                 await NotifyReviewPublishedAsync(pairedReview);
@@ -364,12 +361,13 @@ public class ReviewService : IReviewService
 
     public async Task ProcessExpiredReviewsAsync()
     {
+        var now = _clock.GetUtcNow().UtcDateTime;
         var newlyPublishedReviews = new List<Review>();
 
         // Find all pairs where at least one review has expired
         var expiredPairIds = await _db.Reviews
             .Where(r => (r.Status == ReviewStatus.Pending || r.Status == ReviewStatus.Submitted)
-                && r.ExpiresAt <= DateTime.UtcNow)
+                && r.ExpiresAt <= now)
             .Select(r => r.PairId)
             .Distinct()
             .ToListAsync();
@@ -388,7 +386,7 @@ public class ReviewService : IReviewService
                 if (review.Status == ReviewStatus.Submitted)
                 {
                     review.Status = ReviewStatus.Published;
-                    review.PublishedAt = DateTime.UtcNow;
+                    review.PublishedAt = now;
                     newlyPublishedReviews.Add(review);
                 }
                 else if (review.Status == ReviewStatus.Pending)
@@ -400,20 +398,7 @@ public class ReviewService : IReviewService
             _logger.LogInformation("Processed expired review pair {PairId}", pairId);
         }
 
-        await _db.SaveChangesAsync();
-
-        // Recalculate trust scores for users with newly published reviews
-        var publishedUserIds = await _db.Reviews
-            .Where(r => r.Status == ReviewStatus.Published && r.PublishedAt != null
-                && r.PublishedAt > DateTime.UtcNow.AddMinutes(-5))
-            .Select(r => r.ReviewedUserId)
-            .Distinct()
-            .ToListAsync();
-
-        foreach (var userId in publishedUserIds)
-        {
-            await RecalculateTrustScoreAsync(userId);
-        }
+        await _db.SaveReviewsAsync(_scores);
 
         foreach (var review in newlyPublishedReviews)
         {
@@ -429,36 +414,6 @@ public class ReviewService : IReviewService
             "review",
             $"Uma nova avaliação do teu {contextLabel} já está publicada no teu perfil.",
             review.LeaseId ?? review.TicketId);
-    }
-
-    private async Task RecalculateTrustScoreAsync(Guid userId)
-    {
-        var user = await _userService.GetProfileAsync(userId);
-        if (user == null) return;
-
-        // Base score
-        int score = 50;
-
-        // Verification bonuses
-        if (user.IsIdentityVerified) score += 20;
-        if (user.IsNoDebtVerified) score += 15;
-
-        // Review-based adjustment: up to +/- 15 points
-        var reviews = await _db.Reviews
-            .Where(r => r.ReviewedUserId == userId && r.Status == ReviewStatus.Published)
-            .ToListAsync();
-
-        if (reviews.Count > 0)
-        {
-            var avg = reviews.Average(r => r.Rating);
-            // 3.0 = neutral (0 points), 5.0 = +15, 1.0 = -15
-            var reviewBonus = (int)Math.Round((avg - 3.0) * 7.5);
-            score += Math.Clamp(reviewBonus, -15, 15);
-        }
-
-        user.TrustScore = Math.Clamp(score, 0, 100);
-        await _userService.UpdateTrustScoreAsync(userId, user.TrustScore);
-        _logger.LogInformation("Recalculated TrustScore for user {UserId}: {Score}", userId, user.TrustScore);
     }
 
     private async Task<ReviewResponse> MapToResponseAsync(Review review)

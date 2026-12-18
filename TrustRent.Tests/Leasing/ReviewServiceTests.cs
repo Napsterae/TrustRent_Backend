@@ -13,6 +13,7 @@ namespace TrustRent.Tests.Leasing;
 
 public class ReviewServiceTests
 {
+    private readonly Mock<ITrustScoreService> _scores = new();
     private readonly Mock<IUserService> _userServiceMock;
     private readonly Mock<INotificationService> _notificationMock;
 
@@ -29,7 +30,7 @@ public class ReviewServiceTests
                 Email = $"{userId:N}@example.com",
                 TrustScore = 50
             });
-        _userServiceMock.Setup(s => s.UpdateTrustScoreAsync(It.IsAny<Guid>(), It.IsAny<int>()))
+        _scores.Setup(s => s.RecalculateAsync(It.IsAny<Guid>()))
             .Returns(Task.CompletedTask);
     }
 
@@ -42,7 +43,7 @@ public class ReviewServiceTests
         var logger = new Mock<ILogger<ReviewService>>();
 
         return (
-            new ReviewService(context, _userServiceMock.Object, _notificationMock.Object, logger.Object),
+            new ReviewService(context, _userServiceMock.Object, _notificationMock.Object, logger.Object, _scores.Object),
             context);
     }
 
@@ -89,6 +90,8 @@ public class ReviewServiceTests
         });
 
         Assert.Equal("Published", response.Status);
+        _scores.Verify(s => s.RecalculateAsync(reviewerId), Times.Once);
+        _scores.Verify(s => s.RecalculateAsync(otherReviewerId), Times.Once);
         _notificationMock.Verify(n => n.SendNotificationAsync(otherReviewerId, "review", It.Is<string>(s => s.Contains("arrendamento")), leaseId), Times.Once);
         _notificationMock.Verify(n => n.SendNotificationAsync(reviewerId, "review", It.Is<string>(s => s.Contains("arrendamento")), leaseId), Times.Once);
 
@@ -111,11 +114,12 @@ public class ReviewServiceTests
         await db.SaveChangesAsync();
         await service.ProcessExpiredReviewsAsync();
         Assert.Equal(ReviewStatus.Submitted, review.Status);
-        _userServiceMock.Verify(s => s.UpdateTrustScoreAsync(It.IsAny<Guid>(), It.IsAny<int>()), Times.Never);
+        _scores.Verify(s => s.RecalculateAsync(It.IsAny<Guid>()), Times.Never);
         item.ResolvedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
         await service.ProcessExpiredReviewsAsync();
         Assert.Equal(ReviewStatus.Published, review.Status);
+        _scores.Verify(s => s.RecalculateAsync(review.ReviewedUserId), Times.Once);
     }
 
     [Fact]
@@ -153,6 +157,9 @@ public class ReviewServiceTests
         await context.SaveChangesAsync();
 
         await service.ProcessExpiredReviewsAsync();
+
+        await service.ProcessExpiredReviewsAsync();
+        _scores.Verify(s => s.RecalculateAsync(reviewedUserId), Times.Once);
 
         var reviews = await context.Reviews.Where(r => r.PairId == pairId).OrderBy(r => r.Status).ToListAsync();
         Assert.Contains(reviews, r => r.ReviewedUserId == reviewedUserId && r.Status == ReviewStatus.Published);

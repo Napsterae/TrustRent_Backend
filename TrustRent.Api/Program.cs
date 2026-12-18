@@ -33,6 +33,7 @@ using TrustRent.Modules.Identity.Seeds;
 using TrustRent.Modules.Catalog.Seeds;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Seeds;
+using TrustScoreService = TrustRent.Modules.Leasing.Services.TrustScoreService;
 using TrustRent.Modules.Communications.Seeds;
 using TrustRent.Shared.Security;
 using TrustRent.Shared.Infrastructure;
@@ -65,6 +66,27 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
+    if (args.Contains("--compare-trust-scores"))
+    {
+        if (args.Length != 1) throw new ArgumentException("Run the trust comparison separately.");
+        // Exit before startup, migrations, seeders, Hangfire or any other writer.
+        var settings = WebApplication.CreateBuilder().Configuration;
+        var connection = settings.GetConnectionString("PostgresConnection");
+        ValidatePostgresConnectionString(connection);
+        await using var db = new Npgsql.NpgsqlConnection(connection);
+        await db.OpenAsync();
+        await using var snapshot = await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+        await using var users = new IdentityDbContext(new DbContextOptionsBuilder<IdentityDbContext>()
+            .UseNpgsql(db).Options);
+        await using var reviews = new LeasingDbContext(new DbContextOptionsBuilder<LeasingDbContext>()
+            .UseNpgsql(db).Options);
+        await users.Database.UseTransactionAsync(snapshot);
+        await reviews.Database.UseTransactionAsync(snapshot);
+        await users.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY");
+        var comparison = await new TrustScoreService(users, reviews).CompareAsync();
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(comparison));
+        return;
+    }
     Log.Information("Starting WeKaza API");
     var builder = WebApplication.CreateBuilder(args);
     builder.Services.AddSerilog();
@@ -175,6 +197,8 @@ builder.Services.AddScoped<ILoginCodeService, LoginCodeService>();
 builder.Services.AddScoped<IWhatsAppCodeService, WhatsAppCodeService>();
 builder.Services.AddScoped<IPhoneLoginCodeService, PhoneLoginCodeService>();
 builder.Services.AddScoped<IUserService, UserService>();
+builder.Services.AddScoped<TrustScoreService>();
+builder.Services.AddScoped<ITrustScoreService>(sp => sp.GetRequiredService<TrustScoreService>());
 builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.SectionName));
 builder.Services.AddSingleton<IModelStateStore, FileModelStateStore>();
 builder.Services.AddSingleton<IGeminiModelSelector, GeminiModelSelector>();
@@ -850,6 +874,9 @@ app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Mo
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.SigningDeliveryJob>(
     "signing-deliveries", job => job.RetryAsync(), Cron.Minutely());
 
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustScoreService>(
+    "trust-score-expiry", job => job.RefreshExpiredAsync(null), Cron.Daily(0, 5));
+
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.IDailyMaintenanceJob>(
     "daily-maintenance",
     job => job.ExecuteAsync(),
@@ -874,6 +901,7 @@ app.Run();
 }
 catch (Exception ex)
 {
+    if (args.Contains("--compare-trust-scores")) Environment.ExitCode = 1;
     Log.Fatal(ex, "Application terminated unexpectedly");
 }
 finally
@@ -931,7 +959,7 @@ static async Task InitializeDatabasesAsync(WebApplication app)
     initLogger.LogInformation("Running demo seeders for environment {Environment}.", app.Environment.EnvironmentName);
     await IdentitySeeder.SeedAsync(identityDb);
     await CatalogSeeder.SeedAsync(catalogDb);
-    await LeasingSeeder.SeedAsync(leasingDb);
+    await LeasingSeeder.SeedAsync(leasingDb, scope.ServiceProvider.GetRequiredService<ITrustScoreService>());
     await CommunicationsSeeder.SeedAsync(communicationsDb);
     initLogger.LogInformation("Demo seeders completed successfully.");
 }

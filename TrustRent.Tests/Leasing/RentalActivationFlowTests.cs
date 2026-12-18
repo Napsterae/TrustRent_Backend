@@ -483,7 +483,7 @@ public class RentalActivationFlowTests
         Assert.Single(lease.History, h => h.Action == "LeaseActivatedAfterPayment");
 
         var clock = new Mock<TimeProvider>();
-        var reviews = new ReviewService(db, users.Object, notifications, NullLogger<ReviewService>.Instance, clock: clock.Object);
+        var reviews = new ReviewService(db, users.Object, notifications, NullLogger<ReviewService>.Instance, Mock.Of<ITrustScoreService>(), clock: clock.Object);
         var due = new DateTimeOffset(lease.StartDate.AddMonths(3));
         clock.Setup(x => x.GetUtcNow()).Returns(due.AddDays(-1));
         await reviews.CreateLeaseReviewPairAsync(lease.Id);

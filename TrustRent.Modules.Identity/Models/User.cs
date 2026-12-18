@@ -42,7 +42,7 @@ public class User
     public DateTime? NoDebtExpiryDate { get; set; }
     public bool IsAddressVerified { get; set; } = false;
     public DateTime? AddressVerifiedAt { get; set; }
-    public int TrustScore { get; set; } = 50;
+    public int TrustScore { get; set; } = Services.TrustScorePolicy.Baseline;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     // Stripe

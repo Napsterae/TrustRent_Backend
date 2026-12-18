@@ -19,7 +19,6 @@ public interface IUserService
     Task<VerificationResultDto> VerifyDocumentsAsync(Guid userId, Stream? ccFrontStream, string? ccFrontFileName, Stream? ccBackStream, string? ccBackFileName, Stream? noDebtStream, string? noDebtFileName, Stream? addressProofStream, string? addressProofFileName);
     Task<VerificationResultDto> SimulateVerifyCitizenCardAsync(Guid userId);
     Task<VerificationResultDto> SimulateVerifyNoDebtAsync(Guid userId);
-    Task UpdateTrustScoreAsync(Guid userId, int newScore);
 }
 
 // DTOs

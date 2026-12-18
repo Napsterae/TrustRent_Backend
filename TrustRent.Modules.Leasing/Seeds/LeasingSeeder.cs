@@ -6,6 +6,8 @@ using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Services;
+using TrustRent.Modules.Identity.Contracts.Interfaces;
 using TrustRent.Shared.Models;
 using TrustRent.Shared.Security;
 
@@ -43,7 +45,7 @@ public static class LeasingSeeder
     public static readonly Guid Ticket2Id = Guid.Parse("dddd2222-dddd-dddd-dddd-dddddddddddd");
     public static readonly Guid Ticket3Id = Guid.Parse("dddd3333-dddd-dddd-dddd-dddddddddddd");
 
-    public static async Task SeedAsync(LeasingDbContext context)
+    public static async Task SeedAsync(LeasingDbContext context, ITrustScoreService scores)
     {
         if (await context.Leases.AnyAsync(l => l.Id == Lease1Id))
         {
@@ -730,7 +732,7 @@ public static class LeasingSeeder
             context.Reviews.AddRange(reviews);
             context.LeaseRenewalNotifications.AddRange(renewalNotifications);
             context.LegalCommunicationLogs.AddRange(legalLogs);
-            await context.SaveChangesAsync();
+            await context.SaveReviewsAsync(scores);
             Console.WriteLine($"[SEED] Leasing: {leases.Count} contratos, {payments.Count} pagamentos, {tickets.Count} tickets, {reviews.Count} reviews, {renewalNotifications.Count} renovacoes, {legalLogs.Count} registos legais criados.");
         }
         catch (Exception ex)

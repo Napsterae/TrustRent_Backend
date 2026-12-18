@@ -10,6 +10,8 @@ using TrustRent.Modules.Admin.Contracts;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Services;
+using TrustRent.Modules.Identity.Contracts.Interfaces;
 
 namespace TrustRent.Modules.Admin.Endpoints;
 
@@ -74,27 +76,30 @@ public static class AdminTicketsReviewsEndpoints
             return Results.Ok(new { items, page, pageSize, totalCount = total });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.ReviewsRead));
 
-        rv.MapPost("/{id:guid}/moderate", async (Guid id, [FromBody] ReviewModerationRequest req, LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        rv.MapPost("/{id:guid}/moderate", async (Guid id, [FromBody] ReviewModerationRequest req, LeasingDbContext db, ITrustScoreService scores, IAuditLogService audit, HttpContext ctx) =>
         {
-            if (!Enum.TryParse<ReviewStatus>(req.Status, true, out var s))
+            if (!Enum.TryParse<ReviewStatus>(req.Status, true, out var s) || !Enum.IsDefined(s))
                 return Results.BadRequest(new { error = "Status inválido." });
             var r = await db.Reviews.FirstOrDefaultAsync(x => x.Id == id);
             if (r is null) return Results.NotFound();
             var before = JsonSerializer.Serialize(new { r.Status });
+            if (s == ReviewStatus.Published && r.Rating is < 1 or > 5)
+                return Results.BadRequest(new { error = "Não é possível publicar uma avaliação sem classificação válida." });
             r.Status = s;
-            if (s == ReviewStatus.Published) r.PublishedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync();
+            if (s == ReviewStatus.Published) r.PublishedAt ??= DateTime.UtcNow;
+            else r.PublishedAt = null;
+            await db.SaveReviewsAsync(scores);
             await audit.WriteAsync(GetAdminId(ctx), "review.moderate", "Review", id.ToString(), before, JsonSerializer.Serialize(new { r.Status }), req.Reason, ctx);
             return Results.NoContent();
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.ReviewsModerate));
 
-        rv.MapDelete("/{id:guid}", async (Guid id, LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        rv.MapDelete("/{id:guid}", async (Guid id, LeasingDbContext db, ITrustScoreService scores, IAuditLogService audit, HttpContext ctx) =>
         {
             var r = await db.Reviews.FirstOrDefaultAsync(x => x.Id == id);
             if (r is null) return Results.NotFound();
             var before = JsonSerializer.Serialize(r);
             db.Reviews.Remove(r);
-            await db.SaveChangesAsync();
+            await db.SaveReviewsAsync(scores);
             await audit.WriteAsync(GetAdminId(ctx), "review.delete", "Review", id.ToString(), before, null, null, ctx);
             return Results.NoContent();
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.ReviewsDelete));

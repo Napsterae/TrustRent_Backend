@@ -33,7 +33,7 @@ public class UserServiceTests
             _uowMock.Object,
             _imageServiceMock.Object,
             _geminiMock.Object,
-            _contactAccessMock.Object);
+            _contactAccessMock.Object, Mock.Of<ITrustScoreService>());
     }
 
     [Fact]
@@ -456,7 +456,7 @@ public class UserServiceTests
             _uowMock.Object,
             _imageServiceMock.Object,
             _geminiMock.Object,
-            _contactAccessMock.Object,
+            _contactAccessMock.Object, Mock.Of<ITrustScoreService>(),
             whatsAppCodeService: null,
             telegramMessagingPlatformService: _telegramMessagingMock.Object);
 
@@ -520,7 +520,7 @@ public class UserServiceTests
             _uowMock.Object,
             _imageServiceMock.Object,
             _geminiMock.Object,
-            _contactAccessMock.Object,
+            _contactAccessMock.Object, Mock.Of<ITrustScoreService>(),
             whatsAppCodeService: _whatsAppCodeServiceMock.Object,
             telegramMessagingPlatformService: null);
 
