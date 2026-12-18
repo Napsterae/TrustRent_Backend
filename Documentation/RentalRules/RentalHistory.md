@@ -1,6 +1,6 @@
 # 2.02 · Rental history source review
 
-Status on 18 December 2026 · 2.02.4 paused for the [initial payment discrepancy](#2024-initial-payment-discrepancy). No history is published and no payment or incident is included in the score.
+Status on 18 December 2026 · 2.02.4 resumed after [local fixture cleanup](#local-fixture-cleanup). No history is published and no payment or incident is included in the score.
 
 [CompareRentalHistory.sql](CompareRentalHistory.sql) reports aggregate counts in a read-only transaction. Run it against each target database before interpreting data. It checks the availability of reconciliation and dispute fields and flags missing evidence in older data. Counts of recorded successes describe source rows only. A complete inventory does not establish that a payment has settled.
 
@@ -49,7 +49,7 @@ Deploy the Leasing migrations RentAllocationEvidence and RentTimingEvidence and 
 
 ## 2.02.4 Initial payment discrepancy
 
-**Open · 18 December 2026 · local Docker database and Stripe test mode only.** Reconciliation paused before displaying history. No database or Stripe records were changed. No live or staging records were checked.
+**Original observation · 18 December 2026 · local Docker database and Stripe test mode only.** Reconciliation paused before displaying history. No database or Stripe records were changed. No live or staging records were checked.
 
 ### Checks completed
 
@@ -64,9 +64,17 @@ The two other rows were initial payments for active Official leases. Each had a 
 
 Stripe returned HTTP 404 for both stored event IDs. The original event contents and why the inconsistent row was activated remain unknown. The evidence describes one historical local discrepancy. It does not establish a defect in the current webhook handler. There was no non-seeded Informal payment available for a provider comparison. The earlier synthetic replay checks remain separate.
 
-### Investigation before resuming
+### Original investigation plan
 
 1. In a restricted local session, match the two Official initial payments to their processed webhook references and activation entries. Recheck test mode and identify the zero-received intent. Keep provider IDs and personal details out of shared notes.
 2. Trace the source of the local success, including any simulation or manual action, and check for a different successful intent for the same obligation before deciding whether a data correction is needed.
 3. Reproduce the mismatch on a disposable database. Verify that a success notification for an unpaid intent cannot activate the lease or contribute to verified history, including after replay. Check both contract paths and a genuine success.
 4. Record the outcome, repeat the comparison and finish the outstanding Informal and disputed-payment checks before enabling 2.02.5.
+
+## Local fixture cleanup
+
+18 December 2026. The owner identified the zero-received case as a failed test and requested its removal. Stripe test mode was rechecked immediately before cleanup. A dry run rolled back successfully. A single guarded transaction in local trustrent_db then removed exactly one test application, lease, payment and webhook plus nine application history entries, six lease history entries, two signatures and ten notifications. The listing is vacant and still private. No account, property, seed fixture or Stripe object was removed.
+
+The same tenant had a separate successful test. The payment, webhook, lease, application and property for that case were compared before and after the transaction and were unchanged. A subsequent read found one non-seeded initial payment with a matching processed webhook and activation, plus the five expected demo payments. This resolves the local contamination. It does not establish how the original test generated the mismatch.
+
+The full QA run is deferred until the delivery stages are complete. Add isolated scenarios for an unpaid intent with a simulated success callback, a genuine success with replay, a failed retry followed by recovery, and a shared tenant with independent leases. Run both contract choices and check the property, activation, balance and factual history before and after each case. Use disposable fixtures and verify cleanup by case ID.
