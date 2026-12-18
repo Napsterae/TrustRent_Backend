@@ -27,6 +27,13 @@ public class Payment
     // Tipo de pagamento
     public PaymentType Type { get; set; }
 
+    // Immutable rent allocation. RentAmount is the expected current share, not the gross checkout.
+    public DateOnly? BillingMonth { get; set; }
+    public DateOnly? RentDueOn { get; set; }
+    public DateOnly? FirstAdvanceMonth { get; set; }
+    public int? AdvanceMonths { get; set; }
+    public decimal? AmountReceived { get; set; }
+
     // Valores (em euros)
     public decimal Amount { get; set; }          // Total cobrado ao inquilino
     public decimal ActivationDiscount { get; set; }

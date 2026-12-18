@@ -421,7 +421,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                 var increases = await _db.RentIncreaseRequests.AsNoTracking()
                     .Where(r => r.LeaseId == lease.Id && r.Applied).ToListAsync();
                 var ledger = _arrearsService.ComputeLedger(lease, paidInTime, request.CureDeadline.Value.Date, increases);
-                if (ledger.LateUnpaidMonths == 0)
+                if (!ledger.RequiresPaymentReview && ledger.LateUnpaidMonths == 0)
                 {
                     request.Status = "Cured";
                     request.CuredAt = now;

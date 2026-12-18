@@ -153,6 +153,8 @@ public class LeasingDbContext : DbContext
             builder.Property(p => p.PlatformFee).HasPrecision(18, 2);
             builder.Property(p => p.LandlordAmount).HasPrecision(18, 2);
             builder.Property(p => p.RentAmount).HasPrecision(18, 2);
+            builder.Property(p => p.AmountReceived).HasPrecision(18, 2);
+            builder.HasIndex(p => new { p.LeaseId, p.TenantId, p.BillingMonth });
             builder.Property(p => p.DepositAmount).HasPrecision(18, 2);
             builder.Property(p => p.AdvanceRentAmount).HasPrecision(18, 2);
             builder.Property(p => p.FailureReason).HasMaxLength(500);

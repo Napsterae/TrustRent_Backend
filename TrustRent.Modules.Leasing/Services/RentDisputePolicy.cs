@@ -24,7 +24,8 @@ public static class RentDisputePolicy
     {
         if (payment.Type != PaymentType.MonthlyRent) return false;
         var lease = await db.Leases.AsNoTracking().SingleOrDefaultAsync(l => l.Id == payment.LeaseId);
-        return lease != null && await HeldAsync(db, lease.Id, RentSchedule.DueDate(lease, RentSchedule.BillingPeriod(payment)));
+        return RentSchedule.BillingPeriod(payment) is not DateTime month ||
+            (lease != null && await HeldAsync(db, lease.Id, RentSchedule.DueDate(lease, month)));
     }
 
     public record Offer(DateTime DueDate, decimal Amount, int PreviousAttempts);

@@ -20,7 +20,7 @@ public partial class StripePaymentService
             {
                 if (intent.Metadata["trustrent_lease_id"] != payment.LeaseId.ToString() ||
                     intent.Metadata["trustrent_tenant_id"] != payment.TenantId.ToString() ||
-                    intent.Metadata["billing_period"] != RentSchedule.BillingPeriod(payment).ToString("yyyy-MM"))
+                    intent.Metadata["billing_period"] != RentSchedule.BillingPeriod(payment)?.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture))
                     throw new InvalidOperationException("Reserva de pagamento inválida.");
                 ValidateIntent(payment, intent);
                 payment.StripePaymentIntentId = intentId;
@@ -45,6 +45,11 @@ public partial class StripePaymentService
         switch (intent.Status)
         {
             case "succeeded":
+                if (payment.AmountReceived == null)
+                {
+                    payment.AmountReceived = intent.AmountReceived / 100m;
+                    await _db.SaveChangesAsync();
+                }
                 await HandlePaymentSucceededAsync(intent.Id);
                 if (intent.LatestChargeId != null) await ReconcileChargeAsync(intent.LatestChargeId);
                 break;

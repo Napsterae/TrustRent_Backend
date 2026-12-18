@@ -547,6 +547,8 @@ public class MonthlyRentCollectionTests
             Assert.NotNull(savedPayment);
             Assert.Equal(PaymentStatus.Processing, savedPayment!.Status);
             Assert.StartsWith("pending_", savedPayment.StripePaymentIntentId);
+            Assert.Equal(DateOnly.FromDateTime(billingPeriod), savedPayment.BillingMonth);
+            Assert.Equal(DateOnly.FromDateTime(RentSchedule.DueDate(lease, billingPeriod)), savedPayment.RentDueOn);
             Assert.NotNull(savedPayment.IdempotencyKey);
             Assert.Contains(lease.Id.ToString(), savedPayment.IdempotencyKey);
             capturedPaymentId = savedPayment.Id;
@@ -924,6 +926,7 @@ public class MonthlyRentCollectionTests
             LandlordId = landlordId,
             StripePaymentIntentId = "pi_retry_1",
             Type = PaymentType.MonthlyRent,
+            BillingMonth = new DateOnly(2026, 2, 1),
             Amount = 850m,
             PlatformFee = 30m,
             LandlordAmount = 820m,
@@ -975,6 +978,7 @@ public class MonthlyRentCollectionTests
             LandlordId = landlordId,
             StripePaymentIntentId = "pi_retry_2",
             Type = PaymentType.MonthlyRent,
+            BillingMonth = new DateOnly(2026, 2, 1),
             Amount = 850m,
             PlatformFee = 30m,
             LandlordAmount = 820m,
@@ -1025,6 +1029,7 @@ public class MonthlyRentCollectionTests
             LandlordId = landlordId,
             StripePaymentIntentId = "pi_retry_3",
             Type = PaymentType.MonthlyRent,
+            BillingMonth = new DateOnly(2026, 2, 1),
             Amount = 850m,
             PlatformFee = 30m,
             LandlordAmount = 820m,
@@ -1125,6 +1130,7 @@ public class MonthlyRentCollectionTests
             LandlordId = landlordId,
             StripePaymentIntentId = "pi_notify_retry",
             Type = PaymentType.MonthlyRent,
+            BillingMonth = new DateOnly(2026, 2, 1),
             Amount = 850m,
             PlatformFee = 30m,
             LandlordAmount = 820m,
@@ -1328,6 +1334,7 @@ public class MonthlyRentCollectionTests
             LandlordId = landlordId,
             StripePaymentIntentId = realPiId,
             Type = PaymentType.MonthlyRent,
+            BillingMonth = new DateOnly(2026, 2, 1),
             Amount = 850m,
             PlatformFee = 30m,
             LandlordAmount = 820m,
@@ -1397,6 +1404,7 @@ public class MonthlyRentCollectionTests
             LandlordId = landlordId,
             StripePaymentIntentId = $"pending_{Guid.NewGuid()}",
             Type = PaymentType.MonthlyRent,
+            BillingMonth = new DateOnly(2026, 2, 1),
             Amount = 850m,
             PlatformFee = 30m,
             LandlordAmount = 820m,
@@ -1614,6 +1622,7 @@ public class MonthlyRentCollectionTests
             LandlordId = landlordId,
             StripePaymentIntentId = "pi_3ds_req",
             Type = PaymentType.MonthlyRent,
+            BillingMonth = new DateOnly(2026, 2, 1),
             Amount = 850m,
             PlatformFee = 30m,
             LandlordAmount = 820m,
@@ -1706,6 +1715,7 @@ public class MonthlyRentCollectionTests
             LandlordId = landlordId,
             StripePaymentIntentId = "pi_fail_msg",
             Type = PaymentType.MonthlyRent,
+            BillingMonth = new DateOnly(2026, 2, 1),
             Amount = 850m,
             PlatformFee = 30m,
             LandlordAmount = 820m,
@@ -1751,6 +1761,7 @@ public class MonthlyRentCollectionTests
             LandlordId = landlordId,
             StripePaymentIntentId = "pi_fail_landlord",
             Type = PaymentType.MonthlyRent,
+            BillingMonth = new DateOnly(2026, 2, 1),
             Amount = 850m,
             PlatformFee = 30m,
             LandlordAmount = 820m,

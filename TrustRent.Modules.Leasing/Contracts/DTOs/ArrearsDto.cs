@@ -106,6 +106,7 @@ public enum BreachResolutionGround
 /// </summary>
 public class ArrearsLedgerDto
 {
+    public bool RequiresPaymentReview { get; set; }
     public Guid LeaseId { get; set; }
 
     /// <summary>Lista de meses vencidos sem pagamento (período, valor, dias de atraso).</summary>

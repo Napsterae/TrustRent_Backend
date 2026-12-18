@@ -923,6 +923,19 @@ public class ArrearsServiceTests
     }
 
     [Fact]
+    public void UnknownReceiptCannotBecomeADefaultOrAConfirmedPayment()
+    {
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1000m);
+        var row = CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Succeeded);
+        row.IdempotencyKey = null;
+        var ledger = service_ComputeLedger(lease, [row], lease.StartDate.AddMonths(1).AddDays(18));
+        Assert.True(ledger.RequiresPaymentReview);
+        Assert.Empty(ledger.Periods);
+        Assert.False(ledger.IsResolutionEligible);
+        Assert.Empty(ledger.LateEvents);
+    }
+
+    [Fact]
     public void ComputeLedger_NonSplitLeasePaidWithinGraceByAlternatePayer_DoesNotCountAsLateEvent()
     {
         var lease = CreateActiveLease(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1000m);

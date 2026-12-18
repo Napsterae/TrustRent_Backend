@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace TrustRent.Modules.Leasing.Models;
@@ -32,18 +34,70 @@ public static partial class RentSchedule
         new(period.Year, period.Month, Math.Min(lease.StartDate.Day, DateTime.DaysInMonth(period.Year, period.Month)),
             0, 0, 0, DateTimeKind.Utc);
 
-    [GeneratedRegex(@"_(\d{4})-(\d{2})(?:_|$)", RegexOptions.CultureInvariant)]
+    public static void SetAllocation(Payment payment, Lease lease, DateTime period)
+    {
+        var initial = payment.Type == PaymentType.InitialPayment;
+        var due = initial ? lease.StartDate : DueDate(lease, period);
+        payment.BillingMonth = new DateOnly(due.Year, due.Month, 1);
+        payment.RentDueOn = DateOnly.FromDateTime(due);
+        payment.AdvanceMonths = initial ? lease.AdvanceRentMonths : 0;
+        if (payment.AdvanceMonths is > 0)
+        {
+            var end = lease.DurationMonths > 0 ? lease.DurationMonths : MonthIndex(lease, lease.EndDate);
+            var offset = lease.AdvanceAtStart == true ? 1 : end - lease.AdvanceRentMonths;
+            if (offset > 0) payment.FirstAdvanceMonth = payment.BillingMonth.Value.AddMonths(offset);
+        }
+    }
+
+    [GeneratedRegex(@"^(?<month>[0-9]{4}-[0-9]{2})(?:_r[0-9]+)?(?:_voluntary)?\z", RegexOptions.CultureInvariant)]
     private static partial Regex PeriodPattern();
 
-    public static DateTime BillingPeriod(Payment payment)
+    // Never use attempt creation, collection, or webhook dates to infer a rent period.
+    public static DateTime? BillingPeriod(Payment payment)
     {
-        var match = PeriodPattern().Match(payment.IdempotencyKey ?? "");
-        if (match.Success && int.TryParse(match.Groups[1].Value, out var year) && year > 0
-            && int.TryParse(match.Groups[2].Value, out var month) && month is >= 1 and <= 12)
-            return new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
+        if (payment.Type is not (PaymentType.InitialPayment or PaymentType.MonthlyRent)) return null;
+        if (payment.BillingMonth is { } stored)
+            return stored.Day == 1 ? stored.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc) : null;
+        if (payment.Type != PaymentType.MonthlyRent) return null;
 
-        return new DateTime(payment.CreatedAt.Year, payment.CreatedAt.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        var key = payment.IdempotencyKey ?? "";
+        var prefix = $"rent_{payment.LeaseId}_{payment.TenantId}_";
+        var legacy = $"monthly-{payment.LeaseId}-";
+        string? month = null;
+        if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            month = PeriodPattern().Match(key[prefix.Length..]).Groups["month"].Value;
+        else if (key.StartsWith(legacy, StringComparison.OrdinalIgnoreCase))
+            month = key[legacy.Length..];
+        else if (key.StartsWith("rent_", StringComparison.OrdinalIgnoreCase)) return null;
+
+        if (!string.IsNullOrWhiteSpace(payment.Metadata))
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(payment.Metadata);
+                var root = json.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) return null;
+                bool Matches(string property, Guid id) => root.TryGetProperty(property, out var value)
+                    && value.ValueKind == JsonValueKind.String && value.TryGetGuid(out var found) && id == found;
+                if ((root.TryGetProperty("trustrent_lease_id", out _) && !Matches("trustrent_lease_id", payment.LeaseId)) ||
+                    (root.TryGetProperty("trustrent_tenant_id", out _) && !Matches("trustrent_tenant_id", payment.TenantId)))
+                    return null;
+                if (root.TryGetProperty("billing_period", out var period))
+                {
+                    if (period.ValueKind != JsonValueKind.String || (month != null && period.GetString() != month)) return null;
+                    if (month == null && (!Matches("trustrent_lease_id", payment.LeaseId) ||
+                        !Matches("trustrent_tenant_id", payment.TenantId))) return null;
+                    month = period.GetString();
+                }
+            }
+            catch (JsonException) { return null; }
+        }
+        return DateTime.TryParseExact(month, "yyyy-MM", CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date) ? date : null;
     }
+
+    public static bool UnassignedReceipt(Payment p) => p.Type == PaymentType.MonthlyRent &&
+        p.Status != PaymentStatus.Failed && BillingPeriod(p) == null;
 
     public static IReadOnlyList<(Guid TenantId, decimal Amount)> GetExpectedPayers(Lease lease, decimal totalAmount)
     {

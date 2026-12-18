@@ -524,7 +524,7 @@ public static class AdminLeasingEndpoints
                 .Where(p => p.LeaseId == payment.LeaseId && p.TenantId == payment.TenantId
                     && p.Type == PaymentType.MonthlyRent)
                 .OrderBy(p => p.CreatedAt).ToListAsync();
-            var retryHistory = attempts.Where(p => payment.Type == PaymentType.MonthlyRent
+            var retryHistory = attempts.Where(p => periodStart != null && payment.Type == PaymentType.MonthlyRent
                     && RentSchedule.BillingPeriod(p) == periodStart)
                 .Select(p => new { p.Id, p.Status, p.Amount, p.RetryAttempt, p.FailureReason, p.CreatedAt, p.PaidAt })
                 .ToList();
@@ -541,8 +541,9 @@ public static class AdminLeasingEndpoints
                 payment.ActivationDiscount, payment.DepositAmount, payment.AdvanceRentAmount,
                 payment.RefundedAmount, payment.FeeRefunded, payment.TransferReversed, payment.StripeTransferId,
                 payment.DisputedAmount, payment.DisputeDebits, payment.DisputeStatus, payment.RequiresReconciliation,
-                BillingPeriodStart = payment.Type == PaymentType.MonthlyRent ? (DateTime?)periodStart : null,
-                BillingPeriodEnd = payment.Type == PaymentType.MonthlyRent ? (DateTime?)periodStart.AddMonths(1).AddDays(-1) : null,
+                BillingPeriodStart = periodStart,
+                payment.RentDueOn, payment.FirstAdvanceMonth, payment.AdvanceMonths, payment.AmountReceived,
+                BillingPeriodEnd = periodStart?.AddMonths(1).AddDays(-1),
                 payment.PlatformFee,
                 payment.LandlordAmount,
                 payment.RentAmount,
@@ -668,13 +669,15 @@ public static class AdminLeasingEndpoints
             if (payment.Type != PaymentType.MonthlyRent) return Results.BadRequest("Only monthly rent payments can be retried.");
             if (payment.Status != PaymentStatus.Failed) return Results.BadRequest("Only failed payments can be retried.");
 
+            if (RentSchedule.BillingPeriod(payment) is not DateTime month)
+                return Results.Conflict("Período da renda por confirmar. Verifique o pagamento antes de repetir a cobrança.");
             var nextAttempt = payment.RetryAttempt + 1;
             var customAmount = payment.RentAmount > 0 ? (decimal?)payment.RentAmount : null;
 
             try
             {
                 var result = await paymentService.CreateMonthlyRentPaymentAsync(
-                    payment.LeaseId, payment.TenantId, RentSchedule.BillingPeriod(payment), nextAttempt, customAmount);
+                    payment.LeaseId, payment.TenantId, month, nextAttempt, customAmount);
 
                 if (result == null)
                     return Results.Conflict("A cobrança não foi iniciada. Verifique a renda e as suspensões.");

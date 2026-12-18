@@ -90,7 +90,7 @@ public sealed class RentIncreaseProcessor(LeasingDbContext db, IIneCoefficientSe
         var payments = await db.Payments.AsNoTracking()
             .Where(p => p.LeaseId == lease.Id && p.Type == PaymentType.MonthlyRent)
             .Select(p => new Payment { IdempotencyKey = p.IdempotencyKey, CreatedAt = p.CreatedAt }).ToListAsync();
-        return payments.Any(p => RentSchedule.DueDate(lease, RentSchedule.BillingPeriod(p)) == today)
+        return payments.Any(p => RentSchedule.BillingPeriod(p) is not DateTime period || RentSchedule.DueDate(lease, period) == today)
             ? "Já existe uma cobrança para este vencimento." : null;
     }
 

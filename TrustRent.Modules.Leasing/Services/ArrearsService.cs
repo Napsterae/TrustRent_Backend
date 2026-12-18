@@ -69,7 +69,7 @@ public class ArrearsService : IArrearsService
         if (pending != null)
         {
             var effectiveDeadline = lease.BreachCureUsed ? null : pending.CureDeadline;
-            ledger.CanCure = lease.Status == LeaseStatus.Active && ledger.LateUnpaidMonths == 0 && pending.Status == "Pending" && !pending.DisputedAt.HasValue && effectiveDeadline >= DateTime.UtcNow;
+            ledger.CanCure = lease.Status == LeaseStatus.Active && !ledger.RequiresPaymentReview && ledger.LateUnpaidMonths == 0 && pending.Status == "Pending" && !pending.DisputedAt.HasValue && effectiveDeadline >= DateTime.UtcNow;
             ledger.CureDeadline = effectiveDeadline;
             ledger.PendingBreachResolution = new BreachResolutionInfoDto
             {
@@ -113,6 +113,12 @@ public class ArrearsService : IArrearsService
             var periodStart = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
             var dueDate = RentSchedule.DueDate(lease, periodStart);
             if (dueDate > asOf || !RentSchedule.IsBillable(lease, periodStart) || RentDisputePolicy.Held(lease, dueDate)) continue;
+
+            if (monthlyPayments.Any(p => RentSchedule.UnassignedReceipt(p) && p.CreatedAt.Date >= periodStart))
+            {
+                ledger.RequiresPaymentReview = true;
+                continue;
+            }
 
             // The first subsequent increase records the rate before that increase.
             var rent = history?.FirstOrDefault(r => r.EffectiveDate.Date > dueDate)?.CurrentRent ?? lease.MonthlyRent;
@@ -300,7 +306,7 @@ public class ArrearsService : IArrearsService
 
             if (pendingBreach != null && pendingBreach.DisputedAt == null
                 && !lease.BreachCureUsed
-                && ledger.LateUnpaidMonths == 0
+                && !ledger.RequiresPaymentReview && ledger.LateUnpaidMonths == 0
                 && pendingBreach.CureDeadline >= now)
             {
                 await MarkBreachCuredAsync(
@@ -643,6 +649,8 @@ public class ArrearsService : IArrearsService
         var ledger = ComputeLedger(lease, payments, now.Date, increases);
 
         // A note cannot settle debt or consume the tenant's one-time cure.
+        if (ledger.RequiresPaymentReview)
+            throw new InvalidOperationException("Há pagamentos em conferência.");
         if (ledger.LateUnpaidMonths > 0)
             throw new InvalidOperationException(
                 $"Ainda há {ledger.LateUnpaidMonths} meses em mora sem pagamento confirmado pela WeKaza. " +

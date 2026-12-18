@@ -230,7 +230,8 @@ public class StripePaymentServiceTests
         Payment Entry(int index, PaymentStatus status) => new()
         {
             LeaseId = lease.Id, TenantId = lease.TenantId, StripePaymentIntentId = $"pi_credit_{index}",
-            Type = PaymentType.MonthlyRent, ActivationDiscount = 5, CreatedAt = month.AddMonths(index), Status = status
+            Type = PaymentType.MonthlyRent, BillingMonth = DateOnly.FromDateTime(month.AddMonths(index)),
+            ActivationDiscount = 5, CreatedAt = month.AddMonths(index), Status = status
         };
         var initial = Entry(-1, PaymentStatus.Succeeded);
         initial.Type = PaymentType.InitialPayment;
@@ -498,6 +499,13 @@ public class StripePaymentServiceTests
             })
             .Build();
 
+        context.Leases.Add(new Lease
+        {
+            Id = leaseId, TenantId = tenantId, LandlordId = landlordId,
+            StartDate = new DateTime(2026, 1, 31, 0, 0, 0, DateTimeKind.Utc),
+            DurationMonths = 12, AdvanceAtStart = true, AdvanceRentMonths = 1
+        });
+        await context.SaveChangesAsync();
         PaymentIntentCreateOptions? captured = null;
         var service = new TestableStripePaymentService(
             context,
@@ -524,6 +532,11 @@ public class StripePaymentServiceTests
 
         var result = await service.CreateInitialPaymentAsync(leaseId, tenantId, paymentMethodId: null);
 
+        var stored = Assert.Single(context.Payments);
+        Assert.Equal(new DateOnly(2026, 1, 1), stored.BillingMonth);
+        Assert.Equal(new DateOnly(2026, 1, 31), stored.RentDueOn);
+        Assert.Equal(new DateOnly(2026, 2, 1), stored.FirstAdvanceMonth);
+        Assert.Equal(1, stored.AdvanceMonths);
         Assert.NotNull(captured);
         // Regression: the hardcoded list ("card","mbway","multibanco","revolut_pay") was
         // serialized by Stripe.net as indexed params, and Stripe rejects "mbway" in that form

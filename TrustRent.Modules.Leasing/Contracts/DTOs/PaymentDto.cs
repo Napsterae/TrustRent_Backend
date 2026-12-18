@@ -32,7 +32,11 @@ public record PaymentDto(
     string? DisputeStatus = null,
     decimal DisputedAmount = 0,
     bool RequiresReconciliation = false,
-    bool IsPayer = false
+    bool IsPayer = false,
+    DateOnly? RentDueOn = null,
+    DateOnly? FirstAdvanceMonth = null,
+    int? AdvanceMonths = null,
+    decimal? AmountReceived = null
 );
 
 // PlatformFee/LandlordReceives are role-filtered: null for tenant callers,

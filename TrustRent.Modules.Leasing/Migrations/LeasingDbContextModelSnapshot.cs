@@ -977,6 +977,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasPrecision(12, 2)
                         .HasColumnType("numeric(12,2)");
 
+                    b.Property<int?>("AdvanceMonths")
+                        .HasColumnType("integer");
+
                     b.Property<decimal>("AdvanceRentAmount")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
@@ -984,6 +987,13 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<decimal>("Amount")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal?>("AmountReceived")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateOnly?>("BillingMonth")
+                        .HasColumnType("date");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -1016,6 +1026,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<decimal>("FeeRefunded")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateOnly?>("FirstAdvanceMonth")
+                        .HasColumnType("date");
 
                     b.Property<string>("IdempotencyKey")
                         .HasMaxLength(200)
@@ -1051,6 +1064,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<decimal>("RentAmount")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateOnly?>("RentDueOn")
+                        .HasColumnType("date");
 
                     b.Property<bool>("RequiresReconciliation")
                         .HasColumnType("boolean");
@@ -1103,6 +1119,8 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsUnique();
 
                     b.HasIndex("TenantId");
+
+                    b.HasIndex("LeaseId", "TenantId", "BillingMonth");
 
                     b.ToTable("Payments", "leasing");
                 });
