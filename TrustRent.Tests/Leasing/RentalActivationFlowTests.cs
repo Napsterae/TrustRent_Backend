@@ -448,7 +448,15 @@ public class RentalActivationFlowTests
         Assert.Equal(LeaseStatus.AwaitingPayment, lease.Status);
         Assert.Equal(ApplicationStatus.AwaitingPayment, app.Status);
         var initial = "pi_rent_" + lease.Id;
-        payments.SetCreateFunc((_, _) => Task.FromResult(new Stripe.PaymentIntent { Id = initial, ClientSecret = "test" }));
+        var rentIntent = new Stripe.PaymentIntent { Id = initial, ClientSecret = "test", Currency = "eur" };
+        payments.SetCreateFunc((options, _) =>
+        {
+            rentIntent.Metadata = options.Metadata;
+            rentIntent.Amount = options.Amount!.Value;
+            rentIntent.ApplicationFeeAmount = options.ApplicationFeeAmount;
+            rentIntent.TransferData = new Stripe.PaymentIntentTransferData { DestinationId = options.TransferData.Destination };
+            return Task.FromResult(rentIntent);
+        });
         var checkout = await payments.CreateInitialPaymentAsync(lease.Id, tenant, null);
         Assert.Equal(2700, checkout.Amount);
         Assert.Equal(LeaseStatus.AwaitingPayment, lease.Status);
@@ -460,14 +468,40 @@ public class RentalActivationFlowTests
             paid.PaidAt = DateTime.UtcNow;
             await db.SaveChangesAsync();
         }
-        await payments.HandlePaymentSucceededAsync(initial);
+        var received = DateTime.UtcNow;
+        received = received.AddTicks(-(received.Ticks % 10)); // PostgreSQL timestamp precision
+        var timing = new StripeSuccessTiming(received.AddMinutes(-4), received);
+        rentIntent.Status = "succeeded";
+        rentIntent.AmountReceived = rentIntent.Amount;
+        rentIntent.LatestChargeId = "ch_" + lease.Id;
+        payments.SetGetResult(rentIntent);
+        payments.ChargeResult = new Stripe.Charge
+        {
+            Id = rentIntent.LatestChargeId, PaymentIntentId = initial, Paid = true, Currency = "eur",
+            Created = received.AddMinutes(-5), Amount = rentIntent.Amount, AmountCaptured = rentIntent.Amount,
+            TransferData = new Stripe.ChargeTransferData { DestinationId = "acct_test" },
+            Transfer = new Stripe.Transfer { Id = "tr_" + lease.Id, Amount = rentIntent.Amount },
+            ApplicationFeeAmount = rentIntent.ApplicationFeeAmount,
+            ApplicationFee = new Stripe.ApplicationFee { Id = "fee_" + lease.Id, Amount = rentIntent.ApplicationFeeAmount!.Value }
+        };
+        await payments.ReconcileIntentAsync(initial, timing);
         if (!guest)
         {
             // Simulate interruption before the catalog acknowledged activation.
             app.Status = ApplicationStatus.AwaitingPayment;
             await catalog.SaveChangesAsync();
         }
-        await payments.HandlePaymentSucceededAsync(initial);
+        await payments.ReconcileIntentAsync(initial);
+        var rentEvidence = await db.Payments.AsNoTracking().SingleAsync(p => p.StripePaymentIntentId == initial);
+        Assert.Equal(2700m, rentEvidence.AmountReceived);
+        Assert.Equal(rentEvidence.RentAmount + rentEvidence.AdvanceRentAmount + rentEvidence.DepositAmount, rentEvidence.AmountReceived);
+        Assert.Equal(DateOnly.FromDateTime(start), rentEvidence.RentDueOn);
+        Assert.Equal(new DateOnly(start.Year, start.Month, 1), rentEvidence.BillingMonth);
+        Assert.Equal(payments.ChargeResult.Created, rentEvidence.InitiatedAt);
+        Assert.Equal(timing.ConfirmedAt, rentEvidence.ProviderConfirmedAt);
+        Assert.Equal(timing.ReceivedAt, rentEvidence.WebhookReceivedAt);
+        Assert.NotNull(rentEvidence.PaidAt);
+        Assert.False(rentEvidence.RequiresReconciliation);
         Assert.Equal(LeaseStatus.Active, lease.Status);
         Assert.Equal(official, lease.ContractSignedAt.HasValue);
         var sessions = await db.LeaseHistories.AsNoTracking()

@@ -5,7 +5,10 @@ BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 WITH required(table_name, column_name) AS (
     VALUES ('Leases', 'ManagementEndedAt'), ('Payments', 'RefundedAmount'),
            ('Payments', 'RequiresReconciliation'), ('Payments', 'DisputeStatus'),
-           ('Payments', 'DisputedAmount'), ('LeaseDisputes', 'HoldFrom')
+           ('Payments', 'DisputedAmount'), ('LeaseDisputes', 'HoldFrom'),
+           ('Payments', 'BillingMonth'), ('Payments', 'RentDueOn'), ('Payments', 'FirstAdvanceMonth'),
+           ('Payments', 'AdvanceMonths'), ('Payments', 'AmountReceived'), ('Payments', 'InitiatedAt'),
+           ('Payments', 'ProviderConfirmedAt'), ('Payments', 'WebhookReceivedAt')
 )
 SELECT table_name, column_name AS missing_column
 FROM required r
@@ -27,7 +30,12 @@ GROUP BY 1 ORDER BY 1;
 
 WITH receipts AS (
     SELECT p.*, l."TenantId" AS principal, l."CoTenantId" AS other_payer,
-           substring(p."IdempotencyKey" FROM '_([0-9]{4}-(?:0[1-9]|1[0-2]))(?:_|$)') AS period,
+           -- Report candidates only. Runtime allocation also verifies JSON metadata and conflicts.
+           COALESCE(substring(to_jsonb(p)->>'BillingMonth' FROM '^([0-9]{4}-[0-9]{2})-01$'),
+               substring(p."IdempotencyKey" FROM ('^rent_' || p."LeaseId" || '_' || p."TenantId" ||
+                   '_([0-9]{4}-(?:0[1-9]|1[0-2]))(?:_r[0-9]+)?(?:_voluntary)?$')),
+               substring(p."IdempotencyKey" FROM ('^monthly-' || p."LeaseId" ||
+                   '-([0-9]{4}-(?:0[1-9]|1[0-2]))$'))) AS period,
            count(*) OVER (PARTITION BY p."StripePaymentIntentId") AS copies
     FROM leasing."Payments" p
     LEFT JOIN leasing."Leases" l ON l."Id" = p."LeaseId"
@@ -39,12 +47,15 @@ WITH receipts AS (
 )
 SELECT "Type" AS kind, count(*) AS recorded_successes,
        count(*) FILTER (WHERE "PaidAt" IS NULL) AS missing_paid_at,
+       count(*) FILTER (WHERE to_jsonb(g)->>'AmountReceived' IS NULL) AS missing_received_amount,
+       count(*) FILTER (WHERE to_jsonb(g)->>'ProviderConfirmedAt' IS NULL) AS missing_success_event,
+       count(*) FILTER (WHERE to_jsonb(g)->>'InitiatedAt' IS NULL) AS missing_initiation,
        count(*) FILTER (WHERE coalesce(trim("StripePaymentIntentId"), '') = '') AS missing_intent,
        count(*) FILTER (WHERE copies > 1 AND coalesce(trim("StripePaymentIntentId"), '') <> '') AS repeated_intent_rows,
        count(*) FILTER (WHERE principal IS NULL OR "TenantId" IS NULL OR
            ("TenantId" <> principal AND "TenantId" IS DISTINCT FROM other_payer)) AS unattributed,
        count(*) FILTER (WHERE "Type" = 'MonthlyRent' AND period IS NULL) AS unknown_period,
        count(*) FILTER (WHERE receipts_for_share > 1 AND ("Type" = 'InitialPayment' OR period IS NOT NULL)) AS overlapping_rows
-FROM grouped GROUP BY 1 ORDER BY 1;
+FROM grouped g GROUP BY 1 ORDER BY 1;
 
 ROLLBACK;

@@ -69,11 +69,25 @@ public partial class StripePaymentService
 
     private static void ValidateIntent(Payment payment, PaymentIntent intent)
     {
+        ValidateAllocation(payment, intent);
         if (payment.Amount * 100 != intent.Amount || payment.Currency != intent.Currency ||
             (intent.ApplicationFeeAmount ?? 0) != payment.PlatformFee * 100 ||
             (payment.StripeDestination != null && payment.StripeDestination != intent.TransferData?.DestinationId) ||
             (intent.Status == "succeeded" && intent.AmountReceived != intent.Amount))
             throw new InvalidOperationException("O movimento não corresponde ao montante, moeda, taxa ou destino previstos.");
+    }
+
+    private static void ValidateAllocation(Payment payment, PaymentIntent intent)
+    {
+        var metadata = intent.Metadata;
+        bool Mismatch(string name, Guid expected) => metadata != null && metadata.TryGetValue(name, out var value)
+            && (!Guid.TryParse(value, out var actual) || actual != expected);
+        if (Mismatch("trustrent_lease_id", payment.LeaseId) || Mismatch("trustrent_tenant_id", payment.TenantId) ||
+            Mismatch("wekaza_payment_id", payment.Id) ||
+            (metadata?.TryGetValue("billing_period", out var period) == true &&
+             RentSchedule.BillingPeriod(payment) is DateTime month &&
+             month.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture) != period))
+            throw new InvalidOperationException("O pagamento não corresponde ao arrendamento, ao pagador ou ao período.");
     }
 
     protected virtual Task<Charge> ReadChargeAsync(string id) =>

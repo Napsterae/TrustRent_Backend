@@ -55,8 +55,7 @@ public class Payment
     // Retry tracking — 0 = initial attempt, 1-3 = retry attempts
     public int RetryAttempt { get; set; } = 0;
 
-    // Mora (Art. 1041.º CC): definido quando o período de tolerância (8 dias por defeito)
-    // expira sem pagamento. Mantido pelo DailyMaintenanceJob.
+    // Legacy marker only. A failed attempt cannot establish personal lateness.
     public DateTime? MarkedLateAt { get; set; }
 
     // The attempt start (or verified charge creation) is distinct from callback delivery.

@@ -298,7 +298,8 @@ public class StripePaymentServiceTests
             Assert.Equal(80000L, options.Amount);
             Assert.Equal(activated ? 2500L : 3000L, options.ApplicationFeeAmount);
             Assert.EndsWith("_voluntary", key.IdempotencyKey);
-            return Task.FromResult(new PaymentIntent { Id = "pi_voluntary", Status = "processing" });
+            return Task.FromResult(new PaymentIntent { Id = "pi_voluntary", Status = "processing",
+                Currency = options.Currency, Amount = options.Amount!.Value, Metadata = options.Metadata });
         });
 
         Assert.Null(await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, due));
@@ -644,6 +645,27 @@ public class StripePaymentServiceTests
             () => service.GetPaymentByIdAsync(payment.Id, Guid.NewGuid()));
 
         context.Dispose();
+    }
+
+    [Fact]
+    public async Task SplitLease_ListKeepsPaymentAttemptsPrivateToPayerAndLandlord()
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var lease = new Lease { Id = Guid.NewGuid(), TenantId = Guid.NewGuid(), CoTenantId = Guid.NewGuid(),
+            LandlordId = Guid.NewGuid(), TenantSharePercentage = 50m };
+        _leaseAccessMock.Setup(l => l.GetLeaseAccessContextAsync(lease.Id)).ReturnsAsync(new LeaseAccessContext
+            { LeaseId = lease.Id, TenantId = lease.TenantId, LandlordId = lease.LandlordId });
+        var paid = new Payment { Id = Guid.NewGuid(), TenantId = lease.TenantId, LeaseId = lease.Id,
+            LandlordId = lease.LandlordId, Type = PaymentType.MonthlyRent, Status = PaymentStatus.Succeeded };
+        var failed = new Payment { Id = Guid.NewGuid(), TenantId = lease.CoTenantId.Value, LeaseId = lease.Id,
+            LandlordId = lease.LandlordId, Type = PaymentType.MonthlyRent, Status = PaymentStatus.Failed };
+        db.AddRange(lease, paid, failed);
+        await db.SaveChangesAsync();
+        Assert.Equal(paid.Id, Assert.Single(await service.GetPaymentsByLeaseAsync(lease.Id, paid.TenantId)).Id);
+        Assert.Equal(failed.Id, Assert.Single(await service.GetPaymentsByLeaseAsync(lease.Id, failed.TenantId)).Id);
+        Assert.Equal(2, (await service.GetPaymentsByLeaseAsync(lease.Id, lease.LandlordId)).Count());
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GetPaymentByIdAsync(failed.Id, paid.TenantId));
     }
 
     // --- GetPaymentsByLeaseAsync ---

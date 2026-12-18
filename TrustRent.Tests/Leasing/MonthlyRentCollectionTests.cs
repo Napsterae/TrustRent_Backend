@@ -193,6 +193,10 @@ public class MonthlyRentCollectionTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.ReconcileIntentAsync(intent.Id));
         Assert.Equal(PaymentStatus.Pending, p.Status);
         intent.AmountReceived = intent.Amount;
+        intent.Metadata["trustrent_tenant_id"] = Guid.NewGuid().ToString();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ReconcileIntentAsync(intent.Id));
+        Assert.Equal(PaymentStatus.Pending, p.Status);
+        intent.Metadata["trustrent_tenant_id"] = p.TenantId.ToString();
         await StripePaymentEvents.DispatchAsync("payment_intent.payment_failed", intent.Id, service, _stripeAccountMock.Object);
         Assert.Equal(PaymentStatus.Succeeded, p.Status);
         Assert.Null(p.ProviderConfirmedAt);
@@ -319,14 +323,13 @@ public class MonthlyRentCollectionTests
         {
             Id = id,
             Amount = amount,
+            AmountReceived = amount,
             Currency = "eur",
             Status = "succeeded",
             ClientSecret = id + "_secret",
             Metadata = new Dictionary<string, string>
             {
-                ["trustrent_lease_id"] = "test",
-                ["type"] = "monthly_rent",
-                ["billing_period"] = DateTime.UtcNow.ToString("yyyy-MM")
+                ["type"] = "monthly_rent"
             }
         };
     }
@@ -342,9 +345,7 @@ public class MonthlyRentCollectionTests
             ClientSecret = id + "_secret",
             Metadata = new Dictionary<string, string>
             {
-                ["trustrent_lease_id"] = "test",
-                ["type"] = "monthly_rent",
-                ["billing_period"] = DateTime.UtcNow.ToString("yyyy-MM")
+                ["type"] = "monthly_rent"
             }
         };
     }
@@ -575,6 +576,7 @@ public class MonthlyRentCollectionTests
             {
                 Id = "pi_created_after_save_123",
                 Amount = options.Amount ?? 0,
+                AmountReceived = options.Amount ?? 0,
                 Currency = options.Currency,
                 Status = "succeeded",
                 ClientSecret = "pi_test_secret_new",
@@ -878,6 +880,7 @@ public class MonthlyRentCollectionTests
                 new PaymentIntent
                 {
                     Id = "pi_orphan_123",
+                    AmountReceived = 85000,
                     Amount = 85000,
                     Currency = "eur",
                     Status = "succeeded",
@@ -1884,6 +1887,7 @@ public class MonthlyRentCollectionTests
             {
                 Id = "pi_split_" + Guid.NewGuid().ToString("N")[..12],
                 Amount = options.Amount ?? 0,
+                AmountReceived = options.Amount ?? 0,
                 Currency = options.Currency,
                 Status = "succeeded",
                 ClientSecret = "pi_split_secret",
@@ -1935,6 +1939,7 @@ public class MonthlyRentCollectionTests
             {
                 Id = "pi_split_fee_" + Guid.NewGuid().ToString("N")[..12],
                 Amount = options.Amount ?? 0,
+                AmountReceived = options.Amount ?? 0,
                 Currency = options.Currency,
                 Status = "succeeded",
                 ClientSecret = "pi_split_fee_secret",

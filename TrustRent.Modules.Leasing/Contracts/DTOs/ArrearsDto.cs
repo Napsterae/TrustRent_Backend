@@ -106,6 +106,8 @@ public enum BreachResolutionGround
 /// </summary>
 public class ArrearsLedgerDto
 {
+    // Private to the maintenance job. The public ledger only reports contract totals.
+    internal Dictionary<Guid, decimal> OverdueByPayer { get; } = new();
     public bool RequiresPaymentReview { get; set; }
     public Guid LeaseId { get; set; }
 

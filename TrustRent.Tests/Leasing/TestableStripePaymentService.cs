@@ -95,6 +95,7 @@ public class TestableStripePaymentService : StripePaymentService
         {
             Id = "pi_test_" + Guid.NewGuid().ToString("N")[..12],
             Amount = options.Amount ?? 0,
+            AmountReceived = options.Amount ?? 0,
             Currency = options.Currency,
             Status = "succeeded",
             ClientSecret = "pi_test_secret_" + Guid.NewGuid().ToString("N")[..12],
