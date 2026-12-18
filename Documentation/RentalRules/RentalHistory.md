@@ -93,7 +93,7 @@ The full QA run is deferred until the delivery stages are complete. Add isolated
 
 The web application payload in PropertyApplication/index.jsx and the mobile payload in services/workflowService.js both set ShareProfile to true. SubmitApplicationDto accepts the flag, but ApplicationService sets it to true regardless of input. The mobile notice refers to sharing a profile. No separate applicant choice for payment history is recorded. Do not interpret existing profile flags as permission to disclose rental history. This is a design gap before release. No current disclosure of the new history was observed.
 
-The proposed default is private history for the subject, with a separate optional grant per applicant and application. Show the exact summary before sharing. Grant only the reviewing property owner access while the application is open. End access on withdrawal, rejection or closure. Never expose raw payments, counterparties, addresses or another person's share. Test opt-out and revocation, stale or purged applications, co-applicant independence and direct API requests. Do not change trust scores.
+The [approved scope](TrustProfiles.md) uses private profiles and a separate, optional reciprocal exchange per application. Show each party their exact summary before sharing. Require both grants before either party can see the other profile. End access on withdrawal, rejection or closure. Never expose raw payments, counterparties, addresses or another person's share. Test opt-out and revocation, stale or purged applications, co-applicant independence and direct API requests. Do not change trust scores.
 
 ### Mobile application parity
 

@@ -1,0 +1,36 @@
+# Trust Profiles · Phase 2 delivery criteria
+
+Scope accepted on 18 December 2026. Planned work only. Keep sharing disabled until the access and legal checks pass. The [payment evidence record](RentalHistory.md) tracks reconciliation separately.
+
+## Energy certificate release issue
+
+For covered Portuguese rentals, distinguish the obligations in [Decree-Law 101-D/2020, consolidated text](https://diariodarepublica.pt/dr/legislacao-consolidada/decreto-lei/2020-150571263).
+
+| Stage | Rule and delivery criterion |
+|---|---|
+| Scope | Check article 18 exceptions and regional requirements. A short non-permanent tenancy alone does not establish an exemption. |
+| Public listing | Articles 22 and 33 address energy class display and advertising platforms. Display the class consistently. Confirm the Portal SCE interoperability process with ADENE, including mismatches, replacement, expiry, unavailability and republication. Keep the original file private. |
+| Prospective tenant | Offer authenticated access early. Under article 29(1)(c), provide a copy or digital access to the contents before any preliminary agreement. Never equate the rating alone with the contents. |
+| Final agreement | The owner must deliver the original before conclusion. Prefer the [official digital PDF](https://www.sce.pt/certificacao-energetica-de-edificios/consumidores/) without rewriting it. Give every contracting tenant a way to retain it. Confirm the evidence required with counsel. See [SCE delivery guidance](https://www.sce.pt/comunicacoes/transacao-sem-certificado-2/). |
+| Management without drafting | Identify when parties become bound, including off-platform. Offer delivery before that point. A later platform acknowledgment cannot establish an earlier delivery. |
+
+PropertyPublicationValidator checks the presence of the number and class and the expiry date. PropertyPassport uses the presence of a number for the verified label when the API supplies it. Neither check proves registration or current validity. No Portal SCE integration or original document delivery flow was located. ContractGenerationService, ManagementAcknowledgment and DocumentsTab present fields. Record the source, timestamp, property match and result of any real verification. Use neutral labels until verified.
+
+Proposed acceptance checks include authorised download, denied access for unrelated accounts, correct unit and version, replacement before signing and an exception path for documented exemptions. Track availability, notice, access and receipt separately. Keep the certificate separate from personal profile consent. Determine whether external delivery is supported, what evidence it needs and when stored files must be removed. Verify renewal obligations with counsel in light of [Directive (EU) 2024/1275, article 20](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024L1275).
+
+## Viewer and exchange
+
+- Provide a private preview from the dashboard. Show source, last validation, expiry, limitations and a correction route. Separate completeness prompts, identity checks, measured rental facts and published reputation. New users see insufficient data without a penalty.
+- Either side may request one exchange per active application. Each sees the exact information they will share. Require two active grants for each landlord and applicant pair, independently for co-applicants. No old ShareProfile flag grants access. No automatic rejection or score change after refusal. Withdrawal ends both directions. Close access on rejection, withdrawal, completion or purge. Never expand the shared scope silently.
+- Enforce access on the server for every request. Avoid cached personal summaries on shared devices. Notify the affected parties. Record grant version, request, authorisation, access, expiry and revocation without copying sensitive content into the audit log. Restrict operator access. Test former parties, guests, unrelated owners and direct requests.
+- Tenant view includes appropriate verification indicators, completed relationships, observed duration, attributable confirmed rent periods and timely payments with a clear denominator. Keep unknown, reversed and disputed cases out of adverse metrics. Show only published tenant reviews. Exclude financial documents, earnings, payment amounts, transaction details, previous addresses, counterparties and individual disputes. Keep income validation separate.
+- Landlord view includes personal verification, verified experience and landlord reviews. Add response times, maintenance resolution rates and deposit outcomes only after defining the observation windows, responsibilities, dispute exclusions and settlement evidence. Property checks apply only to the listing in question.
+- Public property indicators distinguish supplied, extracted, checked and expired evidence. Show appropriate status for title, tax record, land registry, use licence or exemption and energy certification. Do not expose source records, personal identifiers or previous leases.
+
+## Property reputation
+
+Collect structured ratings separately from reviews of people. Cover condition, listing accuracy, sound insulation, thermal comfort, damp and ventilation, equipment and value. Limit submissions to verified rental relationships and prevent duplicate ratings. Provide correction and moderation. Do not publish free text for the property in the first version.
+
+Use a verified unit identity across relisting, recheck title on transfer and never transfer a previous owner's reputation. Record major renovations to contextualise older ratings. Keep aggregates disabled until counsel and a re-identification assessment approve publication. Evaluate completed rentals, typical duration and property ratings using at least five independent completed relationships as a proposed test threshold only. Test small groups, linked occupants and changes between successive releases. Never publish per-tenancy timelines, former occupants, rents, disputes or deposit outcomes for a unit.
+
+Full QA is deferred until the delivery stages are complete. Add coverage for all three profiles, mobile NIF submission, both rental modes, document access and the complete exchange lifecycle.
