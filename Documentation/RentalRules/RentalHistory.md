@@ -1,6 +1,6 @@
 # 2.02 · Rental history source review
 
-Status on 18 December 2026 · initial inventory. No history is published and no payment or incident is included in the score.
+Status on 18 December 2026 · 2.02.4 paused for the [initial payment discrepancy](#2024-initial-payment-discrepancy). No history is published and no payment or incident is included in the score.
 
 [CompareRentalHistory.sql](CompareRentalHistory.sql) reports aggregate counts in a read-only transaction. Run it against each target database before interpreting data. It checks the availability of reconciliation and dispute fields and flags missing evidence in older data. Counts of recorded successes describe source rows only. A complete inventory does not establish that a payment has settled.
 
@@ -46,3 +46,27 @@ The existing arrears calendar and lease-level reminders remain operational. The 
 On a fresh PostgreSQL database, two generated-contract and two management-only fixtures retained activation, initial amounts and timestamps after simulated Stripe delivery and replay. Monthly allocation, arrears and access use separate synthetic tests. The older local schema still has three monthly rows without an identifiable period in the inventory and two leases missing activation evidence. No historical records were changed. Stripe test-mode destination charges remain a separate opt-in check.
 
 Deploy the Leasing migrations RentAllocationEvidence and RentTimingEvidence and the Admin migration VerifiedSuccessEventTime before starting the updated API.
+
+## 2.02.4 Initial payment discrepancy
+
+**Open · 18 December 2026 · local Docker database and Stripe test mode only.** Reconciliation paused before displaying history. No database or Stripe records were changed. No live or staging records were checked.
+
+### Checks completed
+
+Read the older local database in read-only transactions. Of seven rent payment rows recorded as successful, five matched the exact lease IDs and payment references in LeasingSeeder. These account for all three monthly rows without period evidence and both active leases missing the payment activation event. They span both contract paths. Exclude these fixtures from provider comparisons and personal history. Do not invent dates or activation events.
+
+The two other rows were initial payments for active Official leases. Each had a LeaseActivatedAfterPayment entry and a processed payment_intent.succeeded webhook whose stored reference matched the payment. After confirming test mode, we retrieved each PaymentIntent by its exact ID with the latest charge, transfer and application fee expanded. Two independent reads gave the following results. Both intents matched the requested amount, currency, lease, payer and landlord metadata.
+
+| Local evidence | Stripe test-mode observation | Disposition |
+|---|---|---|
+| One successful initial payment with activation | succeeded, full gross received, matching transfer and application fee, no observed refund, reversal or dispute | Amount corroborated. Exact success event time remains unverified. |
+| One successful initial payment with activation | requires_payment_method, zero received, no payment method, latest charge, transfer or collected fee | Exclude the relationship and its payments from verified history pending investigation. Do not infer a tenant default or initiate a replacement charge. |
+
+Stripe returned HTTP 404 for both stored event IDs. The original event contents and why the inconsistent row was activated remain unknown. The evidence describes one historical local discrepancy. It does not establish a defect in the current webhook handler. There was no non-seeded Informal payment available for a provider comparison. The earlier synthetic replay checks remain separate.
+
+### Investigation before resuming
+
+1. In a restricted local session, match the two Official initial payments to their processed webhook references and activation entries. Recheck test mode and identify the zero-received intent. Keep provider IDs and personal details out of shared notes.
+2. Trace the source of the local success, including any simulation or manual action, and check for a different successful intent for the same obligation before deciding whether a data correction is needed.
+3. Reproduce the mismatch on a disposable database. Verify that a success notification for an unpaid intent cannot activate the lease or contribute to verified history, including after replay. Check both contract paths and a genuine success.
+4. Record the outcome, repeat the comparison and finish the outstanding Informal and disputed-payment checks before enabling 2.02.5.
