@@ -59,7 +59,12 @@ public class Payment
     // expira sem pagamento. Mantido pelo DailyMaintenanceJob.
     public DateTime? MarkedLateAt { get; set; }
 
-    // Datas
+    // The attempt start (or verified charge creation) is distinct from callback delivery.
+    public DateTime? InitiatedAt { get; set; }
+    public DateTime? ProviderConfirmedAt { get; set; }
+    public DateTime? WebhookReceivedAt { get; set; }
+
+    // First local success recording for rent. Never use callback latency to infer lateness.
     public DateTime? PaidAt { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }

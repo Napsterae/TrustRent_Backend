@@ -9,5 +9,6 @@ public class WebhookEvent
     public string? Error { get; set; }
     public string? PayloadSummary { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? ProviderCreatedAt { get; set; }
     public DateTime? ProcessedAt { get; set; }
 }

@@ -36,7 +36,7 @@ public interface IStripePaymentService
     Task HandlePaymentRequiresActionAsync(string paymentIntentId);
     Task HandlePaymentProcessingAsync(string paymentIntentId);
     Task HandlePaymentCanceledAsync(string paymentIntentId);
-    Task<string> ReconcileIntentAsync(string intentId);
+    Task<string> ReconcileIntentAsync(string intentId, StripeSuccessTiming? timing = null);
     Task ReconcileChargeAsync(string chargeId);
 
     // Client secret for 3DS

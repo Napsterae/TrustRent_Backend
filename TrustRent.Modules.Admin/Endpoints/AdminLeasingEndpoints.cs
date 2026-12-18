@@ -550,6 +550,7 @@ public static class AdminLeasingEndpoints
                 payment.Status,
                 payment.FailureReason,
                 payment.RetryAttempt,
+                payment.InitiatedAt, payment.ProviderConfirmedAt, payment.WebhookReceivedAt,
                 payment.PaidAt,
                 payment.CreatedAt,
                 payment.UpdatedAt,
@@ -979,7 +980,8 @@ public static class AdminLeasingEndpoints
             {
                 var objectId = webhookEvent.PayloadSummary ?? string.Empty;
 
-                if (!await StripePaymentEvents.DispatchAsync(webhookEvent.EventType, objectId, paymentService, accountService))
+                if (!await StripePaymentEvents.DispatchAsync(webhookEvent.EventType, objectId, paymentService, accountService,
+                    webhookEvent.ProviderCreatedAt, webhookEvent.CreatedAt))
                 {
                     webhookEvent.Status = "failed";
                     webhookEvent.Error = $"Tipo de evento desconhecido: {webhookEvent.EventType}";

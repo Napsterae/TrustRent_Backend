@@ -1034,6 +1034,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<DateTime?>("InitiatedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<decimal>("LandlordAmount")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
@@ -1056,6 +1059,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<decimal>("PlatformFee")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateTime?>("ProviderConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<decimal>("RefundedAmount")
                         .HasPrecision(18, 2)
@@ -1106,6 +1112,9 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<DateTime?>("UpdatedAt")
                         .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("WebhookReceivedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");

@@ -95,7 +95,7 @@ public class ArrearsService : IArrearsService
         var history = increases?.Where(r => r.Applied && r.LeaseId == lease.Id).OrderBy(r => r.EffectiveDate).ToList();
         // Returning collected rent does not by itself establish a new tenant default.
         var settled = monthlyPayments.Where(p => (p.Status is PaymentStatus.Succeeded or PaymentStatus.PartiallyRefunded or PaymentStatus.Refunded)
-            && (p.PaidAt ?? p.CreatedAt).Date <= asOf).ToLookup(RentSchedule.BillingPeriod);
+            && (RentTiming.ReceiptAt(p)?.Date ?? DateTime.MinValue) <= asOf).ToLookup(RentSchedule.BillingPeriod);
 
         var ledger = new ArrearsLedgerDto
         {
@@ -123,7 +123,7 @@ public class ArrearsService : IArrearsService
             // The first subsequent increase records the rate before that increase.
             var rent = history?.FirstOrDefault(r => r.EffectiveDate.Date > dueDate)?.CurrentRent ?? lease.MonthlyRent;
             var expectedPayers = RentSchedule.GetExpectedPayers(lease, rent);
-            var periodSucceeded = settled[periodStart].OrderByDescending(p => p.PaidAt ?? p.CreatedAt).ToList();
+            var periodSucceeded = settled[periodStart].OrderByDescending(RentTiming.ReceiptAt).ToList();
             var outstanding = isSplitConfigured
                 ? expectedPayers.Where(payer => !periodSucceeded.Any(p => p.TenantId == payer.TenantId))
                     .Sum(payer => payer.Amount)
@@ -134,11 +134,11 @@ public class ArrearsService : IArrearsService
             // Art. 1083.º n.º 4 e n.º 6 CC: um período conta como "atraso" quando a tolerância expirou
             // sem pagamento integral — incluindo períodos pagos só depois de a tolerância expirar.
             var graceDeadline = dueDate.AddDays(_graceDays);
-            var paidByGrace = isSplitConfigured
+            var noProvenDelay = isSplitConfigured
                 ? expectedPayers.All(payer => periodSucceeded.Any(p =>
-                    p.TenantId == payer.TenantId && (p.PaidAt ?? p.CreatedAt).Date <= graceDeadline))
-                : periodSucceeded.Any(p => (p.PaidAt ?? p.CreatedAt).Date <= graceDeadline);
-            var isLateEvent = !paidByGrace && asOf > graceDeadline;
+                    p.TenantId == payer.TenantId && !RentTiming.ConfirmedAfter(p, graceDeadline)))
+                : periodSucceeded.Any(p => !RentTiming.ConfirmedAfter(p, graceDeadline));
+            var isLateEvent = !noProvenDelay && asOf > graceDeadline;
 
             // Art. 1041.º n.º 2 CC: pagamento dentro da tolerância extingue a penalidade.
             // Dia 8 após o vencimento ainda extingue; a partir do dia 9 há mora.
@@ -152,7 +152,7 @@ public class ArrearsService : IArrearsService
                 DueDate = dueDate,
                 AmountDue = outstanding,
                 Paid = paid,
-                PaidAt = paid ? latestSucceeded?.PaidAt : null,
+                PaidAt = paid && latestSucceeded != null ? RentTiming.ReceiptAt(latestSucceeded) : null,
                 DaysOverdue = daysOverdue,
                 IsLate = isLate
             });
@@ -187,7 +187,7 @@ public class ArrearsService : IArrearsService
                     Month = month,
                     DueDate = dueDate,
                     GraceDeadline = graceDeadline,
-                    PaidAt = paid ? (latestSucceeded?.PaidAt ?? latestSucceeded?.CreatedAt) : null,
+                    PaidAt = paid && latestSucceeded != null ? RentTiming.ReceiptAt(latestSucceeded) : null,
                     StillUnpaid = !paid
                 });
             }

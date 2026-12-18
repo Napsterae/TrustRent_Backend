@@ -102,6 +102,8 @@ public class ArrearsServiceTests
             LandlordAmount = lease.MonthlyRent,
             Currency = "eur",
             Status = status,
+            InitiatedAt = paidAt,
+            ProviderConfirmedAt = paidAt,
             PaidAt = paidAt,
             CreatedAt = createdAt ?? new DateTime(year, month, lease.StartDate.Day, 6, 0, 0, DateTimeKind.Utc)
         };
@@ -754,6 +756,25 @@ public class ArrearsServiceTests
 
         Assert.Equal(4, ledger.LateEvents12Months);
         Assert.False(ledger.FrequencyResolutionEligible); // 4 atrasos não chega (> 4 exigido)
+    }
+
+    [Theory]
+    [InlineData(9, 9)]
+    [InlineData(9, 16)]
+    [InlineData(null, 16)]
+    [InlineData(16, null)]
+    [InlineData(null, null)]
+    public void CallbackOrProcessingDelayAloneNeverEstablishesLatePayment(int? start, int? confirmation)
+    {
+        using var db = CreateContext();
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1), 1000m);
+        var payment = CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Succeeded, new DateTime(2026, 2, 20));
+        payment.InitiatedAt = start.HasValue ? new DateTime(2026, 2, start.Value) : null;
+        payment.ProviderConfirmedAt = confirmation.HasValue ? new DateTime(2026, 2, confirmation.Value) : null;
+        var ledger = CreateService(db).ComputeLedger(lease, new[] { payment }, new DateTime(2026, 2, 24));
+        Assert.Empty(ledger.LateEvents);
+        Assert.True(Assert.Single(ledger.Periods).Paid);
+        Assert.Equal(payment.ProviderConfirmedAt ?? payment.PaidAt, ledger.Periods.Single().PaidAt);
     }
 
     [Fact]

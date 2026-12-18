@@ -417,7 +417,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                 var monthlyPayments = await _db.Payments
                     .Where(p => p.LeaseId == lease.Id && p.Type == PaymentType.MonthlyRent)
                     .ToListAsync();
-                var paidInTime = monthlyPayments.Where(p => (p.PaidAt ?? p.CreatedAt) <= request.CureDeadline.Value).ToList();
+                var paidInTime = monthlyPayments.Where(p => RentTiming.ReceiptAt(p) <= request.CureDeadline.Value).ToList();
                 var increases = await _db.RentIncreaseRequests.AsNoTracking()
                     .Where(r => r.LeaseId == lease.Id && r.Applied).ToListAsync();
                 var ledger = _arrearsService.ComputeLedger(lease, paidInTime, request.CureDeadline.Value.Date, increases);

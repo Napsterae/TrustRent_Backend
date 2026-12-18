@@ -308,7 +308,7 @@ public partial class StripePaymentService : IStripePaymentService
             if (existingPi.Status != "canceled")
             {
                 ValidateIntent(existingPayment, existingPi);
-                existingPi = await ConfirmPaymentIntentIfNeededAsync(piService, existingPi, paymentMethodId, savedCustomer);
+                existingPi = await ConfirmPaymentIntentIfNeededAsync(piService, existingPayment, existingPi, paymentMethodId, savedCustomer);
                 if (existingPi.Status == "succeeded")
                 {
                     ValidateIntent(existingPayment, existingPi);
@@ -411,7 +411,7 @@ public partial class StripePaymentService : IStripePaymentService
         RentSchedule.SetAllocation(payment, fullLease, fullLease.StartDate);
         _db.Payments.Add(payment);
         await _db.SaveChangesAsync();
-        paymentIntent = await ConfirmPaymentIntentIfNeededAsync(piService, paymentIntent, paymentMethodId, savedCustomer);
+        paymentIntent = await ConfirmPaymentIntentIfNeededAsync(piService, payment, paymentIntent, paymentMethodId, savedCustomer);
         if (paymentIntent.Status == "succeeded")
         {
             ValidateIntent(payment, paymentIntent);
@@ -722,6 +722,7 @@ public partial class StripePaymentService : IStripePaymentService
 
         // Create the PaymentIntent on Stripe with the idempotency key
         PaymentIntent pi;
+        payment.InitiatedAt = DateTime.UtcNow;
         try
         {
             pi = await StripeCreatePaymentIntentAsync(new PaymentIntentCreateOptions
@@ -986,7 +987,8 @@ public partial class StripePaymentService : IStripePaymentService
         var landlordNif = landlord?.Nif;
 
         var receiptNumber = $"REC-{payment.CreatedAt:yyyy}-{payment.Id.ToString()[..8].ToUpper()}";
-        var paymentDate = payment.PaidAt ?? payment.CreatedAt;
+        var paymentDate = RentTiming.ReceiptAt(payment)?.ToString("dd 'de' MMMM 'de' yyyy",
+            System.Globalization.CultureInfo.GetCultureInfo("pt-PT")) ?? "por confirmar";
         var amountText = FormatCurrency(Math.Abs(payment.Amount));
         var paymentTypeLabel = payment.Type switch
         {
@@ -1020,7 +1022,7 @@ public partial class StripePaymentService : IStripePaymentService
                 {
                     col.Spacing(10);
                     col.Item().Text($"Recibo Nº: {receiptNumber}").SemiBold();
-                    col.Item().Text($"Data: {paymentDate:dd 'de' MMMM 'de' yyyy}");
+                    col.Item().Text($"Data: {paymentDate}");
                     col.Item().PaddingVertical(5);
                     col.Item().Text("Senhorio:").SemiBold();
                     col.Item().Text(landlord?.Name ?? "—");
@@ -1096,7 +1098,8 @@ public partial class StripePaymentService : IStripePaymentService
 
         payment.Status = PaymentStatus.Succeeded;
         payment.FailureReason = null;
-        payment.PaidAt = DateTime.UtcNow;
+        payment.MarkedLateAt = null;
+        payment.PaidAt ??= DateTime.UtcNow;
         payment.UpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync();
@@ -1672,6 +1675,7 @@ public partial class StripePaymentService : IStripePaymentService
 
     private async Task<PaymentIntent> ConfirmPaymentIntentIfNeededAsync(
         PaymentIntentService piService,
+        Payment payment,
         PaymentIntent paymentIntent,
         string? paymentMethodId, string? customerId)
     {
@@ -1688,6 +1692,8 @@ public partial class StripePaymentService : IStripePaymentService
             throw new InvalidOperationException("O cliente da cobrança não corresponde à tua conta.");
         try
         {
+            payment.InitiatedAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync();
             return await piService.ConfirmAsync(paymentIntent.Id, new PaymentIntentConfirmOptions
             {
                 PaymentMethod = paymentMethodId, ReturnUrl = BuildFrontendUrl("/dashboard")
@@ -1728,11 +1734,13 @@ public partial class StripePaymentService : IStripePaymentService
         includeFee ? p.PlatformFee : null,
         includeFee ? p.LandlordAmount : null,
         p.RentAmount, p.DepositAmount, p.AdvanceRentAmount,
-        p.Currency, p.Status, p.FailureReason, p.PaidAt, p.CreatedAt,
+        p.Currency, p.Status, p.FailureReason, RentTiming.ReceiptAt(p), p.CreatedAt,
         p.StripePaymentIntentId, p.RetryAttempt, p.UpdatedAt,
         RentSchedule.BillingPeriod(p)?.ToString("yyyy-MM", CultureInfo.InvariantCulture),
         RentDueOn: p.RentDueOn, FirstAdvanceMonth: p.FirstAdvanceMonth, AdvanceMonths: p.AdvanceMonths,
         AmountReceived: p.AmountReceived,
+        InitiatedAt: p.InitiatedAt, ProviderConfirmedAt: p.ProviderConfirmedAt, WebhookReceivedAt: p.WebhookReceivedAt,
+        RecordedAt: p.PaidAt,
         ActivationDiscount: includeFee ? p.ActivationDiscount : null,
         RefundedAmount: p.RefundedAmount, FeeRefunded: includeFee ? p.FeeRefunded : null,
         TransferReversed: includeFee ? p.TransferReversed : null, DisputeStatus: p.DisputeStatus,

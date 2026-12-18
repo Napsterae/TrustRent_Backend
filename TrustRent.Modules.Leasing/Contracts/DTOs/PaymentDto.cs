@@ -36,7 +36,11 @@ public record PaymentDto(
     DateOnly? RentDueOn = null,
     DateOnly? FirstAdvanceMonth = null,
     int? AdvanceMonths = null,
-    decimal? AmountReceived = null
+    decimal? AmountReceived = null,
+    DateTime? InitiatedAt = null,
+    DateTime? ProviderConfirmedAt = null,
+    DateTime? WebhookReceivedAt = null,
+    DateTime? RecordedAt = null
 );
 
 // PlatformFee/LandlordReceives are role-filtered: null for tenant callers,

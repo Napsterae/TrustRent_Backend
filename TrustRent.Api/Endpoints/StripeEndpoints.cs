@@ -439,6 +439,9 @@ public static class StripeEndpoints
         }
 
         entry.PayloadSummary = StripePaymentEvents.Reference(stripeEvent.Data?.Object);
+        if (stripeEvent.Data?.Object is PaymentIntent && stripeEvent.Type == "payment_intent.succeeded"
+            && stripeEvent.Created > DateTime.UnixEpoch && stripeEvent.Created <= entry.CreatedAt)
+            entry.ProviderCreatedAt ??= stripeEvent.Created;
         entry.Status = "processing";
         entry.Error = null;
         try { await adminDb.SaveChangesAsync(); }
@@ -446,7 +449,8 @@ public static class StripeEndpoints
 
         try
         {
-            await StripePaymentEvents.DispatchAsync(entry.EventType, entry.PayloadSummary, paymentService, accountService);
+            await StripePaymentEvents.DispatchAsync(entry.EventType, entry.PayloadSummary, paymentService, accountService,
+                entry.ProviderCreatedAt, entry.CreatedAt);
             entry.Status = "processed";
             entry.ProcessedAt = DateTime.UtcNow;
         }

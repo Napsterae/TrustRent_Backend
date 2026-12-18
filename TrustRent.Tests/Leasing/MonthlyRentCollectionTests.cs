@@ -160,12 +160,14 @@ public class MonthlyRentCollectionTests
         db.Payments.Add(original);
         await db.SaveChangesAsync();
         var charge = service.ChargeResult = Collected(original);
+        charge.Created = DateTime.UtcNow.AddDays(-4);
         charge.Disputed = true;
         var dispute = new Dispute { ChargeId = charge.Id, Amount = 20000, Currency = "eur", Status = "needs_response",
             BalanceTransactions = new() { new BalanceTransaction { Currency = "eur", Net = -21500 } } };
         service.Disputes.Add(dispute);
         var reference = StripePaymentEvents.Reference(dispute);
         await StripePaymentEvents.DispatchAsync("charge.dispute.created", reference, service, _stripeAccountMock.Object);
+        Assert.Equal(charge.Created, original.InitiatedAt);
         Assert.Equal((200m, 215m, true), (original.DisputedAmount, original.DisputeDebits, original.RequiresReconciliation));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.RefundMonthlyRentPaymentAsync(original.Id, 200, original.LandlordId));
@@ -193,6 +195,18 @@ public class MonthlyRentCollectionTests
         intent.AmountReceived = intent.Amount;
         await StripePaymentEvents.DispatchAsync("payment_intent.payment_failed", intent.Id, service, _stripeAccountMock.Object);
         Assert.Equal(PaymentStatus.Succeeded, p.Status);
+        Assert.Null(p.ProviderConfirmedAt);
+        var recorded = p.PaidAt;
+        var received = DateTime.UtcNow;
+        var confirmed = received.AddDays(-12);
+        await StripePaymentEvents.DispatchAsync("payment_intent.succeeded", intent.Id, service,
+            _stripeAccountMock.Object, confirmed, received);
+        await StripePaymentEvents.DispatchAsync("payment_intent.succeeded", intent.Id, service,
+            _stripeAccountMock.Object, confirmed.AddDays(1), received.AddHours(1));
+        Assert.Equal(confirmed, p.ProviderConfirmedAt);
+        Assert.Equal(received, p.WebhookReceivedAt);
+        Assert.Equal(recorded, p.PaidAt);
+        Assert.Null(p.InitiatedAt);
     }
 
     [Fact]
@@ -371,6 +385,10 @@ public class MonthlyRentCollectionTests
         Assert.NotNull(result);
         Assert.Equal(PaymentStatus.Succeeded, result!.Status);
         Assert.NotNull(result.PaidAt);
+        Assert.NotNull(result.InitiatedAt);
+        Assert.True(result.InitiatedAt <= result.RecordedAt);
+        Assert.Null(result.ProviderConfirmedAt);
+        Assert.Null(result.WebhookReceivedAt);
         Assert.Equal(lease.Id, result.LeaseId);
         Assert.Equal(850m, result.Amount);
         Assert.Equal("eur", result.Currency);

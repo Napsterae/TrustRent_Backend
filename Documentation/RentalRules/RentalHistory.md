@@ -23,3 +23,9 @@ Use separate synthetic tenants, an initial collection with advances and deposit,
 ## 2.02.1 · Payment allocation
 
 New rent rows preserve the billing month, contractual due date and, for initial rent, the advance range. RentAmount is the expected rent component. AmountReceived is the gross amount Stripe reported, including any deposit and advances. Null means unverified. Only a matching historical key or matching lease, payer and period metadata can identify a missing month. Leave conflicting or incomplete evidence unresolved. Never allocate a payment using its creation date. Reconcile unresolved receipts before initiating another collection for a potentially covered month.
+
+## 2.02.2 · Timing
+
+InitiatedAt records submission for confirmation or, if absent, creation of the verified successful charge. It cannot be inferred from checkout creation. ProviderConfirmedAt records the signed Stripe success event creation time after checking the current intent. This is evidence of success by that time, not the bank settlement date. WebhookReceivedAt is the first valid delivery of that event. PaidAt on the entity records local success and is exposed as RecordedAt. Receipts and the payment DTO use the earlier known success observation. Retries and operator replays preserve the first evidence.
+
+For a settled month, a late arrival, missing dates or processing that began within grace cannot establish lateness. A late finding requires both initiation and verified success after grace, in chronological order. Unknown timing stays unknown. A cure requires observed success by its deadline.

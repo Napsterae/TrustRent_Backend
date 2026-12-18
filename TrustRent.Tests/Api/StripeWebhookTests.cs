@@ -25,11 +25,12 @@ public class StripeWebhookTests
             ["Stripe:WebhookSecret"] = secret
         }).Build();
         var payments = new Mock<IStripePaymentService>();
-        payments.SetupSequence(p => p.ReconcileIntentAsync("pi_example"))
+        payments.SetupSequence(p => p.ReconcileIntentAsync("pi_example", It.IsAny<StripeSuccessTiming?>()))
             .ThrowsAsync(new InvalidOperationException("Temporary failure")).ReturnsAsync("succeeded");
+        var confirmed = DateTimeOffset.UtcNow.AddDays(-12).ToUnixTimeSeconds();
         var json = JsonSerializer.Serialize(new
         {
-            id = "evt_example", @object = "event", type = "payment_intent.succeeded",
+            created = confirmed, id = "evt_example", @object = "event", type = "payment_intent.succeeded",
             api_version = StripeConfiguration.ApiVersion, request = new { id = "req_example" }, livemode = false,
             data = new { @object = new { id = "pi_example", @object = "payment_intent" } }
         });
@@ -56,6 +57,8 @@ public class StripeWebhookTests
         var entry = Assert.Single(db.WebhookEvents);
         Assert.Equal("processed", entry.Status);
         Assert.Null(entry.Error);
-        payments.Verify(p => p.ReconcileIntentAsync("pi_example"), Times.Exactly(2));
+        var firstReceipt = Assert.Single(db.WebhookEvents).CreatedAt;
+        payments.Verify(p => p.ReconcileIntentAsync("pi_example",
+            new StripeSuccessTiming(DateTimeOffset.FromUnixTimeSeconds(confirmed).UtcDateTime, firstReceipt)), Times.Exactly(2));
     }
 }

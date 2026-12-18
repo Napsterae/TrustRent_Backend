@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Stripe;
+using TrustRent.Modules.Leasing.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Models;
 
 namespace TrustRent.Modules.Leasing.Services;
@@ -7,7 +8,7 @@ namespace TrustRent.Modules.Leasing.Services;
 public partial class StripePaymentService
 {
     // Both delivery and admin replay read the current provider state, never the stale event status.
-    public async Task<string> ReconcileIntentAsync(string intentId)
+    public async Task<string> ReconcileIntentAsync(string intentId, StripeSuccessTiming? timing = null)
     {
         var intent = await StripeGetPaymentIntentAsync(intentId);
         if (intent.Id != intentId) throw new InvalidOperationException("Identificador de pagamento inválido.");
@@ -45,11 +46,14 @@ public partial class StripePaymentService
         switch (intent.Status)
         {
             case "succeeded":
-                if (payment.AmountReceived == null)
+                payment.AmountReceived = intent.AmountReceived / 100m;
+                if (timing != null && payment.ProviderConfirmedAt == null)
                 {
-                    payment.AmountReceived = intent.AmountReceived / 100m;
-                    await _db.SaveChangesAsync();
+                    payment.ProviderConfirmedAt = timing.ConfirmedAt;
+                    payment.WebhookReceivedAt = timing.ReceivedAt;
                 }
+                payment.MarkedLateAt = null;
+                if (_db.Entry(payment).State == EntityState.Modified) await _db.SaveChangesAsync();
                 await HandlePaymentSucceededAsync(intent.Id);
                 if (intent.LatestChargeId != null) await ReconcileChargeAsync(intent.LatestChargeId);
                 break;
@@ -110,6 +114,9 @@ public partial class StripePaymentService
             throw new InvalidOperationException("A transferência ainda não está disponível para conferência.");
 
         var now = DateTime.UtcNow;
+        if (charge.Created > DateTime.UnixEpoch && charge.Created <= now)
+            payment.InitiatedAt ??= charge.Created;
+        payment.AmountReceived = charge.AmountCaptured / 100m;
         payment.StripeTransferId = charge.TransferId;
         payment.TransferReversed = charge.Transfer.AmountReversed / 100m;
         payment.FeeRefunded = (charge.ApplicationFee?.AmountRefunded ?? 0) / 100m;
