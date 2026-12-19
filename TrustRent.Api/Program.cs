@@ -67,6 +67,21 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
+    if (args.Any(arg => arg.StartsWith("--storage-", StringComparison.Ordinal)))
+    {
+        Environment.ExitCode = 1;
+        if (args.Length != 1) throw new ArgumentException("Run one storage operation at a time.");
+        var storageConfig = WebApplication.CreateBuilder().Configuration;
+        try
+        {
+            Environment.ExitCode = await TrustRent.Api.Services.StorageCommand.ExecuteAsync(args[0], storageConfig, CancellationToken.None);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Storage operation failed ({error.GetType().Name}). Check the deployment report.");
+        }
+        return;
+    }
     if (args.Contains("--compare-trust-scores"))
     {
         if (args.Length != 1) throw new ArgumentException("Run the trust comparison separately.");

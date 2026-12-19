@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Leasing.Contracts.Database;
+using TrustRent.Modules.Leasing.Models;
+using TrustRent.Shared.Security;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Microsoft.Extensions.Configuration;
@@ -83,6 +85,49 @@ public class PrivateStorageTests
         var folder = Directory.CreateTempSubdirectory("wk-storage-flow-");
         try { await RentalActivationFlowTests.RunAsync(folder.FullName, true, true, fresh); }
         finally { folder.Delete(true); }
+        await VerifyMigrationAsync(db, fresh);
         Assert.Equal(pdf, await fresh.ReadContractAsync(lease, saved.Locator));
+    }
+
+    private static async Task VerifyMigrationAsync(LeasingDbContext db, DocumentArchive archive)
+    {
+        var folder = Directory.CreateTempSubdirectory("wk-move-");
+        try
+        {
+            var id = Guid.NewGuid();
+            var root = folder.FullName;
+            var original = Directory.CreateDirectory(Path.Combine(root, id.ToString())).FullName + "/original.pdf";
+            var final = Directory.CreateDirectory(Path.Combine(root, "signed", id.ToString())).FullName + "/signed.pdf";
+            var source = "%PDF-before"u8.ToArray();
+            var signed = "%PDF-after"u8.ToArray();
+            var audit = "[]"u8.ToArray();
+            string Hash(byte[] bytes) => Convert.ToBase64String(SHA256.HashData(bytes));
+            await File.WriteAllBytesAsync(original, source);
+            await File.WriteAllBytesAsync(final, source);
+            await File.WriteAllTextAsync(final + ".audit.enc", EncryptionHelperV2.Encrypt("[]"));
+            var lease = new Lease { Id = id, ApplicationId = Guid.NewGuid(), ContractType = "Official",
+                ContractSignedAt = DateTime.UtcNow, ContractFilePath = final, OriginalContractPath = original,
+                SignatureProvider = "Documenso", ContractFileHash = Hash(source) };
+            lease.Signatures.Add(new LeaseSignature { Id = Guid.NewGuid(), LeaseId = id, UserId = Guid.NewGuid(),
+                Signed = true, SignedFilePath = final, SignedFileHash = Hash(signed) });
+            lease.History.Add(new LeaseHistory { Id = Guid.NewGuid(), LeaseId = id, Action = "ProviderSignatureRecorded",
+                EventData = System.Text.Json.JsonSerializer.Serialize(new { AuditSha256 = Hash(audit) }) });
+            db.Leases.Add(lease);
+            await db.SaveChangesAsync();
+            var actions = new StorageMaintenance(db, archive);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => actions.ReconcileAsync(id, root, true, default));
+            Assert.Equal(final, lease.ContractFilePath);
+            await File.WriteAllBytesAsync(final, signed);
+            Assert.Equal("local", await actions.ReconcileAsync(id, root, false, default));
+            Assert.False(await db.Documents.AnyAsync(d => d.ScopeId == id));
+            Assert.Equal("migrated", await actions.ReconcileAsync(id, root, true, default));
+            Assert.Equal(lease.ContractFilePath, lease.Signatures.Single().SignedFilePath);
+            Assert.Equal(signed, await archive.ReadContractAsync(id, lease.ContractFilePath!));
+            Assert.True(File.Exists(original) && File.Exists(final));
+            db.ChangeTracker.Clear();
+            Assert.Equal("archived", await actions.ReconcileAsync(id, root, true, default));
+            Assert.Equal(3, await db.Documents.CountAsync(d => d.ScopeId == id));
+        }
+        finally { folder.Delete(true); }
     }
 }
