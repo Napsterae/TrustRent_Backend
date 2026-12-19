@@ -1551,6 +1551,76 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("TicketComments", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Storage.DocumentDelivery", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ApplicationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CertificateBinding")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("IssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("LockedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTime>("SharedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("SupersededAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ApplicationId", "Purpose")
+                        .IsUnique()
+                        .HasFilter("\"SupersededAt\" IS NULL");
+
+                    b.ToTable("Deliveries", "leasing");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Storage.DocumentReceipt", b =>
+                {
+                    b.Property<Guid>("DeliveryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DownloadRequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("NotifiedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("OpenedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("StatementVersion")
+                        .HasColumnType("text");
+
+                    b.HasKey("DeliveryId", "UserId");
+
+                    b.ToTable("DocumentReceipts", "leasing");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Storage.DocumentRecord", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1757,6 +1827,26 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Navigation("Ticket");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Storage.DocumentDelivery", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Storage.DocumentRecord", "File")
+                        .WithOne()
+                        .HasForeignKey("TrustRent.Modules.Leasing.Storage.DocumentDelivery", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("File");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Storage.DocumentReceipt", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Storage.DocumentDelivery", null)
+                        .WithMany("Receipts")
+                        .HasForeignKey("DeliveryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.Lease", b =>
                 {
                     b.Navigation("Disputes");
@@ -1773,6 +1863,11 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Navigation("Attachments");
 
                     b.Navigation("Comments");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Storage.DocumentDelivery", b =>
+                {
+                    b.Navigation("Receipts");
                 });
 #pragma warning restore 612, 618
         }

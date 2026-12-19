@@ -8,6 +8,8 @@ public class LeasingDbContext : DbContext
 {
     public LeasingDbContext(DbContextOptions<LeasingDbContext> options) : base(options) { }
 
+    public DbSet<DocumentDelivery> Deliveries => Set<DocumentDelivery>();
+    public DbSet<DocumentReceipt> DocumentReceipts => Set<DocumentReceipt>();
     public DbSet<DocumentRecord> Documents => Set<DocumentRecord>();
     public DbSet<Ticket> Tickets { get; set; }
     public DbSet<TicketComment> TicketComments { get; set; }
@@ -33,6 +35,15 @@ public class LeasingDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("leasing");
+        modelBuilder.Entity<DocumentDelivery>(b =>
+        {
+            b.HasOne(d => d.File).WithOne().HasForeignKey<DocumentDelivery>(d => d.Id).OnDelete(DeleteBehavior.Restrict);
+            b.HasMany(d => d.Receipts).WithOne().HasForeignKey(r => r.DeliveryId);
+            b.Property(d => d.Purpose).HasConversion<string>().HasMaxLength(30);
+            b.Property(d => d.SupersededAt).IsConcurrencyToken();
+            b.Property(d => d.LockedAt).IsConcurrencyToken();
+            b.HasIndex(d => new { d.ApplicationId, d.Purpose }).IsUnique().HasFilter("\"SupersededAt\" IS NULL");
+        });
         modelBuilder.Entity<DocumentRecord>(b =>
         {
             b.Property(d => d.State).HasConversion<string>().HasMaxLength(20);

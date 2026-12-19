@@ -1,4 +1,5 @@
 # Run in the same PowerShell session that will start the API or integration tests.
+param([switch]$WithScanner)
 $ErrorActionPreference = 'Stop'
 if ($env:RAILWAY_PROJECT_ID) { throw 'Local development only' }
 $dir = Join-Path $env:LOCALAPPDATA 'WeKaza\LocalStorage'
@@ -27,7 +28,13 @@ foreach ($area in @("Contracts", "Evidence", "Temporary", "Recovery")) {
 }
 $env:Storage__KeyId = 'local1'
 $env:Storage__Keys__local1 = Get-LocalStorageSecret 'local1'
-docker compose -f "$PSScriptRoot\compose.yaml" up -d
+if ($WithScanner) {
+    $env:Documents__ScannerHost = '127.0.0.1'
+    $env:Documents__ScannerPort = '13310'
+    docker compose -f "$PSScriptRoot\compose.yaml" --profile documents up -d
+} else {
+    docker compose -f "$PSScriptRoot\compose.yaml" up -d
+}
 if ($LASTEXITCODE) { throw 'MinIO startup failed' }
 foreach ($port in @(19000,19002)) {
     for ($i = 0; $i -lt 30; $i++) {
