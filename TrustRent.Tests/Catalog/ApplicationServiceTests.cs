@@ -81,6 +81,7 @@ public class ApplicationServiceTests
         var tenantId = Guid.NewGuid();
         var dto = new SubmitApplicationDto
         {
+            ShareProfile = true, // Legacy clients cannot consent to profile access during submission.
             Message = "I'm interested in this property",
             TenantNif = "234567899",
             WantsVisit = true,
@@ -91,6 +92,7 @@ public class ApplicationServiceTests
         var result = await service.SubmitApplicationAsync(property.Id, tenantId, dto);
 
         Assert.NotNull(result);
+        Assert.False((await context.Applications.SingleAsync()).ShareProfile);
         Assert.Equal("Pending", result.Status);
         Assert.Equal(property.Id, result.PropertyId);
 

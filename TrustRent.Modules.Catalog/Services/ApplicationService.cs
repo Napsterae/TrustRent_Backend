@@ -118,7 +118,7 @@ public class ApplicationService : IApplicationService
             TenantId = tenantId,
             TenantNif = tenantNif,
             Message = dto.Message,
-            ShareProfile = true,
+            ShareProfile = false, // Reciprocal access requires separate application grants.
             WantsVisit = dto.WantsVisit,
             DurationMonths = effectiveDurationMonths,
             TenantProposedDates = JsonSerializer.Serialize(dto.SelectedDates),
