@@ -138,8 +138,8 @@ public class UserService : IUserService
             canViewDirectContact ? user.Email : null,
             user.ProfilePictureUrl,
             user.TrustScore,
-            user.IsIdentityVerified,
-            user.IsNoDebtVerified,
+            viewerUserId == userId && user.IsIdentityVerified,
+            viewerUserId == userId && user.IsNoDebtVerified,
             canViewDirectContact && user.IsPhoneNumberVerified ? user.PhoneCountryCode : null,
             canViewDirectContact && user.IsPhoneNumberVerified ? user.PhoneNumber : null
         );

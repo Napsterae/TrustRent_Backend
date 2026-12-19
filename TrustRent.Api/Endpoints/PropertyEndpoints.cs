@@ -703,8 +703,6 @@ public static class PropertyEndpoints
                 {
                     Name = landlord?.Name ?? "Senhorio Desconhecido",
                     Avatar = landlord?.ProfilePictureUrl,
-                    IsVerified = landlord?.IsIdentityVerified ?? false,
-                    IsTransparent = landlord?.IsNoDebtVerified ?? false,
                     TrustScore = landlord?.TrustScore ?? 0,
                     JoinedAt = landlord?.CreatedAt
                 }

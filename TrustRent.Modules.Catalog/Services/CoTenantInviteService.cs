@@ -365,8 +365,6 @@ public class CoTenantInviteService : ICoTenantInviteService
             InviterName = inviterProfile?.Name ?? "Candidato",
             InviterAvatarUrl = inviterProfile?.ProfilePictureUrl,
             InviterTrustScore = inviterProfile?.TrustScore ?? 0,
-            InviterIdentityVerified = inviterProfile?.IsIdentityVerified ?? false,
-            InviterNoDebtVerified = inviterProfile?.IsNoDebtVerified ?? false,
             InviteeEmail = invite.InviteeEmail,
             InviteeEmailMasked = MaskEmail(invite.InviteeEmail),
             InviteeUserId = invite.InviteeUserId,
