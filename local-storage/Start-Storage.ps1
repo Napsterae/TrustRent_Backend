@@ -1,0 +1,43 @@
+# Run in the same PowerShell session that will start the API or integration tests.
+$ErrorActionPreference = 'Stop'
+if ($env:RAILWAY_PROJECT_ID) { throw 'Local development only' }
+$dir = Join-Path $env:LOCALAPPDATA 'WeKaza\LocalStorage'
+$null = New-Item -ItemType Directory -Force -Path $dir
+function Get-LocalStorageSecret([string] $Name) {
+    $file = Join-Path $dir "$Name.xml"
+    if (!(Test-Path -LiteralPath $file)) {
+        $bytes = New-Object byte[] 32
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+        ConvertTo-SecureString ([Convert]::ToBase64String($bytes)) -AsPlainText -Force | Export-Clixml -Path $file -NoClobber
+    }
+    return [System.Net.NetworkCredential]::new('', (Import-Clixml -Path $file)).Password
+}
+$env:Storage__Provider = 'S3'
+$env:Storage__Primary__Endpoint = 'http://127.0.0.1:19000'
+$env:Storage__Primary__AccessKey = 'local-primary'
+$env:Storage__Primary__SecretKey = Get-LocalStorageSecret 'primary'
+$env:Storage__Backup__Endpoint = 'http://127.0.0.1:19002'
+$env:Storage__Backup__AccessKey = 'local-recovery'
+$env:Storage__Backup__SecretKey = Get-LocalStorageSecret 'recovery'
+$env:Storage__Primary__PathStyle = 'true'
+$env:Storage__Backup__PathStyle = 'true'
+$env:Storage__Primary__Region = 'us-east-1'
+$env:Storage__Backup__Region = 'us-east-1'
+$env:Storage__Contracts = 'wk-contracts'
+$env:Storage__Evidence = 'wk-evidence'
+$env:Storage__Temporary = 'wk-temporary'
+$env:Storage__Recovery = 'wk-recovery'
+$env:Storage__KeyId = 'local1'
+$env:Storage__Keys__local1 = Get-LocalStorageSecret 'local1'
+docker compose -f "$PSScriptRoot\compose.yaml" up -d
+if ($LASTEXITCODE) { throw 'MinIO startup failed' }
+foreach ($port in @(19000,19002)) {
+    for ($i = 0; $i -lt 30; $i++) {
+        try {
+            $null = Invoke-WebRequest "http://127.0.0.1:$port/minio/health/ready" -UseBasicParsing -TimeoutSec 2
+            break
+        } catch { if ($i -eq 29) { throw }; Start-Sleep -Seconds 1 }
+    }
+}
+Write-Output 'Local storage servers ready. Run the local storage integration tests to initialise buckets.'
