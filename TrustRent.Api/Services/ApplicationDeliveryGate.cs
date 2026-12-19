@@ -9,12 +9,18 @@ namespace TrustRent.Api.Services;
 public sealed class ApplicationDeliveryGate(AdminDbContext admin, LeasingDbContext db,
     ApplicationDocuments? room = null) : IDeliveryGate
 {
-    public async Task RequireBeforeStartAsync(Guid applicationId, Guid leaseId, CancellationToken ct = default)
+    public Task RequireBeforeActivationAsync(Guid applicationId, Guid leaseId, CancellationToken ct = default) =>
+        RequireAsync(applicationId, leaseId, false, ct);
+
+    public Task RequireBeforeStartAsync(Guid applicationId, Guid leaseId, CancellationToken ct = default) =>
+        RequireAsync(applicationId, leaseId, true, ct);
+
+    private async Task RequireAsync(Guid applicationId, Guid leaseId, bool freeze, CancellationToken ct)
     {
         var policy = await TrustPolicy.LoadAsync(admin);
         if (!policy.ApplicationDocuments && !await db.Deliveries.AnyAsync(d => d.ApplicationId == applicationId, ct))
             return;
         if (room == null) throw new InvalidOperationException("A entrega de documentos está temporariamente indisponível.");
-        await room.RequireAsync(applicationId, leaseId, ct);
+        await room.RequireAsync(applicationId, leaseId, freeze, ct);
     }
 }

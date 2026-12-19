@@ -73,6 +73,15 @@ public partial class StripePaymentService
         var catalog = _catalogAccess ?? throw new InvalidOperationException("Serviço indisponível.");
         var application = await catalog.GetApplicationContextAsync(lease.ApplicationId)
             ?? throw new KeyNotFoundException("Candidatura não encontrada.");
+        if (application.Status != (int)ApplicationStatus.LeaseStartDateConfirmed ||
+            application.Id != lease.ApplicationId || application.PropertyId != lease.PropertyId ||
+            application.LandlordId != actor || application.TenantId != lease.TenantId ||
+            application.ReservedTenantId != lease.TenantId ||
+            (application.SelectedLeaseId.HasValue && application.SelectedLeaseId != lease.Id) ||
+            await _db.Leases.AnyAsync(other => other.PropertyId == lease.PropertyId && other.Id != lease.Id &&
+                other.Status != LeaseStatus.Cancelled && other.Status != LeaseStatus.Expired &&
+                other.Status != LeaseStatus.TerminatedEarly && other.Status != LeaseStatus.ManagementEnded))
+            throw new InvalidOperationException("Confirma a candidatura selecionada e a data de início antes de ativar a gestão.");
         LeaseValidator.ValidateDeclaration(lease, application);
         LeaseValidator.ValidateEnergyCertificate(application.EnergyCertificateNumber, application.EnergyClass,
             application.EnergyCertificateExpiryDate);
@@ -90,6 +99,9 @@ public partial class StripePaymentService
             account = await _stripeAccountService.GetDefaultAccountAsync(actor);
         if (account == null || account.UserId != actor || !account.ChargesEnabled || !account.PayoutsEnabled)
             throw new InvalidOperationException("Configura uma conta de recebimento ativa antes de pagar a ativação.");
+
+        // No service acceptance, payment secret (including a retry) or free activation before delivery.
+        if (_delivery != null) await _delivery.RequireBeforeActivationAsync(lease.ApplicationId, lease.Id);
 
         if (document == null)
         {
@@ -119,6 +131,8 @@ public partial class StripePaymentService
         await _db.Entry(lease).ReloadAsync();
         if (lease.Status != LeaseStatus.AwaitingServiceActivation)
             throw new InvalidOperationException("A ativação já não está pendente.");
+        // An upload or expiry during email delivery invalidates the earlier check.
+        if (_delivery != null) await _delivery.RequireBeforeActivationAsync(lease.ApplicationId, lease.Id);
         if (ServicePricing.Activation(lease) == 0)
         {
             var service = _leaseService ?? throw new InvalidOperationException("Serviço indisponível.");

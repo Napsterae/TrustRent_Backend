@@ -721,6 +721,15 @@ public class ApplicationServiceTests
         Assert.Equal(chosen.TenantId, property.TenantId);
         Assert.Equal(ApplicationStatus.Rejected, other.Status);
         Assert.Equal(ApplicationStatus.LeaseActive, historical.Status);
+        foreach (var action in new[] { "CounterPropose", "Accepted", "Reject" })
+        {
+            foreach (var candidate in new[] { chosen, other })
+                await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateVisitStatusAsync(
+                    candidate.Id, property.LandlordId, new UpdateApplicationVisitDto { Action = action }));
+        }
+        Assert.Equal(ApplicationStatus.Accepted, chosen.Status);
+        Assert.Equal(ApplicationStatus.Rejected, other.Status);
+        Assert.Equal(chosen.TenantId, property.TenantId);
     }
 
     [Fact]

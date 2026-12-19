@@ -124,6 +124,9 @@ public class StripeTestModeTests
 
         catalog.Setup(x => x.GetApplicationContextAsync(lease.ApplicationId)).ReturnsAsync(new ApplicationContext
         {
+            Id = lease.ApplicationId, PropertyId = lease.PropertyId, TenantId = lease.TenantId,
+            LandlordId = lease.LandlordId, ReservedTenantId = lease.TenantId,
+            Status = (int)TrustRent.Shared.Models.ApplicationStatus.LeaseStartDateConfirmed,
             RentDeclarationId = lease.RentDeclarationId, Price = lease.MonthlyRent, HasOfficialContract = false,
             EnergyClass = "B", EnergyCertificateNumber = "SCE-123456", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1)
         });

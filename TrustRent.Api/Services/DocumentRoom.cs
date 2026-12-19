@@ -135,7 +135,9 @@ public sealed partial class ApplicationDocuments
             try
             {
                 await notifications.SendNotificationAsync(row.UserId, "application",
-                    "O senhorio disponibilizou uma nova versão de um documento. Consulta a candidatura.", delivery.ApplicationId);
+                    delivery.Purpose == Purpose.Energy
+                        ? "Abre o certificado energético na candidatura e confirma a receção para o senhorio poder ativar a gestão."
+                        : "O senhorio partilhou um documento do imóvel. Consulta a candidatura.", delivery.ApplicationId);
                 row.NotifiedAt = DateTime.UtcNow;
                 await leases.SaveChangesAsync(ct);
             }
@@ -183,11 +185,14 @@ public sealed partial class ApplicationDocuments
         if (tx != null) await tx.CommitAsync(ct);
     }
 
-    internal async Task RequireAsync(Guid id, Guid leaseId, CancellationToken ct)
+    internal async Task RequireAsync(Guid id, Guid leaseId, bool freeze, CancellationToken ct)
     {
-        await LockAsync(id, ct);
+        if (leases.Database.CurrentTransaction != null) await LockAsync(id, ct);
         var scope = await ResolveAsync(id, ct);
-        var delivery = await Current(id).SingleOrDefaultAsync(d => d.Purpose == Purpose.Energy, ct);
+        var current = Current(id);
+        // Preflight must not cache receipt state or freeze the file before a signing session exists.
+        if (!freeze) current = current.AsNoTracking();
+        var delivery = await current.SingleOrDefaultAsync(d => d.Purpose == Purpose.Energy, ct);
         if (scope == null || scope.LeaseId != leaseId || !scope.Accepting || delivery == null ||
             delivery.File.Audience != scope.Audience || !CurrentCertificate(scope) ||
             delivery.CertificateBinding != scope.EnergyBinding || !TemporaryFiles.Available(delivery.File, DateTime.UtcNow) ||
@@ -196,6 +201,7 @@ public sealed partial class ApplicationDocuments
             throw new RoomConflictException(Missing);
         // Verify that the exact original is still retrievable before issuing the envelope.
         _ = await temporary.ReadAsync(delivery.File, scope.Audience, DateTime.UtcNow, ct);
+        if (!freeze) return;
         delivery.LockedAt = DateTime.UtcNow;
         delivery.LeaseId = leaseId;
     }

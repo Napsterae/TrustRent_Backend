@@ -18,6 +18,8 @@ public interface ICatalogAccessService
 
 public class ApplicationContext
 {
+    public Guid? ReservedTenantId { get; set; }
+    public Guid? SelectedLeaseId { get; set; }
     public Guid? RentDeclarationId { get; set; }
     public Guid Id { get; set; }
     public Guid PropertyId { get; set; }

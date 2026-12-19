@@ -33,5 +33,6 @@ public sealed class DocumentReceipt
 
 public interface IDeliveryGate
 {
+    Task RequireBeforeActivationAsync(Guid applicationId, Guid leaseId, CancellationToken ct = default);
     Task RequireBeforeStartAsync(Guid applicationId, Guid leaseId, CancellationToken ct = default);
 }

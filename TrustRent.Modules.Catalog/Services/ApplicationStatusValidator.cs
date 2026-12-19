@@ -20,8 +20,7 @@ public class ApplicationStatusValidator : IApplicationStatusValidator
         var application = await _context.Applications.FirstOrDefaultAsync(a => a.Id == applicationId);
         if (application == null) return true; // Segurança: Se não encontrar, tranca.
 
-        return application.Status == ApplicationStatus.Rejected || 
-               application.Status == ApplicationStatus.Accepted;
+        return application.Status is ApplicationStatus.Rejected or ApplicationStatus.LeaseActive;
     }
 
     public async Task<(Guid TenantId, Guid LandlordId, Guid? CoTenantUserId)?> GetApplicationParticipantsAsync(Guid applicationId)

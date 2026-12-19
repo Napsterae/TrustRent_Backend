@@ -87,12 +87,15 @@ public class DocumentRoomTests
         }
         Task<Guid> Publish(Guid? old) => room.PublishAsync(app.Id, owner, Purpose.Energy, bytes, old, scanner, default);
         Task Confirm(Guid file, Guid actor) => room.ConfirmAsync(app.Id, file, actor, ApplicationDocuments.StatementVersion, default);
+        Task Preflight() => gate.RequireBeforeActivationAsync(app.Id, lease.Id);
+        await Preflight();
         await Require();
         Assert.Null(await room.DescribeAsync(app.Id, owner, default));
         var policy = new PlatformSetting { Key = TrustPolicy.Key,
             Value = JsonSerializer.Serialize(new TrustPolicy { ApplicationDocuments = true, MaxDocuments = 1 }) };
         admin.PlatformSettings.Add(policy);
         await admin.SaveChangesAsync();
+        await Assert.ThrowsAsync<RoomConflictException>(Preflight);
         await Assert.ThrowsAsync<RoomConflictException>(Require);
         Assert.Null(await room.DescribeAsync(app.Id, Guid.NewGuid(), default));
         await Assert.ThrowsAsync<RoomConflictException>(() =>
@@ -143,6 +146,7 @@ public class DocumentRoomTests
             new { version = ApplicationDocuments.StatementVersion, confirm = false })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync(receiptUrl,
             new { version = ApplicationDocuments.StatementVersion, confirm = true })).StatusCode);
+        await Assert.ThrowsAsync<RoomConflictException>(Preflight);
         await Assert.ThrowsAsync<RoomConflictException>(Require);
         var replacement = await Publish(first);
         await Assert.ThrowsAsync<FileNotFoundException>(() => room.OpenAsync(app.Id, first, tenant, false, default));
@@ -153,12 +157,16 @@ public class DocumentRoomTests
         await Confirm(replacement, second);
         policy.Value = "{}";
         await admin.SaveChangesAsync();
+        await Assert.ThrowsAsync<RoomConflictException>(Preflight);
         await Assert.ThrowsAsync<RoomConflictException>(Require);
         await room.OpenAsync(app.Id, replacement, tenant, false, default);
         await Confirm(replacement, tenant);
         await Confirm(replacement, tenant);
+        await Preflight();
+        Assert.Null((await db.Deliveries.SingleAsync(d => d.Id == replacement)).LockedAt);
         property.EnergyClass = "C";
         await catalog.SaveChangesAsync();
+        await Assert.ThrowsAsync<RoomConflictException>(Preflight);
         await Assert.ThrowsAsync<RoomConflictException>(Require);
         property.EnergyClass = "B";
         await catalog.SaveChangesAsync();

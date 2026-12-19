@@ -11,6 +11,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using TrustRent.Api.Services;
+using TrustRent.Modules.Admin.Contracts.Database;
+using TrustRent.Modules.Admin.Models;
+using TrustRent.Modules.Leasing.Storage;
+using TrustRent.Tests.Api;
 using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Catalog.Contracts.DTOs;
 using TrustRent.Modules.Catalog.Contracts.Interfaces;
@@ -134,6 +138,7 @@ public class RentalActivationFlowTests
         var app = await catalog.Applications.SingleAsync(a => a.Id == submitted.Id);
         // Precondition: accepted co-tenant and approved guest or registered guarantor.
         app.CoTenantUserId = co;
+        app.CoTenantJoinedAt = DateTime.UtcNow;
         app.IsGuarantorRequired = true;
         app.GuarantorRequirementStatus = GuarantorRequirementStatus.Approved;
         app.GuarantorId = guest ? guarantor : Guid.NewGuid();
@@ -144,8 +149,31 @@ public class RentalActivationFlowTests
             GuestAccessToken = Guid.NewGuid().ToString(), InviteStatus = GuarantorInviteStatus.Accepted
         });
         await catalog.SaveChangesAsync();
+        var chat = new ApplicationStatusValidator(catalog);
+        var alternate = await applications.SubmitApplicationAsync(property.Id, Guid.NewGuid(), new SubmitApplicationDto
+        {
+            DurationMonths = 12, TenantNif = "234567899", Message = "Outra candidatura"
+        });
+        Assert.True(property.IsPublic);
+        Assert.False(await chat.IsApplicationChatLockedAsync(app.Id));
+        Assert.False(await chat.IsApplicationChatLockedAsync(alternate.Id));
         await applications.UpdateVisitStatusAsync(app.Id, owner, new UpdateApplicationVisitDto { Action = "Accepted" });
         Assert.False(property.IsPublic);
+        Assert.Equal(ApplicationStatus.Rejected, (await catalog.Applications.FindAsync(alternate.Id))!.Status);
+        Assert.True(await chat.IsApplicationChatLockedAsync(alternate.Id));
+        Assert.False(await chat.IsApplicationChatLockedAsync(app.Id));
+        var temporaryStore = new TemporaryDocumentTests.FakeStore();
+        config["Storage:KeyId"] = "room";
+        config["Storage:Keys:room"] = Convert.ToBase64String(new byte[32]);
+        var roomArchive = new DocumentArchive(leaseOptions.Options, temporaryStore, new DocumentKeys(config));
+        using var admin = new AdminDbContext(new DbContextOptionsBuilder<AdminDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        admin.PlatformSettings.Add(new PlatformSetting { Key = TrustPolicy.Key,
+            Value = JsonSerializer.Serialize(new TrustPolicy { ApplicationDocuments = true }) });
+        await admin.SaveChangesAsync();
+        var room = new ApplicationDocuments(catalog, db, admin, new TemporaryFiles(db, roomArchive, temporaryStore),
+            notifications, NullLogger<ApplicationDocuments>.Instance);
+        var deliveryGate = new ApplicationDeliveryGate(admin, db, room);
         var bridge = new CatalogAccessService(catalog);
         var documents = new ContractGenerationService(config, storage);
         var content = new Mock<ICommunicationContentService>();
@@ -153,7 +181,7 @@ public class RentalActivationFlowTests
             It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new RenderedEmailTemplateContent(
                 "test", "test", "1", "test", "test", null, false, new Dictionary<string, string>()));
         var leases = new LeaseService(db, bridge, notifications, documents,
-            users.Object, content.Object, email, jobs);
+            users.Object, content.Object, email, jobs, delivery: deliveryGate);
         var start = DateTime.UtcNow.Date.AddDays(15);
         var proposal = await leases.InitiateLeaseProcedureAsync(app.Id, tenant, new InitiateLeaseProcedureDto { ProposedStartDate = start });
         var lease = await db.Leases.Include(l => l.Signatures).SingleAsync(l => l.Id == proposal.Id);
@@ -167,7 +195,7 @@ public class RentalActivationFlowTests
         var payments = new TestableStripePaymentService(db, new CatalogLeaseAccessService(db),
             new CatalogLeaseActivationService(db, bridge, notifications), accounts.Object, notifications, config,
             NullLogger<StripePaymentService>.Instance, jobs, emailService: email, userService: users.Object,
-            catalogAccess: bridge, leaseService: leases);
+            catalogAccess: bridge, leaseService: leases, delivery: deliveryGate);
         var intent = new Stripe.PaymentIntent { Id = "pi_" + lease.Id, Currency = "eur" };
         payments.SetCreateFunc((options, _) =>
         {
@@ -177,8 +205,21 @@ public class RentalActivationFlowTests
         });
         payments.SetGetResult(intent);
         var offer = await payments.GetServicePricingAsync(lease.Id, owner);
-        await payments.BeginActivationAsync(lease.Id, owner, offer.Version, offer.OfferHash!,
+        Task Begin() => payments.BeginActivationAsync(lease.Id, owner, offer.Version, offer.OfferHash!,
             official ? 1800 : null, official ? DateOnly.FromDateTime(start.AddMonths(6)) : null);
+        await Assert.ThrowsAsync<RoomConflictException>(Begin);
+        var certificate = await room.PublishAsync(app.Id, owner, Purpose.Energy, ApplicationPdfTests.Pdf(),
+            null, Mock.Of<IApplicationPdfScanner>(), default);
+        foreach (var recipient in new[] { tenant, co })
+        {
+            await room.OpenAsync(app.Id, certificate, recipient, false, default);
+            await Assert.ThrowsAsync<RoomConflictException>(Begin);
+            Assert.Null(lease.ServiceIntentId);
+            Assert.Null(lease.ServiceAcceptedAt);
+            await room.ConfirmAsync(app.Id, certificate, recipient, ApplicationDocuments.StatementVersion, default);
+        }
+        await Begin();
+        Assert.Equal(intent.Id, lease.ServiceIntentId);
         Assert.Equal(LeaseStatus.AwaitingServiceActivation, lease.Status);
         intent.Status = "succeeded";
         await payments.HandlePaymentSucceededAsync(intent.Id);
@@ -205,7 +246,7 @@ public class RentalActivationFlowTests
             await job.GenerateContractAsync(lease.Id);
             var signing = new SigningProviderService(provider, db, bridge, documents,
                 new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance, config), users.Object,
-                config, NullLogger<SigningProviderService>.Instance);
+                config, NullLogger<SigningProviderService>.Instance, delivery: deliveryGate);
             var receiver = WebApplication.CreateSlimBuilder();
             receiver.Logging.ClearProviders();
             receiver.WebHost.UseUrls("http://127.0.0.1:15482");
@@ -298,7 +339,7 @@ public class RentalActivationFlowTests
             await job.GenerateContractAsync(lease.Id);
             var signing = new SigningProviderService(provider, db, bridge, documents,
                 new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance), users.Object,
-                config, NullLogger<SigningProviderService>.Instance);
+                config, NullLogger<SigningProviderService>.Instance, delivery: deliveryGate);
             var callbackPort = int.Parse(Environment.GetEnvironmentVariable("WEKAZA_SIGNING_TEST_CALLBACK_PORT") ?? "15481");
             if (callbackPort is < 1024 or > 65535) throw new InvalidOperationException("Invalid local signing receiver port.");
             var receiver = WebApplication.CreateSlimBuilder();
@@ -384,7 +425,7 @@ public class RentalActivationFlowTests
             provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(export);
             var signing = new SigningProviderService(provider.Object, db, bridge, documents,
                 new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance), users.Object,
-                config, NullLogger<SigningProviderService>.Instance, storage);
+                config, NullLogger<SigningProviderService>.Instance, storage, deliveryGate);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.InitiateEmbeddedSigningAsync(lease.Id, tenant, Accept(lease)));
             foreach (var id in people)
             {

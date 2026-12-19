@@ -41,6 +41,8 @@ public class CatalogAccessService : ICatalogAccessService
                 TenantNif = a.TenantNif,
                 DurationMonths = a.DurationMonths,
                 Status = (int)a.Status,
+                ReservedTenantId = a.Property!.TenantId,
+                SelectedLeaseId = a.LeaseId,
                 LandlordId = a.Property!.LandlordId,
                 RentDeclarationId = a.Property.IsBlocked || a.Property.ModerationStatus == "flagged" || a.Property.ModerationStatus == "rejected"
                     ? null : a.Property.RentDeclarationId,

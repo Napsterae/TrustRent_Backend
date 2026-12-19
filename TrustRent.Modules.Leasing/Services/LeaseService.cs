@@ -183,8 +183,17 @@ public class LeaseService : ILeaseService
             Message = $"Procedimento de arrendamento iniciado. Data proposta: {dto.ProposedStartDate:dd/MM/yyyy}, Duração: {durationLabel}."
         });
 
+        // Two tabs may propose a date on the same accepted application at the same time.
+        await using var creation = _context.Database.IsNpgsql() && _context.Database.CurrentTransaction == null
+            ? await _context.Database.BeginTransactionAsync() : null;
+        if (_context.Database.IsNpgsql())
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(21202, {BitConverter.ToInt32(applicationId.ToByteArray())})");
+        if (await _context.Leases.AnyAsync(l => l.ApplicationId == applicationId && l.Status != LeaseStatus.Cancelled))
+            throw new InvalidOperationException("O processo de arrendamento já começou. Atualiza a candidatura.");
         _context.Leases.Add(lease);
         await _context.SaveChangesAsync();
+        if (creation != null) await creation.CommitAsync();
 
         // Update application status via cross-module access
         await _catalogAccess.UpdateApplicationStatusAsync(applicationId, (int)ApplicationStatus.LeaseStartDateProposed, userId,
