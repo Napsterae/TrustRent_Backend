@@ -11,6 +11,8 @@ public class CatalogDbContext : DbContext
 {
     public CatalogDbContext(DbContextOptions<CatalogDbContext> options) : base(options) { }
 
+    public DbSet<TrustExchange> TrustExchanges => Set<TrustExchange>();
+    public DbSet<TrustExchangeEvent> TrustExchangeEvents => Set<TrustExchangeEvent>();
     public DbSet<PropertyRentDeclaration> RentDeclarations => Set<PropertyRentDeclaration>();
     public DbSet<Property> Properties { get; set; }
     public DbSet<PropertyImage> PropertyImages { get; set; }
@@ -38,6 +40,18 @@ public class CatalogDbContext : DbContext
         // These are no-ops on InMemory/test providers.
         modelBuilder.HasPostgresExtension("pg_trgm");
         modelBuilder.HasPostgresExtension("unaccent");
+
+        modelBuilder.Entity<TrustExchange>(b =>
+        {
+            b.HasKey(e => new { e.ApplicationId, e.CoTenant });
+            b.Property(e => e.Version).IsConcurrencyToken();
+            b.HasOne<Application>().WithMany().HasForeignKey(e => e.ApplicationId).OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<TrustExchangeEvent>(b =>
+        {
+            b.HasIndex(e => new { e.ApplicationId, e.CoTenant, e.RecordedAt });
+            b.HasOne<Application>().WithMany().HasForeignKey(e => e.ApplicationId).OnDelete(DeleteBehavior.Cascade);
+        });
 
         modelBuilder.Entity<PropertyRentDeclaration>()
             .HasIndex(d => new { d.PropertyId, d.SubmittedAt });

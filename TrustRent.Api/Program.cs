@@ -199,6 +199,7 @@ builder.Services.AddScoped<IPhoneLoginCodeService, PhoneLoginCodeService>();
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<TrustScoreService>();
 builder.Services.AddScoped<TrustRent.Api.Services.TrustProfileService>();
+builder.Services.AddScoped<TrustRent.Api.Services.TrustExchangeService>();
 builder.Services.AddScoped<ITrustScoreService>(sp => sp.GetRequiredService<TrustScoreService>());
 builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.SectionName));
 builder.Services.AddSingleton<IModelStateStore, FileModelStateStore>();

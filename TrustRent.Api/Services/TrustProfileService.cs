@@ -31,7 +31,7 @@ public sealed record PropertyChecks(bool Ownership, bool TaxRecordSupplied, bool
 // Aggregate only. Never return counterparty, property, payment or review identifiers.
 public sealed class TrustProfileService(IdentityDbContext identity, LeasingDbContext db, IConfiguration configuration)
 {
-    public async Task<TrustSummary?> BuildAsync(Guid subject, bool landlord, TrustPolicy policy, DateTime now)
+    public async Task<TrustSummary?> BuildAsync(Guid subject, bool landlord, TrustPolicy policy, DateTime now, DateTime? verificationTime = null)
     {
         if (!policy.PrivateProfiles || subject == Guid.Empty) return null;
         var person = await identity.Users.AsNoTracking().Where(u => u.Id == subject && !u.IsSuspended && u.AnonymizedAt == null)
@@ -117,9 +117,10 @@ public sealed class TrustProfileService(IdentityDbContext identity, LeasingDbCon
         var rents = landlord || !policy.ShowPunctuality || timing.Count < policy.MinimumRentMonths ? null :
             new RentRecord(timing.Count, timing.Count(x => x == RentPunctuality.WithinGrace),
                 timing.Count(x => x == RentPunctuality.AfterGrace), timing.Count(x => x == RentPunctuality.Unknown));
+        var validity = (verificationTime ?? now).Date;
         return new(landlord ? "landlord" : "tenant", person.CreatedAt.Year,
-            person.IsIdentityVerified && person.IdentityExpiryDate >= now.Date, person.IsPhoneNumberVerified,
-            person.IsAddressVerified, landlord ? null : person.IsNoDebtVerified && person.NoDebtExpiryDate >= now.Date,
+            person.IsIdentityVerified && person.IdentityExpiryDate >= validity, person.IsPhoneNumberVerified,
+            person.IsAddressVerified, landlord ? null : person.IsNoDebtVerified && person.NoDebtExpiryDate >= validity,
             included.Count, completed, days, rents, reviews);
     }
 

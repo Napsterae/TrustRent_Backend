@@ -334,6 +334,7 @@ namespace TrustRent.Modules.Catalog.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<int>("Status")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<Guid>("TenantId")
@@ -822,6 +823,7 @@ namespace TrustRent.Modules.Catalog.Migrations
                         .HasColumnType("text");
 
                     b.Property<Guid?>("TenantId")
+                        .IsConcurrencyToken()
                         .HasColumnType("uuid");
 
                     b.Property<string>("Title")
@@ -1193,6 +1195,74 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.ToTable("Typologies", "catalog");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.TrustExchange", b =>
+                {
+                    b.Property<Guid>("ApplicationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("CoTenant")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ApplicantGrant")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("OwnerGrant")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Participants")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("RequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ApplicationId", "CoTenant");
+
+                    b.ToTable("TrustExchanges", "catalog");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.TrustExchangeEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ApplicationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("ByOwner")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CoTenant")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Digest")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ApplicationId", "CoTenant", "RecordedAt");
+
+                    b.ToTable("TrustExchangeEvents", "catalog");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Catalog.Models.Application", b =>
                 {
                     b.HasOne("TrustRent.Modules.Catalog.Models.ReferenceData.SalaryRange", "CoTenantIncomeRange")
@@ -1313,6 +1383,24 @@ namespace TrustRent.Modules.Catalog.Migrations
                         .IsRequired();
 
                     b.Navigation("Municipality");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.TrustExchange", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Catalog.Models.Application", null)
+                        .WithMany()
+                        .HasForeignKey("ApplicationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.TrustExchangeEvent", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Catalog.Models.Application", null)
+                        .WithMany()
+                        .HasForeignKey("ApplicationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Catalog.Models.Application", b =>
