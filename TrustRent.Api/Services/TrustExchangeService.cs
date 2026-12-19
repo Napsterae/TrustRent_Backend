@@ -21,7 +21,7 @@ public sealed class TrustExchangeService(CatalogDbContext db, AdminDbContext adm
     private static string Digest(object data) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(data))));
 
-    public async Task<ExchangeView?> HandleAsync(Guid id, Guid actor, bool coTenant, ExchangeCommand? command, DateTime now)
+    public async Task<ExchangeView?> HandleAsync(Guid id, Guid actor, bool coTenant, ExchangeCommand? command, DateTime now, bool statusOnly = false)
     {
         if (actor == Guid.Empty) return null;
         var app = await db.Applications.AsNoTracking().Include(a => a.Property).SingleOrDefaultAsync(a => a.Id == id);
@@ -54,6 +54,11 @@ public sealed class TrustExchangeService(CatalogDbContext db, AdminDbContext adm
             return exchange != null && command == null
                 ? new("paused", null, null, null, exchange.ExpiresAt, 0) : null;
 
+        if (statusOnly && command == null)
+        {
+            var invited = exchange != null && (byOwner ? exchange.OwnerGrant : exchange.ApplicantGrant) == null;
+            return new(invited ? "invited" : "enabled", null, null, null, null, 0);
+        }
         var asOf = exchange?.RequestedAt ?? now;
         var mine = await profiles.BuildAsync(actor, byOwner, policy, asOf, now);
         if (mine == null) return null;

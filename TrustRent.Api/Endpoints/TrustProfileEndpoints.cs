@@ -25,9 +25,11 @@ public static class TrustProfileEndpoints
             if (role is not ("landlord" or "tenant") || !Guid.TryParse(ctx.User.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
                 return Results.NotFound();
             var policy = await TrustPolicy.LoadAsync(admin);
+            if (ctx.Request.Query["statusOnly"] == "true")
+                return policy.PrivateProfiles ? Results.Ok(new { state = "private" }) : Results.NoContent();
             var now = DateTime.UtcNow;
             var summary = await profiles.BuildAsync(id, role == "landlord", policy, now);
-            return summary == null ? Results.NotFound() : Results.Ok(new { summary, asOf = now });
+            return summary == null ? Results.NoContent() : Results.Ok(new { summary, asOf = now });
         });
     }
 
@@ -38,8 +40,9 @@ public static class TrustProfileEndpoints
             !Guid.TryParse(ctx.User.FindFirstValue(ClaimTypes.NameIdentifier), out var actor)) return Results.NotFound();
         try
         {
-            var result = await exchanges.HandleAsync(id, actor, seat == "coTenant", command, DateTime.UtcNow);
-            if (result == null) return Results.NotFound();
+            var result = await exchanges.HandleAsync(id, actor, seat == "coTenant", command, DateTime.UtcNow,
+                command == null && ctx.Request.Query["statusOnly"] == "true");
+            if (result == null) return command == null ? Results.NoContent() : Results.NotFound();
             return Results.Ok(result);
         }
         catch (DbUpdateException)

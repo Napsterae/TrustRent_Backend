@@ -63,6 +63,10 @@ public class TrustExchangeTests
         Assert.Null(request.Shared);
         Assert.Null(await Act(tenant, "view", request.Token));
         Assert.Equal("available", (await Act(owner, second: true))!.State);
+        var status = await service.HandleAsync(app.Id, owner, false, null, now, statusOnly: true);
+        Assert.Equal("invited", status!.State);
+        Assert.Null(status.Preview);
+        Assert.Null(status.Token);
         var invitation = await Act(owner);
         Assert.Equal("invited", invitation!.State);
         Assert.Null(invitation.Shared);
