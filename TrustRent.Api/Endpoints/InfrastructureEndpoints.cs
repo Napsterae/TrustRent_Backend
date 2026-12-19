@@ -188,7 +188,7 @@ public static class InfrastructureEndpoints
     private static HealthCheckResult CheckStorage(IConfiguration configuration, IWebHostEnvironment environment)
     {
         var configuredPath = configuration["Storage:ContractPath"];
-        var usingFallbackPath = string.IsNullOrWhiteSpace(configuredPath);
+        var usingFallbackPath = string.IsNullOrWhiteSpace(configuredPath) || !Path.IsPathFullyQualified(configuredPath);
         var effectivePath = configuredPath ?? "./storage/leases";
         var fullPath = Path.GetFullPath(effectivePath);
 
@@ -206,22 +206,18 @@ public static class InfrastructureEndpoints
                     "storage",
                     "degraded",
                     "Storage path is writable but still using the local fallback path. Configure Storage__ContractPath for Railway volume storage.",
-                    new { path = fullPath, persistenceMode = "local-fallback" });
+                    new { persistenceMode = "local-fallback" });
             }
 
             return new HealthCheckResult(
                 "storage",
                 "healthy",
                 "Storage path is writable.",
-                new { path = fullPath, persistenceMode = usingFallbackPath ? "local-default" : "configured" });
+                new { persistenceMode = usingFallbackPath ? "local-default" : "configured" });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return new HealthCheckResult(
-                "storage",
-                "unhealthy",
-                ex.Message,
-                new { path = fullPath });
+            return new HealthCheckResult("storage", "unhealthy", "Storage is not writable.");
         }
     }
 

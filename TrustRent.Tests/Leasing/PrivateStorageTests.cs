@@ -13,6 +13,25 @@ namespace TrustRent.Tests.Leasing;
 public class PrivateStorageTests
 {
     [Fact]
+    public void RailwayRefusesEphemeralStorageEvenForAnAbsolutePath()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["RAILWAY_PROJECT_ID"] = "test";
+        var dir = Directory.CreateTempSubdirectory("wk-volume-");
+        try
+        {
+            config["Storage:ContractPath"] = dir.FullName;
+            Assert.Throws<InvalidOperationException>(() => RailwayStorage.RequireMountedDirectory(config));
+            config["RAILWAY_VOLUME_MOUNT_PATH"] = dir.FullName;
+            config["Storage:ContractPath"] = dir.FullName + "-other";
+            Assert.Throws<InvalidOperationException>(() => RailwayStorage.RequireMountedDirectory(config));
+            config["Storage:ContractPath"] = Path.Combine(dir.FullName, "private");
+            RailwayStorage.RequireMountedDirectory(config);
+        }
+        finally { dir.Delete(); }
+    }
+
+    [Fact]
     public void KeyRotationBindsEachCopyToItsRecord()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection().Build();

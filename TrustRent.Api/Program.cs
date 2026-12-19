@@ -631,9 +631,8 @@ IpHashHelper.Initialize(builder.Configuration);
 // Without this, QuestPDF calls Environment.Exit(1) and kills the process silently.
 QuestPDF.Settings.License = QuestPDF.Infrastructure.LicenseType.Community;
 
-if (!migrateOnly && documentProvider == "Local" && builder.Configuration["RAILWAY_PROJECT_ID"] != null &&
-    !Path.IsPathFullyQualified(builder.Configuration["Storage:ContractPath"] ?? ""))
-    throw new InvalidOperationException("Configure S3 or an absolute persistent volume path on Railway.");
+if (!migrateOnly && documentProvider == "Local")
+    RailwayStorage.RequireMountedDirectory(builder.Configuration);
 if (!migrateOnly && documentProvider == "S3")
 {
     app.Services.GetRequiredService<DocumentKeys>().Check();
