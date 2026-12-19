@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+using TrustRent.Modules.Leasing.Contracts.Database;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Microsoft.Extensions.Configuration;
@@ -52,5 +54,30 @@ public class PrivateStorageTests
         Assert.Equal(encrypted, await store.GetAsync(Container.Temporary, id, default));
         await store.DeleteTemporaryAsync(id, default);
         await Assert.ThrowsAsync<NoSuchKeyException>(() => store.GetAsync(Container.Temporary, id, default));
+
+        var connection = Environment.GetEnvironmentVariable("WK_STORAGE_DB");
+        if (connection == null) return;
+        var target = new Npgsql.NpgsqlConnectionStringBuilder(connection);
+        Assert.Equal("localhost", target.Host);
+        Assert.StartsWith("wk_storage_", target.Database);
+        var options = new DbContextOptionsBuilder<LeasingDbContext>().UseNpgsql(connection).Options;
+        await using var db = new LeasingDbContext(options);
+        await db.Database.MigrateAsync();
+        var archive = new DocumentArchive(options, store, new DocumentKeys(cfg));
+        var lease = Guid.NewGuid();
+        var pdf = "%PDF-synthetic-stage-1"u8.ToArray();
+        var saved = await archive.SaveAsync(lease, Purpose.Signed, pdf);
+        var audit = await archive.SaveAsync(lease, Purpose.SigningAudit, "[]"u8.ToArray(), saved.Id);
+        await Assert.ThrowsAsync<FileNotFoundException>(() => archive.ReadContractAsync(lease, audit.Locator));
+        await Assert.ThrowsAsync<FileNotFoundException>(() => archive.ReadContractAsync(Guid.NewGuid(), saved.Locator));
+        using var freshStore = new S3PrivateObjects(cfg);
+        var fresh = new DocumentArchive(options, freshStore, new DocumentKeys(cfg));
+        Assert.Equal(pdf, await fresh.ReadContractAsync(lease, saved.Locator));
+        await fresh.VerifyAsync(audit.Id);
+        await store.PutAsync(Container.Contracts, saved.Id, encrypted, default);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => fresh.VerifyAsync(saved.Id));
+        Assert.NotNull((await db.Documents.AsNoTracking().SingleAsync(d => d.Id == saved.Id)).FailedAt);
+        await fresh.VerifyAsync(saved.Id, restore: true);
+        Assert.Equal(pdf, await fresh.ReadContractAsync(lease, saved.Locator));
     }
 }

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Storage;
 
 namespace TrustRent.Modules.Leasing.Contracts.Database;
 
@@ -7,6 +8,7 @@ public class LeasingDbContext : DbContext
 {
     public LeasingDbContext(DbContextOptions<LeasingDbContext> options) : base(options) { }
 
+    public DbSet<DocumentRecord> Documents => Set<DocumentRecord>();
     public DbSet<Ticket> Tickets { get; set; }
     public DbSet<TicketComment> TicketComments { get; set; }
     public DbSet<TicketAttachment> TicketAttachments { get; set; }
@@ -31,6 +33,14 @@ public class LeasingDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("leasing");
+        modelBuilder.Entity<DocumentRecord>(b =>
+        {
+            b.Property(d => d.State).HasConversion<string>().HasMaxLength(20);
+            b.Property(d => d.Purpose).HasConversion<string>().HasMaxLength(30);
+            b.Property(d => d.KeyId).HasMaxLength(48);
+            b.Property(d => d.Digest).HasMaxLength(64);
+            b.HasIndex(d => d.RelatedId);
+        });
         modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.Id).ValueGeneratedNever();
         modelBuilder.Entity<AdvanceRentPolicy>().HasData(new AdvanceRentPolicy());
 
