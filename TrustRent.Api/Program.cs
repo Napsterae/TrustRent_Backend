@@ -946,7 +946,7 @@ app.Run();
 }
 catch (Exception ex)
 {
-    if (args.Contains("--compare-trust-scores")) Environment.ExitCode = 1;
+    Environment.ExitCode = 1;
     Log.Fatal(ex, "Application terminated unexpectedly");
 }
 finally

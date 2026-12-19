@@ -93,6 +93,29 @@ public class TemporaryDocumentTests
     }
 
     [Fact]
+    public async Task MissingRecoveryPreventsPublicationAndRecordsAFailure()
+    {
+        var options = Options<LeasingDbContext>();
+        var objects = new FakeStore { FailRecovery = true };
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        config["Storage:KeyId"] = "primary";
+        config["Storage:Keys:primary"] = Convert.ToBase64String(new byte[32]);
+        var archive = new DocumentArchive(options, objects, new DocumentKeys(config));
+        var lease = Guid.NewGuid();
+        await Assert.ThrowsAsync<IOException>(() => archive.SaveAsync(lease, Purpose.Original, "%PDF-test"u8.ToArray()));
+        await using var db = new LeasingDbContext(options);
+        var record = await db.Documents.SingleAsync();
+        Assert.Equal(DocumentState.Failed, record.State);
+        Assert.NotNull(record.FailedAt);
+        Assert.Null(record.VerifiedAt);
+        await Assert.ThrowsAsync<FileNotFoundException>(() => archive.ReadContractAsync(lease, record.Locator));
+        objects.FailRecovery = false;
+        var retry = await archive.SaveAsync(lease, Purpose.Original, "%PDF-test"u8.ToArray());
+        Assert.NotEqual(record.Id, retry.Id);
+        Assert.Equal(DocumentState.Ready, retry.State);
+    }
+
+    [Fact]
     public void ExpiryNeverReopensAndDurableDocumentsAreExcluded()
     {
         var now = DateTime.UtcNow;
@@ -110,9 +133,11 @@ public class TemporaryDocumentTests
     {
         public readonly Dictionary<(Container, Guid), byte[]> Data = new();
         public bool FailDeletion;
+        public bool FailRecovery;
         public Task CheckAsync(CancellationToken ct) => Task.CompletedTask;
         public Task PutAsync(Container area, Guid id, byte[] bytes, CancellationToken ct)
         {
+            if (area == Container.Recovery && FailRecovery) throw new IOException();
             Data.Add((area, id), bytes);
             return Task.CompletedTask;
         }
