@@ -34,3 +34,7 @@ Collect structured ratings separately from reviews of people. Cover condition, l
 Use a verified unit identity across relisting, recheck title on transfer and never transfer a previous owner's reputation. Record major renovations to contextualise older ratings. Keep aggregates disabled until counsel and a re-identification assessment approve publication. Evaluate completed rentals, typical duration and property ratings using at least five independent completed relationships as a proposed test threshold only. Test small groups, linked occupants and changes between successive releases. Never publish per-tenancy timelines, former occupants, rents, disputes or deposit outcomes for a unit.
 
 Full QA is deferred until the delivery stages are complete. Add coverage for all three profiles, mobile NIF submission, both rental modes, document access and the complete exchange lifecycle.
+
+## 2.02.7.1 · Temporary application documents
+
+The [storage inventory and delivery criteria](DocumentStorage.md) cover the temporary room, durable annexes, separate receipt evidence, notification and deletion schedules, and Backoffice controls. A manual download is optional. Opening the document and confirming receipt are proposed safeguards for the energy certificate. Keep the delivery mechanism independent of personal profile exchange.
