@@ -91,10 +91,10 @@ The full QA run is deferred until the delivery stages are complete. Add isolated
 
 ### 2.02.5 · Audience decision
 
-The web application payload in PropertyApplication/index.jsx and the mobile payload in services/workflowService.js both set ShareProfile to true. SubmitApplicationDto accepts the flag, but ApplicationService sets it to true regardless of input. The mobile notice refers to sharing a profile. No separate applicant choice for payment history is recorded. Do not interpret existing profile flags as permission to disclose rental history. This is a design gap before release. No current disclosure of the new history was observed.
+On 19 December 2026 the web and mobile applications stopped sending ShareProfile. New applications store false even when older clients send true. Earlier flags were populated automatically and cannot authorise release. The [implementation record](TrustProfiles.md) describes the separate reciprocal grants and remaining rollout conditions.
 
 The [approved scope](TrustProfiles.md) uses private profiles and a separate, optional reciprocal exchange per application. Show each party their exact summary before sharing. Require both grants before either party can see the other profile. End access on withdrawal, rejection or closure. Never expose raw payments, counterparties, addresses or another person's share. Test opt-out and revocation, stale or purged applications, co-applicant independence and direct API requests. Do not change trust scores.
 
 ### Mobile application parity
 
-ApplicationScreen calls submitApplication without a tenant NIF and workflowService omits TenantNif. ApplicationService rejects a missing NIF before saving. This is a source-level mismatch. Verify missing, invalid and valid submissions on mobile when updating the application flow. No live application was submitted.
+On 19 December 2026 mobile added NIF validation and submission plus version-bound acceptance of the current platform terms. The earlier information-only text did not satisfy the server gate. Android and iOS component tests exercise a version conflict and renewed approval. No live application was submitted. Test the separate mobile landlord publication flow before enabling it.

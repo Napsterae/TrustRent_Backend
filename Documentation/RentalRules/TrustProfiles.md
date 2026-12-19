@@ -1,6 +1,24 @@
 # Trust Profiles · Phase 2 delivery criteria
 
-Scope accepted on 18 December 2026. Planned work only. Keep sharing disabled until the access and legal checks pass. The [payment evidence record](RentalHistory.md) tracks reconciliation separately.
+Scope accepted on 18 December 2026. First implementation on 19 December 2026. Keep sharing disabled until the access and legal checks pass. The [payment evidence record](RentalHistory.md) tracks reconciliation separately.
+
+## First implementation · 19 December 2026
+
+| Area | Available in code | Still required before rollout |
+|---|---|---|
+| Tenant and landlord | Private dashboard on web and mobile. Role-specific verified relationships, completed tenancies, non-overlapping managed days and published lease review count and mean. Only the tenant can contribute attributable monthly collection statistics to their profile. | Review source and freshness labels, dated review history, evidence correction and support routes, then reconcile both payment paths. Account settings currently covers account corrections only. |
+| Property | Public passport with title verification, declared tax and registry references, use licence or declared exemption, reported energy reference and expiry. The energy class remains visible independently. | Portal SCE, original delivery and structured property reviews. No former-occupant details or historical aggregates are released. |
+| Exchange | Dashboard summaries stay private. Each eligible application has an optional exchange with the principal applicant and a separate one with a joined co-applicant. Both directions require approval. | Exercise owner and co-applicant changes, simultaneous actions against PostgreSQL, expiry, retention, access exports, audit access restrictions, suspension and sign-out on shared devices. |
+| Backoffice | Settings → Confiança e documentos. Edit permission, reason, validated ranges and audit. Configure private views, each verification indicator, reviews, punctuality, minimum payment sample, property indicators, exchange availability and lifetime. | The document and property aggregate controls save future policy only. No upload, deletion or statistics publication is triggered. |
+| Application | Web and mobile have stopped sending the legacy ShareProfile flag. The API ignores legacy opt-in values. Mobile validates and sends the applicant NIF and accepts the current terms version separately. | Verify mobile production submission, updated terms, both invitation roles and the separate property publication terms gate. |
+
+### Deployment and evidence
+
+1. Deploy the Catalog migration `20261219002124_ReciprocalProfileExchange` before using the endpoints. Keep exchange off by default. Existing applications and old flags confer no permission. No user database was migrated in this step.
+2. Authenticated `GET /api/trust/me/{role}` accepts tenant or landlord. Use `GET /api/trust/applications/{id}/{seat}` with tenant or coTenant. The statusOnly option checks panel availability without loading a profile. No shared summary is returned by GET. Responses use private, no-store. Clients drop summaries on hide, navigation away or timeout. Already viewed information cannot be recalled.
+3. POST to the application endpoint to request, accept, view, decline or withdraw. Access is bound to the two parties, displayed facts and application. A request reserves one exchange for that pair. The initial lifetime defaults to 14 days. The configuration applies to new requests. A changed summary blocks access. Both directions close on refusal or withdrawal. Rejection, lease creation, expiry or purge prevent further reads. Pausing exchange blocks reads and still allows withdrawal.
+4. Events record role, action, time and summary digests where applicable. Expiry is enforced from the deadline. Notifications are best effort. Rejected applicant retention removes events and grants. Define event disposal for other outcomes, a delivery retry policy, and export or correction handling before enablement. Existing published reputation and authorised operational contact data remain separate from this exchange.
+5. The public listing and third-party profile and invitation paths previously indicated personal document checks. These indicators were removed or suppressed. Confirm all legacy clients handle missing checks neutrally. Verify neither the public score nor other published data discloses individual checks by inference.
 
 ## Energy certificate release issue
 
@@ -14,7 +32,7 @@ For covered Portuguese rentals, distinguish the obligations in [Decree-Law 101-D
 | Final agreement | The owner must deliver the original before conclusion. Prefer the [official digital PDF](https://www.sce.pt/certificacao-energetica-de-edificios/consumidores/) without rewriting it. Give every contracting tenant a way to retain it. Confirm the evidence required with counsel. See [SCE delivery guidance](https://www.sce.pt/comunicacoes/transacao-sem-certificado-2/). |
 | Management without drafting | Identify when parties become bound, including off-platform. Offer delivery before that point. A later platform acknowledgment cannot establish an earlier delivery. |
 
-PropertyPublicationValidator checks the presence of the number and class and the expiry date. PropertyPassport uses the presence of a number for the verified label when the API supplies it. Neither check proves registration or current validity. No Portal SCE integration or original document delivery flow was located. ContractGenerationService, ManagementAcknowledgment and DocumentsTab present fields. Record the source, timestamp, property match and result of any real verification. Use neutral labels until verified.
+PropertyPublicationValidator checks the presence of the number and class and the expiry date. The earlier web and mobile passports treated supplied numbers as proof. Both now show supplied references separately from title verification. A class or reference cannot establish current registration. No Portal SCE integration or original document delivery flow was located. ContractGenerationService, ManagementAcknowledgment and DocumentsTab present fields. Record the source, timestamp, property match and result of any real verification. Use neutral labels until verified.
 
 Proposed acceptance checks include authorised download, denied access for unrelated accounts, correct unit and version, replacement before signing and an exception path for documented exemptions. Track availability, notice, access and receipt separately. Keep the certificate separate from personal profile consent. Determine whether external delivery is supported, what evidence it needs and when stored files must be removed. Verify renewal obligations with counsel in light of [Directive (EU) 2024/1275, article 20](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024L1275).
 
@@ -38,3 +56,7 @@ Full QA is deferred until the delivery stages are complete. Add coverage for all
 ## 2.02.7.1 · Temporary application documents
 
 The [storage inventory and delivery criteria](DocumentStorage.md) cover the temporary room, durable annexes, separate receipt evidence, notification and deletion schedules, and Backoffice controls. A manual download is optional. Opening the document and confirming receipt are proposed safeguards for the energy certificate. Keep the delivery mechanism independent of personal profile exchange.
+
+## Verification checkpoint
+
+On 19 December 2026 the full .NET suite passed 996 tests with one optional external test skipped. The Catalog model matched its migration. Web passed 122 tests, Backoffice 58 and mobile 388 across Android and iOS. Lint passed in all three clients. Web and Backoffice production builds passed, with a large bundle warning on Backoffice. These checks do not cover a deployment, live provider, storage recovery or end-to-end QA.
