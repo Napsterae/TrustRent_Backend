@@ -25,6 +25,7 @@ public class TrustExchangeTests
     [InlineData("decline")]
     [InlineData("finish")]
     [InlineData("pause")]
+    [InlineData("policy")]
     public async Task GrantsAreMutualAndBoundToOneApplicantAndPreview(string ending)
     {
         using var users = new IdentityDbContext(Options<IdentityDbContext>());
@@ -83,6 +84,10 @@ public class TrustExchangeTests
         Assert.Equal(2, await catalog.TrustExchangeEvents.CountAsync(e => e.Action == "view"));
         switch (ending)
         {
+            case "policy":
+                settings.Value = JsonSerializer.Serialize(new TrustPolicy { Exchange = true, ShowAddress = false });
+                await admin.SaveChangesAsync();
+                break;
             case "pause":
                 settings.Value = null;
                 await admin.SaveChangesAsync();

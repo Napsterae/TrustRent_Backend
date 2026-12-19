@@ -75,6 +75,17 @@ public class TrustProfileTests
         await db.SaveChangesAsync();
         var summary = await Read(tenant);
         Assert.False(summary.Identity);
+        var redacted = await profiles.BuildAsync(tenant, false, new TrustPolicy
+        {
+            ShowIdentity = false, ShowPhone = false, ShowAddress = false, ShowTaxClearance = false,
+            ShowReviews = false, ShowPunctuality = false
+        }, today);
+        Assert.Null(redacted!.Identity);
+        Assert.Null(redacted.Phone);
+        Assert.Null(redacted.Address);
+        Assert.Null(redacted.TaxClearance);
+        Assert.Null(redacted.Rent);
+        Assert.Null(redacted.Reviews);
         Assert.Equal(1, summary.Completed);
         Assert.Equal(90, summary.ManagedDays);
         Assert.Equal(new RentRecord(1, 1, 0, 0), summary.Rent);

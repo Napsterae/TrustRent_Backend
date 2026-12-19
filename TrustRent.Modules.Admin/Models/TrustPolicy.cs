@@ -9,6 +9,10 @@ public sealed record TrustPolicy
     public const string Key = "trust.profiles.v1";
     public bool PrivateProfiles { get; init; } = true;
     public bool Exchange { get; init; }
+    public bool ShowIdentity { get; init; } = true;
+    public bool ShowPhone { get; init; } = true;
+    public bool ShowAddress { get; init; } = true;
+    public bool ShowTaxClearance { get; init; } = true;
     public bool ShowPunctuality { get; init; } = true;
     public bool ShowReviews { get; init; } = true;
     public bool PropertyChecks { get; init; } = true;

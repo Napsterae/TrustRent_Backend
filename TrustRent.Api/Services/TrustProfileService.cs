@@ -11,7 +11,7 @@ namespace TrustRent.Api.Services;
 
 public sealed record ProfileReviews(int Count, decimal? Average);
 public sealed record RentRecord(int VerifiedMonths, int WithinGrace, int AfterGrace, int UnknownTiming);
-public sealed record TrustSummary(string Role, int MemberSince, bool Identity, bool Phone, bool Address,
+public sealed record TrustSummary(string Role, int MemberSince, bool? Identity, bool? Phone, bool? Address,
     bool? TaxClearance, int Relationships, int Completed, int ManagedDays, RentRecord? Rent, ProfileReviews? Reviews);
 
 public sealed record PropertyChecks(bool Ownership, bool TaxRecordSupplied, bool RegistrySupplied,
@@ -119,8 +119,10 @@ public sealed class TrustProfileService(IdentityDbContext identity, LeasingDbCon
                 timing.Count(x => x == RentPunctuality.AfterGrace), timing.Count(x => x == RentPunctuality.Unknown));
         var validity = (verificationTime ?? now).Date;
         return new(landlord ? "landlord" : "tenant", person.CreatedAt.Year,
-            person.IsIdentityVerified && person.IdentityExpiryDate >= validity, person.IsPhoneNumberVerified,
-            person.IsAddressVerified, landlord ? null : person.IsNoDebtVerified && person.NoDebtExpiryDate >= validity,
+            policy.ShowIdentity ? person.IsIdentityVerified && person.IdentityExpiryDate >= validity : null,
+            policy.ShowPhone ? person.IsPhoneNumberVerified : null,
+            policy.ShowAddress ? person.IsAddressVerified : null,
+            landlord || !policy.ShowTaxClearance ? null : person.IsNoDebtVerified && person.NoDebtExpiryDate >= validity,
             included.Count, completed, days, rents, reviews);
     }
 
