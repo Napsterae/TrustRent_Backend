@@ -276,6 +276,9 @@ if (documentProvider == "S3")
     builder.Services.AddSingleton<IPrivateObjects, S3PrivateObjects>();
     builder.Services.AddSingleton<DocumentKeys>();
     builder.Services.AddScoped<DocumentArchive>();
+    builder.Services.AddScoped<TemporaryFiles>();
+    builder.Services.AddScoped<StorageMaintenance>();
+    builder.Services.AddScoped<TrustRent.Api.Services.ApplicationDocuments>();
 }
 else if (documentProvider != "Local")
     throw new InvalidOperationException("Storage:Provider must be S3 or Local.");
@@ -901,6 +904,14 @@ if (migrateOnly)
 }
 
 // Register Hangfire recurring jobs
+if (documentProvider == "S3")
+{
+    var jobs = app.Services.GetRequiredService<IRecurringJobManager>();
+    jobs.AddOrUpdate<TrustRent.Api.Services.ApplicationDocuments>("storage-temporary",
+        job => job.SweepAsync(CancellationToken.None), "*/15 * * * *");
+    jobs.AddOrUpdate<StorageMaintenance>("storage-integrity",
+        job => job.ScheduledVerificationAsync(CancellationToken.None), "20 2 * * 0");
+}
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Api.Services.ActivationRecoveryJob>(
     "recover-management-activation", job => job.ExecuteAsync(), "*/5 * * * *");
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.ManagementEmailJob>(

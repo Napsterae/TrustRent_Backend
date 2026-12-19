@@ -9,6 +9,13 @@ namespace TrustRent.Modules.Leasing.Storage;
 
 public sealed class StorageMaintenance(LeasingDbContext db, DocumentArchive archive)
 {
+    [Hangfire.DisableConcurrentExecution(300)]
+    public async Task ScheduledVerificationAsync(CancellationToken ct)
+    {
+        if (await VerifyAllAsync(ct) != 0)
+            throw new InvalidOperationException("Archive copy verification failed. Review storage status.");
+    }
+
     public async Task<int> VerifyAllAsync(CancellationToken ct)
     {
         var ids = await db.Documents.AsNoTracking().Where(d => d.State == DocumentState.Ready &&

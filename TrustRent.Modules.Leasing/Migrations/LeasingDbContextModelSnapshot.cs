@@ -1557,6 +1557,10 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Audience")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<DateTime?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1615,6 +1619,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<long>("Size")
                         .HasColumnType("bigint");
 
+                    b.Property<int?>("Slot")
+                        .HasColumnType("integer");
+
                     b.Property<string>("State")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -1632,11 +1639,17 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<int>("WarningHours")
                         .HasColumnType("integer");
 
+                    b.Property<int>("WarningRecipients")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
                     b.HasIndex("RelatedId");
 
                     b.HasIndex("ScopeId", "Purpose");
+
+                    b.HasIndex("ScopeId", "Slot")
+                        .IsUnique();
 
                     b.HasIndex("State", "ExpiresAt");
 

@@ -40,6 +40,8 @@ public class LeasingDbContext : DbContext
             b.Property(d => d.KeyId).HasMaxLength(48);
             b.Property(d => d.Digest).HasMaxLength(64);
             b.HasIndex(d => d.RelatedId);
+            b.Property(d => d.Audience).HasMaxLength(64);
+            b.HasIndex(d => new { d.ScopeId, d.Slot }).IsUnique();
         });
         modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.Id).ValueGeneratedNever();
         modelBuilder.Entity<AdvanceRentPolicy>().HasData(new AdvanceRentPolicy());

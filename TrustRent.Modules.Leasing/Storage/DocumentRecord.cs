@@ -29,6 +29,9 @@ public sealed class DocumentRecord
     public DateTime? RevokedAt { get; set; }
     public DateTime? RemovedAt { get; set; }
     public bool Hold { get; set; }
+    public int? Slot { get; set; }
+    public string? Audience { get; set; }
+    public int WarningRecipients { get; set; }
     public int CompletionDays { get; set; }
     public int InactivityDays { get; set; }
     public int WarningHours { get; set; }
@@ -43,5 +46,5 @@ public sealed class DocumentRecord
         _ => throw new InvalidDataException("Unknown document purpose.")
     };
     public string Locator => $"wk1/{Id:N}";
-    public string Binding => $"wk1/{ScopeId:N}/{Id:N}/{Purpose}/{RelatedId:N}/{KeyId}";
+    public string Binding => $"wk1/{ScopeId:N}/{Id:N}/{Purpose}/{RelatedId:N}/{KeyId}" + (Audience == null ? "" : "/" + Audience);
 }
