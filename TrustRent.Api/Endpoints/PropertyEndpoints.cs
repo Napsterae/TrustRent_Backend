@@ -564,7 +564,7 @@ public static class PropertyEndpoints
         });
 
         // GET: Obter detalhes do imóvel
-        app.MapGet("/api/properties/{id:guid}", async (Guid id, IPropertyService propertyService, IUserService userService, IApplicationService applicationService, ClaimsPrincipal userClaims) =>
+        app.MapGet("/api/properties/{id:guid}", async (TrustRent.Modules.Admin.Contracts.Database.AdminDbContext adminDb, Guid id, IPropertyService propertyService, IUserService userService, IApplicationService applicationService, ClaimsPrincipal userClaims) =>
         {
             // 1. Identificar o utilizador (se autenticado)
             var currentUserId = TryGetCurrentUserId(userClaims);
@@ -658,6 +658,8 @@ public static class PropertyEndpoints
                 OwnershipVerifiedAt = property.OwnershipVerifiedAt,
                 OwnershipVerificationWarning = currentUserId == property.LandlordId ? property.OwnershipVerificationWarning : null,
                 property.EnergyClass,
+                PropertyChecks = (await TrustRent.Modules.Admin.Models.TrustPolicy.LoadAsync(adminDb)).PropertyChecks
+                    ? TrustRent.Api.Services.PropertyChecks.From(property, DateTime.UtcNow) : null,
                 EnergyCertificateNumber = canSeeDocuments ? property.EnergyCertificateNumber : null,
                 EnergyCertificateExpiryDate = property.EnergyCertificateExpiryDate,
                 AtRegistrationNumber = canSeeDocuments ? property.AtRegistrationNumber : null,
