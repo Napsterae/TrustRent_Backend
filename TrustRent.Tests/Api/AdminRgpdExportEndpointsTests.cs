@@ -29,6 +29,7 @@ using TrustRent.Modules.Identity.Contracts.Database;
 using TrustRent.Modules.Identity.Models;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Storage;
 using TrustRent.Shared.Models;
 
 namespace TrustRent.Tests.Api;
@@ -379,6 +380,47 @@ public class AdminRgpdExportEndpointsTests
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
+    [Fact]
+    public async Task StorageReportProtectsMetadataAndAuditsHolds()
+    {
+        await using var harness = await RgpdHarness.CreateAsync();
+        var file = new DocumentRecord { Id = Guid.NewGuid(), ScopeId = Guid.NewGuid(), Purpose = Purpose.Energy,
+            Revision = Guid.NewGuid(), Digest = "private-data", KeyId = "secret-id", Audience = "private-group",
+            Slot = 1, State = DocumentState.Ready, ExpiresAt = DateTime.UtcNow.AddDays(1) };
+        harness.LeasingDb.Documents.Add(file);
+        await harness.LeasingDb.SaveChangesAsync();
+        var actor = Guid.NewGuid();
+        const string url = "/api/admin/settings/storage";
+        Assert.Equal(HttpStatusCode.Forbidden, (await harness.SendAdminAsync(url, actor)).StatusCode);
+        var report = await harness.SendAdminAsync(url, actor, PermissionCodes.SettingsRead);
+        var json = await report.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, report.StatusCode);
+        Assert.Contains(file.Id.ToString(), json);
+        Assert.DoesNotContain(file.ScopeId.ToString(), json);
+        Assert.DoesNotContain(file.Digest, json);
+        Assert.DoesNotContain(file.KeyId, json);
+        Assert.DoesNotContain(file.Audience, json);
+
+        Task<HttpResponseMessage> Hold(string reason, params string[] permissions)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Put, $"{url}/{file.Id}/hold")
+            {
+                Content = JsonContent.Create(new { preserve = true, file.Revision, reason })
+            };
+            req.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            req.Headers.Add(TestAuthHandler.UserIdHeader, actor.ToString());
+            req.Headers.Add(TestAuthHandler.PermsHeader, string.Join(",", permissions));
+            return harness.Client.SendAsync(req);
+        }
+        var both = new[] { PermissionCodes.SettingsRead, PermissionCodes.SettingsEdit };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Hold("case", PermissionCodes.SettingsRead)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Hold("", both)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Hold("case", both)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Hold("case", both)).StatusCode);
+        Assert.True((await harness.LeasingDb.Documents.AsNoTracking().SingleAsync()).Hold);
+        Assert.Equal("storage.hold", (await harness.AdminDb.AuditLogs.SingleAsync()).Action);
+    }
+
     private sealed class RgpdHarness : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -458,6 +500,7 @@ public class AdminRgpdExportEndpointsTests
             app.UseAuthentication();
             app.UseAuthorization();
             app.MapAdminUsersPublicEndpoints();
+            app.MapAdminStorageEndpoints();
             await app.StartAsync();
 
             var scope = app.Services.CreateScope();

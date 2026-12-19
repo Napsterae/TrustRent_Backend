@@ -876,6 +876,7 @@ app.MapAdminAuthEndpoints();
 app.MapAdminUsersEndpoints();
 app.MapAdminReferenceDataEndpoints();
 app.MapAdminSettingsEndpoints();
+app.MapAdminStorageEndpoints();
 app.MapAdminStagingAccessEndpoints();
 app.MapAdminAuditEndpoints();
 app.MapAdminUsersPublicEndpoints();
