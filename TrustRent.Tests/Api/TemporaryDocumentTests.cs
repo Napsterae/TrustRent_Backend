@@ -4,6 +4,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using TrustRent.Api.Services;
 using TrustRent.Modules.Admin.Contracts.Database;
+using TrustRent.Modules.Admin.Models;
+using System.Text.Json;
 using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Catalog.Models;
 using TrustRent.Modules.Leasing.Contracts.Database;
@@ -24,10 +26,13 @@ public class TemporaryDocumentTests
         var owner = Guid.NewGuid();
         var tenant = Guid.NewGuid();
         var other = Guid.NewGuid();
-        var app = new Application { Id = Guid.NewGuid(), Property = new Property { Id = Guid.NewGuid(), LandlordId = owner },
+        var app = new Application { Id = Guid.NewGuid(), Property = new Property { Id = Guid.NewGuid(), LandlordId = owner, EnergyClass = "A", EnergyCertificateNumber = "SCE123456", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1) },
             TenantId = tenant, CoTenantUserId = other, CoTenantJoinedAt = DateTime.UtcNow, Status = ApplicationStatus.Accepted };
         using var catalog = new CatalogDbContext(Options<CatalogDbContext>());
         using var admin = new AdminDbContext(Options<AdminDbContext>());
+        admin.PlatformSettings.Add(new PlatformSetting { Key = TrustPolicy.Key,
+            Value = JsonSerializer.Serialize(new TrustPolicy { ApplicationDocuments = true, MaxDocuments = 1 }) });
+        await admin.SaveChangesAsync();
         var options = Options<LeasingDbContext>();
         using var db = new LeasingDbContext(options);
         catalog.Applications.Add(app);
@@ -42,15 +47,16 @@ public class TemporaryDocumentTests
         var service = new ApplicationDocuments(catalog, db, admin, files, notifications.Object,
             NullLogger<ApplicationDocuments>.Instance);
         var bytes = "%PDF-sample"u8.ToArray();
-        Task<Guid> Save(Guid who, Purpose purpose) => service.StoreScannedAsync(app.Id, who, purpose, bytes, default);
+        Task<Guid> Save(Guid who, Purpose purpose) => service.PublishAsync(app.Id, who, purpose, bytes, null, Mock.Of<IApplicationPdfScanner>(), default);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Save(tenant, Purpose.Energy));
         await Assert.ThrowsAsync<InvalidDataException>(() => Save(owner, Purpose.Signed));
         await Assert.ThrowsAsync<InvalidDataException>(() => Save(owner, Purpose.Instructions));
         var id = await Save(owner, Purpose.Energy);
+        notifications.Invocations.Clear();
         Assert.Single(objects.Data);
-        Assert.Equal(bytes, await service.ReadAsync(app.Id, id, tenant, default));
-        Assert.Equal(bytes, await service.ReadAsync(app.Id, id, other, default));
-        await Assert.ThrowsAsync<FileNotFoundException>(() => service.ReadAsync(app.Id, id, Guid.NewGuid(), default));
+        Assert.Equal(bytes, await service.OpenAsync(app.Id, id, tenant, false, default));
+        Assert.Equal(bytes, await service.OpenAsync(app.Id, id, other, false, default));
+        await Assert.ThrowsAsync<FileNotFoundException>(() => service.OpenAsync(app.Id, id, Guid.NewGuid(), false, default));
         var before = await db.Documents.AsNoTracking().SingleAsync();
         Assert.Equal(30, before.InactivityDays);
         Assert.Equal(48, (before.ExpiresAt!.Value - before.WarnAt!.Value).TotalHours);
@@ -76,7 +82,7 @@ public class TemporaryDocumentTests
         await db.SaveChangesAsync();
         app.Status = ApplicationStatus.Rejected;
         await catalog.SaveChangesAsync();
-        await Assert.ThrowsAsync<FileNotFoundException>(() => service.ReadAsync(app.Id, id, tenant, default));
+        await Assert.ThrowsAsync<FileNotFoundException>(() => service.OpenAsync(app.Id, id, tenant, false, default));
         await service.SweepAsync(default);
         Assert.Single(objects.Data);
         file = await db.Documents.SingleAsync();
@@ -129,7 +135,7 @@ public class TemporaryDocumentTests
     private static DbContextOptions<T> Options<T>() where T : DbContext =>
         new DbContextOptionsBuilder<T>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
 
-    private sealed class FakeStore : IPrivateObjects
+    internal sealed class FakeStore : IPrivateObjects
     {
         public readonly Dictionary<(Container, Guid), byte[]> Data = new();
         public bool FailDeletion;

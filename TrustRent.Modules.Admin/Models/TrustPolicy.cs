@@ -19,6 +19,7 @@ public sealed record TrustPolicy
     public int ExchangeDays { get; init; } = 14;
     public int MinimumRentMonths { get; init; } = 1;
     public int MinimumPropertyTenancies { get; init; } = 5;
+    public bool ApplicationDocuments { get; init; }
     public int AfterCompletionDays { get; init; } = 7;
     public int InactivityDays { get; init; } = 30;
     public int WarningHours { get; init; } = 48;

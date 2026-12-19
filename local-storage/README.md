@@ -35,3 +35,15 @@ dotnet run --project TrustRent.Api --no-launch-profile -- --storage-check
 With the normal ConnectionStrings__PostgresConnection explicitly pointed at the disposable test database and the API's normal encryption settings supplied, run --storage-verify and --storage-inventory as described in the [Railway runbook](../Documentation/Storage/Railway.md). The check command only lists bucket prefixes and checks key configuration. Use the actual integration test to establish write and read capability.
 
 Stop the two services with `docker compose -f local-storage/compose.yaml stop`. Keep the named volumes. Do not copy test keys, MinIO root credentials, placeholder encryption settings or Docker test endpoints to staging or production.
+
+## Exercise the application room
+
+After bucket creation and setup of a separate local test database as above, use the same test shell.
+
+```powershell
+.\local-storage\Start-Storage.ps1 -WithScanner
+dotnet test TrustRent.Tests --filter 'FullyQualifiedName~ApplicationPdfTests|FullyQualifiedName~DocumentRoomTests|FullyQualifiedName~TemporaryDocumentTests'
+docker compose -f local-storage/compose.yaml --profile documents stop
+```
+
+The optional profile waits for ClamAV on loopback port 13310. A first start needs internet access to obtain definitions. Keep the [clamd TCP service](https://docs.clamav.net/manual/Usage/ClamdProtocol.html) private. A missing or inconclusive result blocks publication. Without the local flags the workflow tests use simulated dependencies and the live scan test returns early. The HTTP tests use synthetic principals, an in-memory catalog and policy, a private test server, isolated Leasing database, local object storage and scanner. No actual signatures or payments are requested.

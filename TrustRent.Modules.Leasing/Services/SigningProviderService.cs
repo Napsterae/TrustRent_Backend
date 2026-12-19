@@ -46,6 +46,7 @@ public class SigningProviderService : ISigningProviderService
     private readonly IContractGenerationService _contractGenerationService;
     private readonly ISignedPdfVerificationService _verification;
     private readonly IUserService _userService;
+    private readonly IDeliveryGate? _delivery;
     private readonly DocumentArchive? _archive;
     private readonly IConfiguration _configuration;
     private readonly ILogger<SigningProviderService> _logger;
@@ -59,8 +60,9 @@ public class SigningProviderService : ISigningProviderService
         IUserService userService,
         IConfiguration configuration,
         ILogger<SigningProviderService> logger,
-        DocumentArchive? archive = null)
+        DocumentArchive? archive = null, IDeliveryGate? delivery = null)
     {
+        _delivery = delivery;
         _archive = archive;
         _provider = provider;
         _db = db;
@@ -160,6 +162,8 @@ public class SigningProviderService : ISigningProviderService
                 (configuredSeal is not { Length: 64 } || !configuredSeal.All(Uri.IsHexDigit)))
                 throw new InvalidOperationException("O certificado do serviço de assinatura não está configurado.");
 
+            if (_delivery != null)
+                await _delivery.RequireBeforeStartAsync(lease.ApplicationId, lease.Id);
             var result = await _provider.InitiateSigningAsync(
                 contractPdf,
                 $"Contrato de Arrendamento - {leaseId}",

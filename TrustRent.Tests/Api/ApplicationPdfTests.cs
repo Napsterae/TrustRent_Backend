@@ -6,7 +6,7 @@ namespace TrustRent.Tests.Api;
 
 public class ApplicationPdfTests
 {
-    private static byte[] Pdf(bool attachment = false)
+    internal static byte[] Pdf(bool attachment = false)
     {
         using var buffer = new MemoryStream();
         using (var doc = new PdfDocument(new PdfWriter(buffer)))

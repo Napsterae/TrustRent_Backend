@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using System.Security.Claims;
 using System.Text.Json;
 using TrustRent.Modules.Admin.Authorization;
@@ -30,11 +31,14 @@ public static class AdminSettingsEndpoints
         s.MapGet("/trust", async (AdminDbContext db) => Results.Ok(await TrustPolicy.LoadAsync(db)))
             .RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
 
-        s.MapPut("/trust", async (UpdateTrustRequest req, AdminDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        s.MapPut("/trust", async (IConfiguration config, UpdateTrustRequest req, AdminDbContext db, IAuditLogService audit, HttpContext ctx) =>
         {
             if (req.Policy == null || string.IsNullOrWhiteSpace(req.Reason) || req.Reason.Length > 500)
                 return Results.BadRequest(new { error = "Indique a configuração e o motivo da alteração." });
             if (req.Policy.Validate() is string error) return Results.BadRequest(new { error });
+            if (req.Policy.ApplicationDocuments && (config["Storage:Provider"] != "S3" ||
+                string.IsNullOrWhiteSpace(config["Documents:ScannerHost"])))
+                return Results.BadRequest(new { error = "Configure o armazenamento e o serviço de análise de PDF antes de ativar a partilha." });
             var setting = await db.PlatformSettings.SingleOrDefaultAsync(p => p.Key == TrustPolicy.Key);
             var before = setting?.Value;
             if (setting == null)

@@ -270,6 +270,8 @@ builder.Services.AddScoped<ISystemAuditLogService, TrustRent.Modules.Admin.Servi
 
 /* LEASING */
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ILeaseService, TrustRent.Modules.Leasing.Services.LeaseService>();
+builder.Services.AddScoped<IDeliveryGate, TrustRent.Api.Services.ApplicationDeliveryGate>();
+builder.Services.AddScoped<TrustRent.Api.Services.IApplicationPdfScanner, TrustRent.Api.Services.ApplicationPdfScanner>();
 var documentProvider = builder.Configuration["Storage:Provider"] ?? "Local";
 if (documentProvider == "S3")
 {
@@ -510,7 +512,10 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0
             }));
 
-    // Validação de rendimentos por IA: limita abusos por utilizador autenticado.
+    options.AddPolicy("application-documents", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "anon",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(10), QueueLimit = 0 }));
+    // Limit income extraction requests per authenticated user.
     options.AddPolicy("incomeValidation", httpContext =>
     {
         var userKey = httpContext.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
@@ -858,6 +863,7 @@ app.MapAuthEndpoints();
 app.MapStagingAccessEndpoints();
 app.MapAuthUserEndpoints();
 app.MapTrustProfiles();
+app.MapApplicationDocuments();
 app.MapPropertyEndpoints();
 app.MapApplicationEndpoints();
 app.MapCoTenantInviteEndpoints();

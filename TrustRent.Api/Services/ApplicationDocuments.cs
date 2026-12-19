@@ -13,11 +13,12 @@ using TrustRent.Shared.Models;
 namespace TrustRent.Api.Services;
 
 // Internal boundary for the application room. No unscanned HTTP upload handler.
-public sealed class ApplicationDocuments(CatalogDbContext catalog, LeasingDbContext leases,
+public sealed partial class ApplicationDocuments(CatalogDbContext catalog, LeasingDbContext leases,
     AdminDbContext admin, TemporaryFiles temporary, INotificationService notifications,
     ILogger<ApplicationDocuments> logger)
 {
-    private sealed record Scope(Guid[] Parties, string Audience, DateTime? CompletedAt, bool Accepting);
+    private sealed record Scope(Guid[] Parties, string Audience, DateTime? CompletedAt, bool Accepting,
+        string? Number, DateTime? Expiry, string? EnergyBinding, Guid? LeaseId);
 
     private async Task<Scope?> ResolveAsync(Guid id, CancellationToken ct)
     {
@@ -49,31 +50,17 @@ public sealed class ApplicationDocuments(CatalogDbContext catalog, LeasingDbCont
                     completed = lease.TermAcceptances.Max(a => a.AcceptedAt);
             }
         }
+        var property = app.Property;
+        var bindingText = $"{property.Id:N}/{property.EnergyCertificateNumber}/{property.EnergyClass}/{property.EnergyCertificateExpiryDate:yyyyMMdd}";
+        var energy = string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
+            ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(bindingText)));
         return new Scope(parties.ToArray(), audience, completed, !app.Property.IsBlocked && completed == null &&
-            app.Status is not (ApplicationStatus.AwaitingPayment or ApplicationStatus.LeaseActive));
+            string.IsNullOrEmpty(lease?.ExternalSigningRequestId) && lease?.TermAcceptances.Count is null or 0 &&
+            app.Status is not (ApplicationStatus.AwaitingPayment or ApplicationStatus.LeaseActive),
+            property.EnergyCertificateNumber, property.EnergyCertificateExpiryDate, energy, lease?.Id);
     }
 
-    public async Task<Guid> StoreScannedAsync(Guid id, Guid owner, Purpose purpose, byte[] pdf, CancellationToken ct)
-    {
-        var scope = await ResolveAsync(id, ct);
-        if (scope == null || !scope.Accepting || scope.Parties[0] != owner) throw new UnauthorizedAccessException();
-        var policy = await TrustPolicy.LoadAsync(admin);
-        var allowed = purpose switch
-        {
-            Purpose.Energy => true,
-            Purpose.Condominium => policy.AllowCondominiumRules,
-            Purpose.Inventory => policy.AllowInventory,
-            Purpose.Instructions => policy.AllowInstructions,
-            _ => false
-        };
-        if (!allowed) throw new InvalidDataException("Categoria de documento indisponível.");
-        var now = DateTime.UtcNow;
-        var file = await temporary.SaveScannedAsync(id, purpose, pdf, scope.Audience,
-            new(policy.AfterCompletionDays, policy.InactivityDays, policy.WarningHours, policy.MaxDocuments, policy.MaxPdfMb), now, ct);
-        return file.Id;
-    }
-
-    public async Task<byte[]> ReadAsync(Guid id, Guid fileId, Guid actor, CancellationToken ct)
+    private async Task<byte[]> ReadAsync(Guid id, Guid fileId, Guid actor, CancellationToken ct)
     {
         var scope = await ResolveAsync(id, ct);
         if (scope == null || !scope.Parties.Contains(actor)) throw new FileNotFoundException();
@@ -98,8 +85,15 @@ public sealed class ApplicationDocuments(CatalogDbContext catalog, LeasingDbCont
                 var scope = await ResolveAsync(file.ScopeId, ct);
                 var now = DateTime.UtcNow;
                 var revoked = scope == null || file.Audience != scope.Audience || file.State == DocumentState.Failed ||
-                    (file.State == DocumentState.Writing && file.CreatedAt <= now.AddHours(-1));
+                    (file.CreatedAt <= now.AddHours(-1) && (file.State == DocumentState.Writing ||
+                        !await leases.Deliveries.AnyAsync(d => d.Id == id && d.SupersededAt == null, ct)));
                 if (TemporaryFiles.Update(file, now, scope?.CompletedAt, revoked)) await leases.SaveChangesAsync(ct);
+                if (scope != null && TemporaryFiles.Available(file, now))
+                {
+                    var delivery = await leases.Deliveries.Include(d => d.Receipts)
+                        .SingleOrDefaultAsync(d => d.Id == id && d.SupersededAt == null, ct);
+                    if (delivery != null) await NotifyRecipientsAsync(delivery, ct);
+                }
                 if (scope != null && file.WarnedAt == null && file.WarnAt <= now && TemporaryFiles.Available(file, now))
                 {
                     for (var index = 0; index < scope.Parties.Length; index++)

@@ -29,6 +29,7 @@ public class LeaseService : ILeaseService
     private readonly ICommunicationContentService _communicationContentService;
     private readonly IEmailService _emailService;
     private readonly IBackgroundJobClient _backgroundJobs;
+    private readonly TrustRent.Modules.Leasing.Storage.IDeliveryGate? _delivery;
     private readonly IConfiguration? _configuration;
     private readonly IIneCoefficientService _ineCoefficientService;
 
@@ -43,8 +44,10 @@ public class LeaseService : ILeaseService
         IBackgroundJobClient backgroundJobs,
         IConfiguration? configuration = null,
         IIneCoefficientService? ineCoefficientService = null,
-        ILogger<LeaseService>? logger = null)
+        ILogger<LeaseService>? logger = null,
+        TrustRent.Modules.Leasing.Storage.IDeliveryGate? delivery = null)
     {
+        _delivery = delivery;
         _managementLogger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<LeaseService>.Instance;
         _context = context;
         _catalogAccess = catalogAccess;
@@ -457,6 +460,10 @@ public class LeaseService : ILeaseService
 
         if (lease.TermAcceptances.Any(a => a.AcceptedDocumentHash != dto.AcceptedDocumentHash))
             throw new InvalidOperationException("As confirmações têm de corresponder à mesma versão.");
+        var firstConfirmation = _delivery != null && lease.TermAcceptances.Count == 0;
+        await using var deliveryTx = firstConfirmation && _context.Database.IsNpgsql() && _context.Database.CurrentTransaction == null
+            ? await _context.Database.BeginTransactionAsync() : null;
+        if (firstConfirmation) await _delivery!.RequireBeforeStartAsync(lease.ApplicationId, lease.Id);
         lease.BillingVersion = Guid.NewGuid();
 
         // Resolve role
@@ -489,6 +496,7 @@ public class LeaseService : ILeaseService
             await ActivateLeaseAsync(lease);
 
         await _context.SaveChangesAsync();
+        if (deliveryTx != null) await deliveryTx.CommitAsync();
 
         if (lease.Status != LeaseStatus.AwaitingPayment)
         {

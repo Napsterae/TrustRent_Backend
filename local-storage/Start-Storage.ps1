@@ -44,4 +44,23 @@ foreach ($port in @(19000,19002)) {
         } catch { if ($i -eq 29) { throw }; Start-Sleep -Seconds 1 }
     }
 }
+if ($WithScanner) {
+    # The first start may download virus definitions before clamd can answer.
+    for ($i = 0; $i -lt 120; $i++) {
+        $client = [System.Net.Sockets.TcpClient]::new()
+        try {
+            $client.Connect('127.0.0.1', 13310)
+            $client.ReceiveTimeout = 1500
+            $stream = $client.GetStream()
+            $ping = [Text.Encoding]::ASCII.GetBytes("zPING`0")
+            $stream.Write($ping, 0, $ping.Length)
+            $reply = [System.IO.BinaryReader]::new($stream).ReadBytes(5)
+            if ([Text.Encoding]::ASCII.GetString($reply) -eq "PONG`0") { break }
+        } catch {
+            if ($i -eq 119) { throw 'ClamAV did not become ready. Check the scanner logs.' }
+        } finally { $client.Dispose() }
+        Start-Sleep -Seconds 2
+    }
+    if ($i -eq 120) { throw 'ClamAV did not return PONG.' }
+}
 Write-Output 'Local storage servers ready. Run the local storage integration tests to initialise buckets.'

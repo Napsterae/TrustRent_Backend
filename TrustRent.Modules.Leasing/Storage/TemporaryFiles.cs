@@ -17,7 +17,7 @@ public sealed class TemporaryFiles(LeasingDbContext db, DocumentArchive archive,
     }
 
     public async Task<DocumentRecord> SaveScannedAsync(Guid application, Purpose purpose, byte[] pdf, string audience,
-        TemporaryLimits limits, DateTime now, CancellationToken ct)
+        TemporaryLimits limits, DateTime now, CancellationToken ct, Guid? replacement = null)
     {
         var record = new DocumentRecord
         {
@@ -31,9 +31,12 @@ public sealed class TemporaryFiles(LeasingDbContext db, DocumentArchive archive,
             pdf.Length > limits.MaxMb * 1024 * 1024 || !pdf.AsSpan().StartsWith("%PDF-"u8))
             throw new InvalidDataException("Temporary document outside policy.");
         var slots = await db.Documents.AsNoTracking().Where(d => d.ScopeId == application && d.Slot != null)
-            .Select(d => d.Slot!.Value).ToListAsync(ct);
-        if (slots.Count >= limits.MaxFiles) throw new InvalidOperationException("Limite de documentos atingido.");
-        record.Slot = Enumerable.Range(1, limits.MaxFiles).First(s => !slots.Contains(s));
+            .Select(d => new { d.Id, d.Slot, d.Purpose, d.RevokedAt, d.ExpiresAt }).ToListAsync(ct);
+        var active = slots.Where(d => d.RevokedAt == null && d.ExpiresAt > now).ToList();
+        var replacing = active.Any(d => d.Id == replacement && d.Purpose == purpose);
+        if (active.Count >= limits.MaxFiles && !replacing)
+            throw new InvalidDataException("Limite de documentos atingido.");
+        record.Slot = Enumerable.Range(1, slots.Count + 1).First(s => slots.All(d => d.Slot != s));
         record.ExpiresAt = Deadline(now, limits.InactivityDays);
         record.WarnAt = record.ExpiresAt.Value.AddHours(-limits.WarningHours);
         return await archive.WriteAsync(record, pdf, ct);
