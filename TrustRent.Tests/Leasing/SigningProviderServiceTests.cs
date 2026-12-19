@@ -109,7 +109,7 @@ public class SigningProviderServiceTests
                 .ReturnsAsync(new EmbeddedUrlResult("https://sign.example.test/", DateTime.UtcNow.AddDays(1), "rec-1"));
 
             var contractGen = new Mock<IContractGenerationService>();
-            contractGen.Setup(c => c.GetContractBytesAsync(pdfPath)).ReturnsAsync(pdfBytes);
+            contractGen.Setup(c => c.GetContractBytesAsync(It.IsAny<Guid>(), pdfPath)).ReturnsAsync(pdfBytes);
 
             var signing = new SigningProviderService(
                 provider.Object,
@@ -195,7 +195,7 @@ public class SigningProviderServiceTests
         var contracts = new Mock<IContractGenerationService>();
         lease.ContractFilePath = "original.pdf";
         lease.ContractFileHash = ContractEvidence.Hash(pdf);
-        contracts.Setup(x => x.GetContractBytesAsync("original.pdf")).ReturnsAsync(pdf);
+        contracts.Setup(x => x.GetContractBytesAsync(It.IsAny<Guid>(), "original.pdf")).ReturnsAsync(pdf);
         var scenario = new Scenario
         {
             Contracts = contracts.Object,

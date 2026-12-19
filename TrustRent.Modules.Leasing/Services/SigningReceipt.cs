@@ -37,7 +37,8 @@ public static class SigningReceipt
         lease.Signatures.All(s => s.Signed && s.SignedAt.HasValue && s.VerificationError == null &&
             s.SignedFileHash == hash && s.SignedFilePath != null && s.SignedFilePath == lease.ContractFilePath);
 
-    public static async Task<byte[]> CreateAsync(LeasingDbContext db, Guid id, Guid actor, Guid? guestApplication = null)
+    public static async Task<byte[]> CreateAsync(LeasingDbContext db, Guid id, Guid actor, Guid? guestApplication = null,
+        TrustRent.Modules.Leasing.Contracts.Interfaces.IContractGenerationService? documents = null)
     {
         var lease = await db.Leases.AsNoTracking().Include(l => l.Signatures)
             .SingleOrDefaultAsync(l => l.Id == id && l.Signatures.Any(s => s.UserId == actor));
@@ -46,7 +47,10 @@ public static class SigningReceipt
             throw new UnauthorizedAccessException();
         var hash = lease.Signatures.First().SignedFileHash;
         if (hash == null || !IsCompleted(lease, hash)) throw new InvalidOperationException();
-        ContractEvidence.RequireHash(await File.ReadAllBytesAsync(lease.ContractFilePath!), hash);
+        var signed = documents != null
+            ? await documents.GetContractBytesAsync(id, lease.ContractFilePath!)
+            : await File.ReadAllBytesAsync(lease.ContractFilePath!);
+        ContractEvidence.RequireHash(signed, hash);
         var events = await db.LeaseHistories.AsNoTracking().Where(h => h.LeaseId == id &&
             (h.Action == "SigningSessionOpened" || h.Action == "ProviderSignatureRecorded")).OrderBy(h => h.CreatedAt).ToListAsync();
         return Render(lease, events, hash);

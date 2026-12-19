@@ -5,6 +5,7 @@ using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Communications.Contracts.Database;
 using TrustRent.Modules.Identity.Contracts.Database;
 using TrustRent.Modules.Leasing.Contracts.Database;
+using TrustRent.Modules.Leasing.Storage;
 using TrustRent.Shared.Infrastructure;
 using TrustRent.Shared.Security;
 
@@ -35,6 +36,7 @@ public static class InfrastructureEndpoints
     }
 
     private static async Task<IResult> RunReadinessCheckAsync(
+        IServiceProvider services,
         IConfiguration configuration,
         IWebHostEnvironment environment,
         IdentityDbContext identityDb,
@@ -52,7 +54,9 @@ public static class InfrastructureEndpoints
             CheckDbContextAsync("admin", adminDb, cancellationToken));
 
         var configCheck = CheckConfiguration(configuration);
-        var storageCheck = CheckStorage(configuration, environment);
+        var storageCheck = services.GetService<IPrivateObjects>() is { } objects
+            ? await CheckBucketsAsync(objects, cancellationToken)
+            : CheckStorage(configuration, environment);
         var encryptionCheck = CheckEncryption(configuration);
 
         var checks = new[] { configCheck, storageCheck, encryptionCheck }
@@ -164,6 +168,21 @@ public static class InfrastructureEndpoints
             "healthy",
             "Required staging configuration is present.",
             new { missingRequired = Array.Empty<string>(), missingRecommended = Array.Empty<string>() });
+    }
+
+    private static async Task<HealthCheckResult> CheckBucketsAsync(IPrivateObjects store, CancellationToken token)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(6));
+            await store.CheckAsync(timeout.Token);
+            return new("storage", "healthy", "Private buckets reachable.", new { persistenceMode = "S3" });
+        }
+        catch (Exception)
+        {
+            return new("storage", "unhealthy", "Private storage unavailable.", new { persistenceMode = "S3" });
+        }
     }
 
     private static HealthCheckResult CheckStorage(IConfiguration configuration, IWebHostEnvironment environment)

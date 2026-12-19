@@ -78,6 +78,11 @@ public class PrivateStorageTests
         await Assert.ThrowsAnyAsync<CryptographicException>(() => fresh.VerifyAsync(saved.Id));
         Assert.NotNull((await db.Documents.AsNoTracking().SingleAsync(d => d.Id == saved.Id)).FailedAt);
         await fresh.VerifyAsync(saved.Id, restore: true);
+        Assert.Null(Environment.GetEnvironmentVariable("WEKAZA_LOCAL_DOCUMENSO"));
+        Assert.Null(Environment.GetEnvironmentVariable("WEKAZA_SIGNING_TEST_URL"));
+        var folder = Directory.CreateTempSubdirectory("wk-storage-flow-");
+        try { await RentalActivationFlowTests.RunAsync(folder.FullName, true, true, fresh); }
+        finally { folder.Delete(true); }
         Assert.Equal(pdf, await fresh.ReadContractAsync(lease, saved.Locator));
     }
 }

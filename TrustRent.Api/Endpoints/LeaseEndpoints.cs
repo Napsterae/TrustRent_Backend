@@ -1532,7 +1532,8 @@ public static partial class LeaseEndpoints
         ctx.Response.Headers.CacheControl = "private, no-store";
         try
         {
-            var pdf = await SigningReceipt.CreateAsync(db, leaseId, actor, guest);
+            var pdf = await SigningReceipt.CreateAsync(db, leaseId, actor, guest,
+                ctx.RequestServices.GetRequiredService<TrustRent.Modules.Leasing.Contracts.Interfaces.IContractGenerationService>());
             return Results.File(pdf, "application/pdf", $"comprovativo-{leaseId}.pdf");
         }
         catch (UnauthorizedAccessException) { return Results.NotFound(); }

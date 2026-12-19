@@ -8,7 +8,7 @@ public interface IContractGenerationService
         string landlordAddress, string tenantName, string tenantNif, string tenantAddress,
         ContractPropertyInfo propertyInfo);
 
-    Task<byte[]> GetContractBytesAsync(string contractFilePath);
+    Task<byte[]> GetContractBytesAsync(Guid leaseId, string contractFilePath);
 }
 
 /// <summary>

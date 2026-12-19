@@ -44,7 +44,6 @@ public static class LeaseMappers
             WaterPaidBy = lease.WaterPaidBy,
             ElectricityPaidBy = lease.ElectricityPaidBy,
             GasPaidBy = lease.GasPaidBy,
-            ContractFilePath = lease.ContractFilePath,
             ContractGeneratedAt = lease.ContractGeneratedAt,
             ContractSignedAt = lease.ContractSignedAt,
             LandlordSigned = lease.ContractType == "Official" && lease.LandlordSigned,

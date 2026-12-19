@@ -11,6 +11,8 @@ using TrustRent.Shared.Contracts.DTOs;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
 
+using TrustRent.Modules.Leasing.Storage;
+
 namespace TrustRent.Modules.Leasing.Services;
 
 public interface ISigningProviderService
@@ -44,6 +46,7 @@ public class SigningProviderService : ISigningProviderService
     private readonly IContractGenerationService _contractGenerationService;
     private readonly ISignedPdfVerificationService _verification;
     private readonly IUserService _userService;
+    private readonly DocumentArchive? _archive;
     private readonly IConfiguration _configuration;
     private readonly ILogger<SigningProviderService> _logger;
 
@@ -55,8 +58,10 @@ public class SigningProviderService : ISigningProviderService
         ISignedPdfVerificationService verification,
         IUserService userService,
         IConfiguration configuration,
-        ILogger<SigningProviderService> logger)
+        ILogger<SigningProviderService> logger,
+        DocumentArchive? archive = null)
     {
+        _archive = archive;
         _provider = provider;
         _db = db;
         _catalogAccess = catalogAccess;
@@ -202,7 +207,7 @@ public class SigningProviderService : ISigningProviderService
     {
         if (string.IsNullOrWhiteSpace(lease.ContractFilePath))
             throw new InvalidOperationException("O contrato ainda não foi gerado.");
-        var original = await _contractGenerationService.GetContractBytesAsync(lease.ContractFilePath);
+        var original = await _contractGenerationService.GetContractBytesAsync(lease.Id, lease.ContractFilePath);
         ContractEvidence.RequireHash(original, lease.ContractFileHash);
         return original;
     }
@@ -341,13 +346,23 @@ public class SigningProviderService : ISigningProviderService
                     requireCertificate: _provider is DocumensoSigningProvider { IsLocal: false });
                 var audit = _provider is DocumensoSigningProvider documenso
                     ? await documenso.ReadAuditAsync(id, evidence) : null;
-                path = await ContractEvidence.SaveAsync(_configuration["Storage:ContractPath"], lease.Id, signed);
                 hash = ContractEvidence.Hash(signed);
-                if (audit != null)
+                if (audit != null) auditHash = ContractEvidence.Hash(audit);
+                if (_archive != null)
                 {
-                    auditHash = ContractEvidence.Hash(audit);
-                    var encrypted = TrustRent.Shared.Security.EncryptionHelperV2.Encrypt(System.Text.Encoding.UTF8.GetString(audit));
-                    await File.WriteAllTextAsync(path + ".audit.enc", encrypted);
+                    var version = await _archive.SaveAsync(lease.Id, Purpose.Signed, signed);
+                    if (audit != null)
+                        await _archive.SaveAsync(lease.Id, Purpose.SigningAudit, audit, version.Id);
+                    path = version.Locator;
+                }
+                else
+                {
+                    path = await ContractEvidence.SaveAsync(_configuration["Storage:ContractPath"], lease.Id, signed);
+                    if (audit != null)
+                    {
+                        var encrypted = TrustRent.Shared.Security.EncryptionHelperV2.Encrypt(System.Text.Encoding.UTF8.GetString(audit));
+                        await File.WriteAllTextAsync(path + ".audit.enc", encrypted);
+                    }
                 }
                 verifiedSeal = result.Signatures[^1];
                 lease.ProviderSealSha256 = verifiedSeal.Fingerprint;

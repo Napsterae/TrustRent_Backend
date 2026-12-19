@@ -59,7 +59,8 @@ public class RentalActivationFlowTests
 
     private static SigningAcceptance Accept(Lease lease) => new(SigningConvention.Version, lease.ContractFileHash, true, true);
 
-    private static async Task RunAsync(string path, bool official, bool guest)
+    internal static async Task RunAsync(string path, bool official, bool guest,
+        TrustRent.Modules.Leasing.Storage.DocumentArchive? storage = null)
     {
         var catalogOptions = new DbContextOptionsBuilder<CatalogDbContext>();
         var leaseOptions = new DbContextOptionsBuilder<LeasingDbContext>();
@@ -146,7 +147,7 @@ public class RentalActivationFlowTests
         await applications.UpdateVisitStatusAsync(app.Id, owner, new UpdateApplicationVisitDto { Action = "Accepted" });
         Assert.False(property.IsPublic);
         var bridge = new CatalogAccessService(catalog);
-        var documents = new ContractGenerationService(config);
+        var documents = new ContractGenerationService(config, storage);
         var content = new Mock<ICommunicationContentService>();
         content.Setup(s => s.RenderEmailTemplateAsync(It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string?>>(),
             It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(new RenderedEmailTemplateContent(
@@ -353,7 +354,7 @@ public class RentalActivationFlowTests
             var job = new ContractGenerationJob(db, bridge, documents, users.Object, notifications, provider.Object);
             await job.GenerateContractAsync(lease.Id);
             await job.GenerateContractAsync(lease.Id);
-            var original = await File.ReadAllBytesAsync(lease.ContractFilePath!);
+            var original = await documents.GetContractBytesAsync(lease.Id, lease.ContractFilePath!);
             var locations = SignaturePlacement.Find(original, 4);
             Assert.True(locations[0].Y < locations[2].Y && locations[2].X < locations[3].X);
             Assert.Equal("Test", lease.SignatureProvider);
@@ -383,7 +384,7 @@ public class RentalActivationFlowTests
             provider.Setup(p => p.DownloadSignedDocumentAsync(lease.Id.ToString())).ReturnsAsync(export);
             var signing = new SigningProviderService(provider.Object, db, bridge, documents,
                 new SignedPdfVerificationService(NullLogger<SignedPdfVerificationService>.Instance), users.Object,
-                config, NullLogger<SigningProviderService>.Instance);
+                config, NullLogger<SigningProviderService>.Instance, storage);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.InitiateEmbeddedSigningAsync(lease.Id, tenant, Accept(lease)));
             foreach (var id in people)
             {
@@ -414,6 +415,12 @@ public class RentalActivationFlowTests
             }
             Assert.All(lease.Signatures, s => { Assert.True(s.Signed); Assert.False(s.SignatureVerified); });
             Assert.Equal(fingerprint, lease.ProviderSealSha256);
+            if (storage != null)
+            {
+                Assert.StartsWith("wk1/", lease.ContractFilePath);
+                Assert.StartsWith("wk1/", lease.OriginalContractPath);
+                Assert.False(Directory.EnumerateFiles(path, "*.pdf", SearchOption.AllDirectories).Any());
+            }
             foreach (var party in people) Assert.Equal(export, await leases.GenerateContractAsync(lease.Id, party));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => signing.RefreshAsync(lease.Id, Guid.NewGuid()));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => leases.GenerateContractAsync(lease.Id, Guid.NewGuid()));

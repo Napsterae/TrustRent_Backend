@@ -32,6 +32,7 @@ using TrustRent.Api.Jobs;
 using TrustRent.Modules.Identity.Seeds;
 using TrustRent.Modules.Catalog.Seeds;
 using TrustRent.Modules.Leasing.Contracts.Database;
+using TrustRent.Modules.Leasing.Storage;
 using TrustRent.Modules.Leasing.Seeds;
 using TrustScoreService = TrustRent.Modules.Leasing.Services.TrustScoreService;
 using TrustRent.Modules.Communications.Seeds;
@@ -254,6 +255,16 @@ builder.Services.AddScoped<ISystemAuditLogService, TrustRent.Modules.Admin.Servi
 
 /* LEASING */
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ILeaseService, TrustRent.Modules.Leasing.Services.LeaseService>();
+var documentProvider = builder.Configuration["Storage:Provider"] ?? "Local";
+if (documentProvider == "S3")
+{
+    builder.Services.AddSingleton<IPrivateObjects, S3PrivateObjects>();
+    builder.Services.AddSingleton<DocumentKeys>();
+    builder.Services.AddScoped<DocumentArchive>();
+}
+else if (documentProvider != "Local")
+    throw new InvalidOperationException("Storage:Provider must be S3 or Local.");
+
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IContractGenerationService, TrustRent.Modules.Leasing.Services.ContractGenerationService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ISignedPdfVerificationService, TrustRent.Modules.Leasing.Services.SignedPdfVerificationService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Repositories.ILeasingUnitOfWork, TrustRent.Modules.Leasing.Repositories.LeasingUnitOfWork>();
@@ -602,12 +613,17 @@ IpHashHelper.Initialize(builder.Configuration);
 // Without this, QuestPDF calls Environment.Exit(1) and kills the process silently.
 QuestPDF.Settings.License = QuestPDF.Infrastructure.LicenseType.Community;
 
+if (!migrateOnly && documentProvider == "Local" && builder.Configuration["RAILWAY_PROJECT_ID"] != null &&
+    !Path.IsPathFullyQualified(builder.Configuration["Storage:ContractPath"] ?? ""))
+    throw new InvalidOperationException("Configure S3 or an absolute persistent volume path on Railway.");
+if (!migrateOnly && documentProvider == "S3")
+{
+    app.Services.GetRequiredService<DocumentKeys>().Check();
+    _ = app.Services.GetRequiredService<IPrivateObjects>();
+}
 startupLogger.LogInformation(
-    "Starting TrustRent API in {Environment}. MigrateOnly={MigrateOnly}. RailwayPort={RailwayPort}. StoragePath={StoragePath}",
-    app.Environment.EnvironmentName,
-    migrateOnly,
-    railwayPort ?? "not-set",
-    app.Configuration["Storage:ContractPath"] ?? "./storage/leases");
+    "Starting TrustRent API in {Environment}. MigrateOnly={MigrateOnly}. RailwayPort={RailwayPort}. Storage={Storage}",
+    app.Environment.EnvironmentName, migrateOnly, railwayPort ?? "not-set", documentProvider);
 
 app.UseForwardedHeaders();
 app.UseSerilogRequestLogging();

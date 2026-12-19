@@ -585,10 +585,10 @@ public class LeaseService : ILeaseService
         if (!IsLeaseParty(lease, userId))
             throw new UnauthorizedAccessException("Sem permissão para aceder a este contrato.");
 
-        if (string.IsNullOrEmpty(lease.ContractFilePath) || !File.Exists(lease.ContractFilePath))
+        if (string.IsNullOrEmpty(lease.ContractFilePath))
             throw new InvalidOperationException("O contrato ainda não foi gerado.");
 
-        var bytes = await _contractGenerationService.GetContractBytesAsync(lease.ContractFilePath);
+        var bytes = await _contractGenerationService.GetContractBytesAsync(lease.Id, lease.ContractFilePath);
         var latest = lease.Signatures.Where(s => s.Signed && s.SignedFilePath != null)
             .OrderByDescending(s => s.SequenceOrder).FirstOrDefault();
         if (latest != null && latest.SignedFilePath != lease.ContractFilePath)

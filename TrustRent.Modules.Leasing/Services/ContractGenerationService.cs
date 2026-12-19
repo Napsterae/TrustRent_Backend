@@ -8,11 +8,14 @@ using TrustRent.Modules.Leasing.Models;
 using TrustRent.Shared.Contracts.DTOs;
 using TrustRent.Shared.Models;
 
+using TrustRent.Modules.Leasing.Storage;
+
 namespace TrustRent.Modules.Leasing.Services;
 
 public class ContractGenerationService : IContractGenerationService
 {
     private readonly string _storagePath;
+    private readonly DocumentArchive? _archive;
     private readonly string _verificationUrl;
     private static readonly CultureInfo Portuguese = CultureInfo.GetCultureInfo("pt-PT");
     private const string Title = "Contrato de arrendamento habitacional";
@@ -40,8 +43,9 @@ public class ContractGenerationService : IContractGenerationService
         typeof(ContractGenerationService).Assembly.GetManifestResourceStream("LeaseContract." + name)
         ?? throw new InvalidOperationException($"Missing contract resource: {name}");
 
-    public ContractGenerationService(IConfiguration configuration)
+    public ContractGenerationService(IConfiguration configuration, DocumentArchive? archive = null)
     {
+        _archive = archive;
         _verificationUrl = SigningReceipt.VerificationUrl(configuration);
         _storagePath = configuration["Storage:ContractPath"] ?? "./storage/leases";
         QuestPDF.Settings.License = LicenseType.Community;
@@ -50,16 +54,13 @@ public class ContractGenerationService : IContractGenerationService
     private record Party(string Role, string Capacity, string Name, string Nif, string Address,
         DateTime? SignedAt, string? SignatureReference);
 
-    public Task<string> GenerateContractPdfAsync(
+    public async Task<string> GenerateContractPdfAsync(
         Lease lease,
         string landlordName, string landlordNif, string landlordAddress,
         string tenantName, string tenantNif, string tenantAddress,
         ContractPropertyInfo propertyInfo)
     {
-        var leaseDir = Path.Combine(_storagePath, lease.Id.ToString());
-        Directory.CreateDirectory(leaseDir);
         var issued = DateTime.UtcNow;
-        var filePath = Path.Combine(leaseDir, $"contract_{issued:yyyyMMddHHmmss}_{Guid.NewGuid():N}.pdf");
         var owner = new Party("PRIMEIRO OUTORGANTE", "Senhorio", landlordName, landlordNif, landlordAddress,
             lease.LandlordSignedAt, lease.LandlordSignatureRef);
         var tenant = new Party("SEGUNDO OUTORGANTE", "Arrendatário", tenantName, tenantNif, tenantAddress,
@@ -141,15 +142,24 @@ public class ContractGenerationService : IContractGenerationService
             });
         }).WithMetadata(new DocumentMetadata { Title = Title, Author = "WeKaza", Subject = $"Arrendamento · {lease.Id}" });
 
-        document.GeneratePdf(filePath);
-        return Task.FromResult(filePath);
+        var bytes = document.GeneratePdf();
+        if (_archive != null)
+            return (await _archive.SaveAsync(lease.Id, Purpose.Original, bytes)).Locator;
+
+        var leaseDir = Path.Combine(_storagePath, lease.Id.ToString());
+        Directory.CreateDirectory(leaseDir);
+        var path = Path.Combine(leaseDir, $"contract_{issued:yyyyMMddHHmmss}_{Guid.NewGuid():N}.pdf");
+        await File.WriteAllBytesAsync(path, bytes);
+        return path;
     }
 
-    public async Task<byte[]> GetContractBytesAsync(string contractFilePath)
+    public async Task<byte[]> GetContractBytesAsync(Guid leaseId, string contractFilePath)
     {
+        if (DocumentArchive.IsStored(contractFilePath))
+            return await (_archive ?? throw new InvalidOperationException("Arquivo indisponível."))
+                .ReadContractAsync(leaseId, contractFilePath);
         if (!File.Exists(contractFilePath))
-            throw new FileNotFoundException("Ficheiro do contrato não encontrado.", contractFilePath);
-
+            throw new FileNotFoundException("Ficheiro do contrato não encontrado.");
         return await File.ReadAllBytesAsync(contractFilePath);
     }
 
