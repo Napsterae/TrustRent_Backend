@@ -38,11 +38,11 @@ public class PrivateStorageTests
         foreach (var area in Enum.GetValues<Container>())
         {
             var backup = area == Container.Recovery;
-            var section = "Storage:" + (backup ? "Backup:" : "Primary:");
+            var section = "Storage:" + area + ":";
             var address = cfg[section + "Endpoint"];
             Assert.Equal(backup ? "http://127.0.0.1:19002" : "http://127.0.0.1:19000", address);
             var bucket = "wk-" + area.ToString().ToLowerInvariant();
-            Assert.Equal(bucket, cfg["Storage:" + area]);
+            Assert.Equal(bucket, cfg[section + "Bucket"]);
             using var s3 = new AmazonS3Client(cfg[section + "AccessKey"], cfg[section + "SecretKey"],
                 new AmazonS3Config { ServiceURL = address, AuthenticationRegion = "us-east-1", ForcePathStyle = true });
             if ((await s3.ListBucketsAsync()).Buckets?.Any(b => b.BucketName == bucket) != true)

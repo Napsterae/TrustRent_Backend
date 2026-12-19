@@ -14,14 +14,14 @@ services:
     volumes: ["documents:/data"]
     environment:
       MINIO_ROOT_USER: local-primary
-      MINIO_ROOT_PASSWORD: ${Storage__Primary__SecretKey:?Run Start-Storage.ps1}
+      MINIO_ROOT_PASSWORD: ${Storage__Contracts__SecretKey:?Run Start-Storage.ps1}
   recovery:
     <<: *minio
     ports: ["127.0.0.1:19002:9000"]
     volumes: ["recovery:/data"]
     environment:
       MINIO_ROOT_USER: local-recovery
-      MINIO_ROOT_PASSWORD: ${Storage__Backup__SecretKey:?Run Start-Storage.ps1}
+      MINIO_ROOT_PASSWORD: ${Storage__Recovery__SecretKey:?Run Start-Storage.ps1}
 volumes:
   documents:
   recovery:

@@ -136,7 +136,7 @@ public sealed class DocumensoSigningProvider : ISigningProvider, IDisposable
 
     internal async Task<byte[]> ReadAuditAsync(string id, IReadOnlyList<RecipientEvidence> recipients)
     {
-        // Keep the original API records in a restricted encrypted sidecar. Never send these to clients.
+        // Keep the original API records in encrypted evidence storage. Never send these to clients.
         var events = new Dictionary<string, JsonElement>();
         var completed = new HashSet<string>();
         var confirmed = new HashSet<string>();

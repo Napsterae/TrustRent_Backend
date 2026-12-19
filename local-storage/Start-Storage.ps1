@@ -14,20 +14,17 @@ function Get-LocalStorageSecret([string] $Name) {
     return [System.Net.NetworkCredential]::new('', (Import-Clixml -Path $file)).Password
 }
 $env:Storage__Provider = 'S3'
-$env:Storage__Primary__Endpoint = 'http://127.0.0.1:19000'
-$env:Storage__Primary__AccessKey = 'local-primary'
-$env:Storage__Primary__SecretKey = Get-LocalStorageSecret 'primary'
-$env:Storage__Backup__Endpoint = 'http://127.0.0.1:19002'
-$env:Storage__Backup__AccessKey = 'local-recovery'
-$env:Storage__Backup__SecretKey = Get-LocalStorageSecret 'recovery'
-$env:Storage__Primary__PathStyle = 'true'
-$env:Storage__Backup__PathStyle = 'true'
-$env:Storage__Primary__Region = 'us-east-1'
-$env:Storage__Backup__Region = 'us-east-1'
-$env:Storage__Contracts = 'wk-contracts'
-$env:Storage__Evidence = 'wk-evidence'
-$env:Storage__Temporary = 'wk-temporary'
-$env:Storage__Recovery = 'wk-recovery'
+foreach ($area in @("Contracts", "Evidence", "Temporary", "Recovery")) {
+    $target = if ($area -eq 'Recovery') { 'recovery' } else { 'primary' }
+    $port = if ($target -eq 'primary') { 19000 } else { 19002 }
+    $prefix = "Storage__${area}__"
+    [Environment]::SetEnvironmentVariable($prefix + 'Endpoint', "http://127.0.0.1:$port")
+    [Environment]::SetEnvironmentVariable($prefix + 'AccessKey', "local-$target")
+    [Environment]::SetEnvironmentVariable($prefix + 'SecretKey', (Get-LocalStorageSecret $target))
+    [Environment]::SetEnvironmentVariable($prefix + 'PathStyle', 'true')
+    [Environment]::SetEnvironmentVariable($prefix + 'Region', 'us-east-1')
+    [Environment]::SetEnvironmentVariable($prefix + 'Bucket', "wk-" + $area.ToLowerInvariant())
+}
 $env:Storage__KeyId = 'local1'
 $env:Storage__Keys__local1 = Get-LocalStorageSecret 'local1'
 docker compose -f "$PSScriptRoot\compose.yaml" up -d

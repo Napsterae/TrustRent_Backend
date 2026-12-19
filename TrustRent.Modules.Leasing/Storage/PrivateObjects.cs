@@ -20,21 +20,21 @@ public interface IPrivateObjects
 public sealed class S3PrivateObjects : IPrivateObjects, IDisposable
 {
     private readonly Dictionary<Container, string> _buckets;
-    private readonly AmazonS3Client _primary;
-    private readonly AmazonS3Client _recovery;
+    private readonly Dictionary<Container, AmazonS3Client> _clients = new();
     public const int Limit = 64 * 1024 * 1024;
 
     public S3PrivateObjects(IConfiguration configuration)
     {
         string Required(string name) => configuration["Storage:" + name]?.Trim() is { Length: > 0 } v
             ? v : throw new InvalidOperationException($"Missing Storage:{name}");
-        _buckets = Enum.GetValues<Container>().ToDictionary(x => x, x => Required(x.ToString()));
+        _buckets = Enum.GetValues<Container>().ToDictionary(x => x, x => Required(x + ":Bucket"));
         if (_buckets.Values.Distinct().Count() != 4 ||
             _buckets.Values.Any(x => !Regex.IsMatch(x, "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")))
             throw new InvalidOperationException("Four distinct private storage buckets are required.");
-        if (Required("Primary:AccessKey") == Required("Backup:AccessKey") ||
-            Required("Primary:SecretKey") == Required("Backup:SecretKey"))
-            throw new InvalidOperationException("Use separate recovery credentials.");
+        foreach (var area in _buckets.Keys.Where(a => a != Container.Recovery))
+            if (Required(area + ":AccessKey") == Required("Recovery:AccessKey") ||
+                Required(area + ":SecretKey") == Required("Recovery:SecretKey"))
+                throw new InvalidOperationException("Use separate recovery credentials.");
 
         AmazonS3Client Connect(string prefix)
         {
@@ -53,11 +53,19 @@ public sealed class S3PrivateObjects : IPrivateObjects, IDisposable
                 });
         }
 
-        _primary = Connect("Primary");
-        _recovery = Connect("Backup");
+        try
+        {
+            foreach (var area in _buckets.Keys)
+                _clients.Add(area, Connect(area.ToString()));
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
-    private AmazonS3Client Client(Container area) => area == Container.Recovery ? _recovery : _primary;
+    private AmazonS3Client Client(Container area) => _clients[area];
     private static string Key(Guid id) => $"v1/{id:N}";
 
     public async Task PutAsync(Container area, Guid id, byte[] bytes, CancellationToken ct)
@@ -80,7 +88,7 @@ public sealed class S3PrivateObjects : IPrivateObjects, IDisposable
     }
 
     public async Task DeleteTemporaryAsync(Guid id, CancellationToken ct) =>
-        await _primary.DeleteObjectAsync(_buckets[Container.Temporary], Key(id), ct);
+        await Client(Container.Temporary).DeleteObjectAsync(_buckets[Container.Temporary], Key(id), ct);
 
     public async Task CheckAsync(CancellationToken ct)
     {
@@ -91,8 +99,7 @@ public sealed class S3PrivateObjects : IPrivateObjects, IDisposable
 
     public void Dispose()
     {
-        _primary.Dispose();
-        _recovery.Dispose();
+        foreach (var client in _clients.Values) client.Dispose();
     }
 }
 
