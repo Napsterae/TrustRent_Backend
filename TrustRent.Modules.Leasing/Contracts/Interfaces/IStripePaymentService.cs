@@ -19,6 +19,7 @@ public interface IStripePaymentService
         decimal? guaranteeLimit = null, DateOnly? guaranteeThrough = null);
     Task CancelWithdrawnActivationAsync(Guid leaseId);
     Task<bool> ConfirmActivationAsync(Guid leaseId, Guid actor);
+    Task DecideCreditAsync(Guid creditId, Guid actor, bool refund);
     Task<ServicePricingDto> GetServicePricingAsync(Guid leaseId, Guid actor);
 
     // Payments

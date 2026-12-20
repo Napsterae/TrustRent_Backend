@@ -321,6 +321,8 @@ builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.DocumentSigningPin
 /* STRIPE / PAYMENTS */
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IStripeAccountService, TrustRent.Modules.Leasing.Services.StripeAccountService>();
 builder.Services.AddScoped<TrustRent.Api.Services.ActivationRecoveryJob>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.ActivationRefundJob>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.IActivationRefunds, TrustRent.Modules.Leasing.Services.ActivationRefunds>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.ManagementEmailJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.SigningDeliveryJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IStripePaymentService, TrustRent.Modules.Leasing.Services.StripePaymentService>();
@@ -920,6 +922,8 @@ if (documentProvider == "S3")
 }
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Api.Services.ActivationRecoveryJob>(
     "recover-management-activation", job => job.ExecuteAsync(), "*/5 * * * *");
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.ActivationRefundJob>(
+    "activation-credit-refunds", job => job.ExecuteAsync(), "*/5 * * * *");
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.ManagementEmailJob>(
     "management-receipts", job => job.RetryAsync(), Cron.Minutely());
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.SigningDeliveryJob>(

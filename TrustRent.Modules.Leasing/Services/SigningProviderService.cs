@@ -174,6 +174,7 @@ public class SigningProviderService : ISigningProviderService
                 resolvedSigners.Any(rs => !result.RecipientIds.TryGetValue(rs.Email, out var id) || string.IsNullOrWhiteSpace(id)))
                 throw new InvalidOperationException("O prestador não confirmou todos os signatários.");
             lease.SignatureProvider = _provider.Name;
+            lease.BillingVersion = Guid.NewGuid();
             lease.ExternalSigningRequestId = result.ExternalRequestId;
             foreach (var rs in resolvedSigners)
                 rs.Signature.ExternalSignerId = result.RecipientIds[rs.Email];

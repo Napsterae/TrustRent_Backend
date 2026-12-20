@@ -534,6 +534,65 @@ public class LeaseServiceTests
         _catalogAccessMock.VerifyNoOtherCalls();
     }
 
+    [Theory]
+    [InlineData("Credit", CreditState.Available, false)]
+    [InlineData("Ask", CreditState.Choice, false)]
+    [InlineData("Refund", CreditState.RefundPending, false)]
+    [InlineData("Credit", CreditState.Available, true)]
+    [InlineData("Ask", CreditState.Choice, true)]
+    [InlineData("Refund", CreditState.RefundPending, true)]
+    public async Task PaidCancellationSnapshotsSettlement(string mode, CreditState expected, bool owner)
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var lease = CreateTestLease(status: LeaseStatus.AwaitingSignatures);
+        lease.ActivationMode = owner ? "Refund" : mode;
+        lease.LandlordActivationMode = owner ? mode : "Ask";
+        lease.LandlordCreditDays = 17;
+        lease.CreditDays = 30;
+        lease.ServiceIntentId = "pi_test";
+        lease.ServicePaidAt = DateTime.UtcNow;
+        db.Add(lease);
+        await db.SaveChangesAsync();
+        var reason = new TrustRent.Modules.Leasing.Contracts.DTOs.CancelLeaseDto { Reason = "Cancelamento" };
+        await service.CancelLeaseAsync(lease.Id, owner ? lease.LandlordId : lease.TenantId, reason);
+        var row = await db.ActivationCredits.SingleAsync();
+        Assert.Equal(expected, row.State);
+        Assert.Equal(6000, row.Cents);
+        Assert.Equal(lease.LandlordId, row.LandlordId);
+        Assert.InRange((row.ExpiresAt - row.CreatedAt).TotalHours, owner ? 407 : 719, owner ? 409 : 721);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CancelLeaseAsync(lease.Id, lease.LandlordId, reason));
+        Assert.Single(db.ActivationCredits);
+    }
+
+    [Fact]
+    public async Task ConcludedAgreementCannotGenerateCancellationCredit()
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var lease = CreateTestLease(status: LeaseStatus.AwaitingPayment);
+        db.Add(lease);
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CancelLeaseAsync(lease.Id, lease.LandlordId,
+            new TrustRent.Modules.Leasing.Contracts.DTOs.CancelLeaseDto { Reason = "Cancelamento" }));
+        Assert.Empty(db.ActivationCredits);
+    }
+
+    [Fact]
+    public async Task LiveSigningSessionBlocksCancellationAndSettlement()
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var lease = CreateTestLease(status: LeaseStatus.PendingLandlordSignature);
+        lease.ExternalSigningRequestId = "test";
+        db.Add(lease);
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CancelLeaseAsync(lease.Id, lease.LandlordId,
+            new TrustRent.Modules.Leasing.Contracts.DTOs.CancelLeaseDto { Reason = "Cancelamento" }));
+        Assert.Equal(LeaseStatus.PendingLandlordSignature, lease.Status);
+        Assert.Empty(db.ActivationCredits);
+    }
+
     // --- CancelLeaseAsync ---
 
     [Fact]

@@ -204,7 +204,21 @@ public class RentalActivationFlowTests
             return Task.FromResult(intent);
         });
         payments.SetGetResult(intent);
+        // Preserve the plain activation cases and exercise both full credit and a Stripe top-up.
+        var priorCents = guest ? 0 : official ? 3000 : 6000;
+        if (priorCents > 0)
+        {
+            var previous = new Lease { Id = Guid.NewGuid(), ApplicationId = Guid.NewGuid(), LandlordId = owner,
+                PropertyId = property.Id, TenantId = Guid.NewGuid(), Status = LeaseStatus.Cancelled,
+                ServicePaidAt = DateTime.UtcNow.AddDays(-29), ServiceIntentId = "pi_" + Guid.NewGuid(),
+                ActivationMode = "Credit", CreditDays = 30, AdvanceAtStart = true, DurationMonths = official ? 6 : 12 };
+            db.Leases.Add(previous);
+            await new ActivationLedger(db).ReleaseAsync(previous, DateTime.UtcNow.AddDays(-29));
+            await db.SaveChangesAsync();
+        }
         var offer = await payments.GetServicePricingAsync(lease.Id, owner);
+        Assert.Equal(priorCents / 100m, offer.CreditApplied);
+        Assert.Equal(60m - priorCents / 100m, offer.AmountDue);
         Task Begin() => payments.BeginActivationAsync(lease.Id, owner, offer.Version, offer.OfferHash!,
             official ? 1800 : null, official ? DateOnly.FromDateTime(start.AddMonths(6)) : null);
         await Assert.ThrowsAsync<RoomConflictException>(Begin);
@@ -219,10 +233,18 @@ public class RentalActivationFlowTests
             await room.ConfirmAsync(app.Id, certificate, recipient, ApplicationDocuments.StatementVersion, default);
         }
         await Begin();
-        Assert.Equal(intent.Id, lease.ServiceIntentId);
-        Assert.Equal(LeaseStatus.AwaitingServiceActivation, lease.Status);
-        intent.Status = "succeeded";
-        await payments.HandlePaymentSucceededAsync(intent.Id);
+        if (priorCents == 6000) Assert.Null(lease.ServiceIntentId);
+        else
+        {
+            Assert.Equal(intent.Id, lease.ServiceIntentId);
+            Assert.Equal(6000 - priorCents, intent.AmountReceived);
+            Assert.Equal(LeaseStatus.AwaitingServiceActivation, lease.Status);
+            intent.Status = "succeeded";
+            await payments.HandlePaymentSucceededAsync(intent.Id);
+        }
+        Assert.Equal(priorCents, lease.ActivationCreditCents);
+        Assert.Equal(priorCents, await db.ActivationCredits.Where(c => c.LeaseId == lease.Id &&
+            c.State == CreditState.Applied).SumAsync(c => c.Cents));
         Assert.NotNull(lease.ServicePaidAt);
         Assert.NotNull((await payments.GetServicePricingAsync(lease.Id, owner)).Acceptance?.SentAt);
         await Assert.ThrowsAsync<InvalidOperationException>(() => payments.CreateInitialPaymentAsync(lease.Id, tenant, null));

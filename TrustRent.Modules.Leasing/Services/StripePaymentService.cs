@@ -37,6 +37,7 @@ public partial class StripePaymentService : IStripePaymentService
     private readonly ICatalogAccessService? _catalogAccess;
     private readonly IConfiguration _configuration;
     private readonly TrustRent.Modules.Leasing.Storage.IDeliveryGate? _delivery;
+    private readonly IActivationRefunds? _activationRefunds;
     private readonly int _platformFeePerMonth;
 
     public StripePaymentService(
@@ -53,8 +54,10 @@ public partial class StripePaymentService : IStripePaymentService
         IUserService? userService = null,
         ICatalogAccessService? catalogAccess = null,
         ILeaseService? leaseService = null,
-        TrustRent.Modules.Leasing.Storage.IDeliveryGate? delivery = null)
+        TrustRent.Modules.Leasing.Storage.IDeliveryGate? delivery = null,
+        IActivationRefunds? activationRefunds = null)
     {
+        _activationRefunds = activationRefunds;
         _leaseService = leaseService;
         _delivery = delivery;
         _db = db;

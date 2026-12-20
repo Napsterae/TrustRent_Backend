@@ -288,6 +288,10 @@ public static partial class LeaseEndpoints
                     var lease = await service.CancelLeaseAsync(leaseId, userId, dto);
                     return Results.Ok(lease);
                 }
+                catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+                {
+                    return Results.Conflict("O estado do arrendamento mudou. Atualiza a candidatura.");
+                }
                 catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }

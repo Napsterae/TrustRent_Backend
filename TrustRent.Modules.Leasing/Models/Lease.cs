@@ -7,6 +7,11 @@ public class Lease
 {
     public Guid Id { get; set; }
     public bool RequiresServiceActivation { get; set; }
+    public string? LandlordActivationMode { get; set; }
+    public int? LandlordCreditDays { get; set; }
+    public string? ActivationMode { get; set; }
+    public int? CreditDays { get; set; }
+    public int ActivationCreditCents { get; set; }
     public string? ServiceIntentId { get; set; }
     public DateTime? ServiceAcceptedAt { get; set; }
     public DateTime? ServicePaidAt { get; set; }

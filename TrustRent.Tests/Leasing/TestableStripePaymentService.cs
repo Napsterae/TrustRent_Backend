@@ -48,7 +48,8 @@ public class TestableStripePaymentService : StripePaymentService
         ILeaseService? leaseService = null,
         TrustRent.Modules.Leasing.Storage.IDeliveryGate? delivery = null)
         : base(db, leaseAccess, leaseActivation, stripeAccount, notification, config, logger,
-               backgroundJobs, commContent, emailService, userService, catalogAccess, leaseService, delivery)
+               backgroundJobs, commContent, emailService, userService, catalogAccess, leaseService, delivery,
+               Moq.Mock.Of<IActivationRefunds>(gateway => gateway.IsFundedAsync(Moq.It.IsAny<TrustRent.Modules.Leasing.Models.Lease>(), Moq.It.IsAny<int>()) == Task.FromResult(true)))
     {
     }
 

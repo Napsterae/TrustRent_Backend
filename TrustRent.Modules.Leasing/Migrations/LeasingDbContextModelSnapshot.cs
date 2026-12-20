@@ -23,12 +23,95 @@ namespace TrustRent.Modules.Leasing.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.ActivationCredit", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Cents")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("LandlordId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RefundId")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("RefundStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReservedFor")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ReviewReason")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("SourceLeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LeaseId");
+
+                    b.HasIndex("RefundId")
+                        .IsUnique();
+
+                    b.HasIndex("ReservedFor");
+
+                    b.HasIndex("SourceLeaseId");
+
+                    b.HasIndex("State", "ExpiresAt");
+
+                    b.HasIndex("LandlordId", "PropertyId", "State");
+
+                    b.ToTable("ActivationCredits", "leasing");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.AdvanceRentPolicy", b =>
                 {
                     b.Property<int>("Id")
                         .HasColumnType("integer");
 
+                    b.Property<string>("ActivationMode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("CreditDays")
+                        .HasColumnType("integer");
+
                     b.Property<int>("HandoverDays")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LandlordActivationMode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("LandlordCreditDays")
                         .HasColumnType("integer");
 
                     b.Property<bool>("PermanentAtStart")
@@ -55,7 +138,11 @@ namespace TrustRent.Modules.Leasing.Migrations
                         new
                         {
                             Id = 1,
+                            ActivationMode = "Credit",
+                            CreditDays = 30,
                             HandoverDays = 14,
+                            LandlordActivationMode = "Credit",
+                            LandlordCreditDays = 30,
                             PermanentAtStart = true,
                             Revision = 0,
                             TemporaryAtStart = true
@@ -67,6 +154,12 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<int>("ActivationCreditCents")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ActivationMode")
+                        .HasColumnType("text");
 
                     b.Property<bool?>("AdvanceAtStart")
                         .HasColumnType("boolean");
@@ -126,6 +219,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("CreditDays")
+                        .HasColumnType("integer");
+
                     b.Property<decimal?>("Deposit")
                         .HasColumnType("numeric");
 
@@ -182,6 +278,12 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<bool>("IsRegisteredWithTaxAuthority")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("LandlordActivationMode")
+                        .HasColumnType("text");
+
+                    b.Property<int?>("LandlordCreditDays")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime?>("LandlordHandoverAt")
                         .HasColumnType("timestamp with time zone");
@@ -1724,6 +1826,26 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.HasIndex("State", "ExpiresAt");
 
                     b.ToTable("Documents", "leasing");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.ActivationCredit", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany()
+                        .HasForeignKey("LeaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany()
+                        .HasForeignKey("ReservedFor")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany()
+                        .HasForeignKey("SourceLeaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LeaseDispute", b =>

@@ -12,6 +12,7 @@ namespace TrustRent.Api.Endpoints;
 
 public static class StripeEndpoints
 {
+    public record CreditDecision(string? Action);
     public record ServiceConsent(string Version, bool Accepted, bool StartNow, string OfferHash,
         decimal? GuaranteeLimit = null, DateOnly? GuaranteeThrough = null);
 
@@ -185,6 +186,22 @@ public static class StripeEndpoints
         #endregion
 
         #region Payments
+
+        payments.MapPost("/activation-credits/{id:guid}", async (Guid id, CreditDecision decision, ClaimsPrincipal user,
+            IStripePaymentService service, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+            if (decision.Action is not ("Credit" or "Refund")) return Results.BadRequest();
+            try
+            {
+                await service.DecideCreditAsync(id, actor, decision.Action == "Refund");
+                return Results.NoContent();
+            }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
+        }).RequireAuthorization();
 
         payments.MapGet("/lease/{leaseId:guid}/service", async (Guid leaseId, ClaimsPrincipal user,
             IStripePaymentService service, HttpResponse response) =>

@@ -133,6 +133,7 @@ public class CatalogAccessService : ICatalogAccessService
         if (application == null) return;
 
         // A redelivery can repair a missed transition, but must never rewind a terminal application.
+        if (application.Status == ApplicationStatus.Rejected) return;
         if (newStatus == (int)ApplicationStatus.AwaitingPayment &&
             application.Status != ApplicationStatus.ContractPendingSignature)
             return;

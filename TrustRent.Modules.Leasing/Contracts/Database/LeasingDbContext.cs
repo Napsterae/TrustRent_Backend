@@ -17,6 +17,7 @@ public class LeasingDbContext : DbContext
     public DbSet<Payment> Payments { get; set; }
     public DbSet<StripeAccount> StripeAccounts { get; set; }
     public DbSet<TenantPaymentMethod> TenantPaymentMethods { get; set; }
+    public DbSet<ActivationCredit> ActivationCredits => Set<ActivationCredit>();
     public DbSet<AdvanceRentPolicy> AdvanceRentPolicies => Set<AdvanceRentPolicy>();
     public DbSet<ManagementDocument> ManagementDocuments => Set<ManagementDocument>();
     public DbSet<Lease> Leases { get; set; }
@@ -53,6 +54,13 @@ public class LeasingDbContext : DbContext
             b.HasIndex(d => d.RelatedId);
             b.Property(d => d.Audience).HasMaxLength(64);
             b.HasIndex(d => new { d.ScopeId, d.Slot }).IsUnique();
+        });
+        modelBuilder.Entity<ActivationCredit>(b =>
+        {
+            b.Property(c => c.State).HasConversion<string>().HasMaxLength(30);
+            b.HasOne<Lease>().WithMany().HasForeignKey(c => c.SourceLeaseId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<Lease>().WithMany().HasForeignKey(c => c.LeaseId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<Lease>().WithMany().HasForeignKey(c => c.ReservedFor).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.Id).ValueGeneratedNever();
         modelBuilder.Entity<AdvanceRentPolicy>().HasData(new AdvanceRentPolicy());

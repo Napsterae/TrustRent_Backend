@@ -21,21 +21,31 @@ public partial class StripePaymentService
         return lease;
     }
 
-    private ServicePricingDto Offer(Lease lease)
+    private async Task<ServicePricingDto> OfferAsync(Lease lease)
     {
+        var credits = await new ActivationLedger(_db).AvailableAsync(lease, DateTime.UtcNow, false);
+        var reference = ActivationLedger.Reference(credits);
         var plan = ServicePricing.Tiered(lease) ? ServicePricing.Preview(lease) : null;
         var fee = lease.RequiresServiceActivation ? ServicePricing.Activation(lease) : 0;
         var version = lease.ServiceTermsVersion ?? ServicePricing.VersionFor(lease);
-        var terms = (ServicePricing.TermsFor(lease) + "\n\n" + ServicePricing.WithdrawalTerms).ReplaceLineEndings("\n");
+        var credit = Math.Min(fee, credits.Sum(c => c.Cents) / 100m);
+        var due = fee - credit;
+        var adjustment = credit > 0 ? FormattableString.Invariant(
+            $"\n\nCrédito aplicado {credit:F2} EUR. A pagar agora {due:F2} EUR. Reembolso do excedente {credits.Sum(c => c.Cents) / 100m - credit:F2} EUR. Referência {reference}.") : "";
+        var terms = (ServicePricing.TermsFor(lease) + ActivationLedger.Conditions(lease) + adjustment + "\n\n" + ServicePricing.WithdrawalTerms).ReplaceLineEndings("\n");
         const string consent = "Li e aceito as condições e os preços do serviço de gestão da WeKaza.";
         var start = "Peço expressamente que a gestão comece " +
-            (fee == 0 ? "após a confirmação" : "após o pagamento") +
+            (due == 0 ? "após a confirmação" : "após o pagamento") +
             ", antes de terminar o prazo de livre resolução. Compreendo que posso ter de pagar a parte do serviço já prestada.";
         var text = string.Join("\n\n", version, terms, consent, start);
         return new(version, fee, _platformFeePerMonth / 100m, lease.RequiresServiceActivation ? ServicePricing.Discount : 0,
             0, 0, 0, null, null, lease.RequiresServiceActivation ? terms : "", consent, null, plan?.TotalFees,
-            plan?.TotalDiscount, lease.IsOpenEnded ? null : plan?.RegularMonths, start, text, ManagementDocument.Digest(text));
+            plan?.TotalDiscount, lease.IsOpenEnded ? null : plan?.RegularMonths, start, text, ManagementDocument.Digest(text),
+            CreditApplied: credit, AmountDue: due, CreditReference: reference);
     }
+
+    public Task DecideCreditAsync(Guid creditId, Guid actor, bool refund) =>
+        new ActivationLedger(_db).ChooseAsync(creditId, actor, refund, DateTime.UtcNow);
 
     public async Task<ServicePricingDto> GetServicePricingAsync(Guid leaseId, Guid actor)
     {
@@ -43,14 +53,20 @@ public partial class StripePaymentService
         var docs = await _db.ManagementDocuments.AsNoTracking().Where(d => d.LeaseId == leaseId && d.LandlordId == actor).ToListAsync();
         var accepted = docs.SingleOrDefault(d => d.Kind == ManagementDocument.Acceptance);
         var withdrawn = docs.SingleOrDefault(d => d.Kind == ManagementDocument.Withdrawal);
-        var quote = accepted?.QuoteJson == null ? Offer(lease) : JsonSerializer.Deserialize<ServicePricingDto>(accepted.QuoteJson)!;
+        var quote = accepted?.QuoteJson == null ? await OfferAsync(lease) : JsonSerializer.Deserialize<ServicePricingDto>(accepted.QuoteJson)!;
         var balance = await ServicePricing.BalanceAsync(_db, lease);
         var closed = lease.ManagementEndedAt.HasValue || lease.Status is LeaseStatus.TerminatedEarly or LeaseStatus.Expired or LeaseStatus.Cancelled;
         var owner = _userService == null ? null : await _userService.GetProfileAsync(actor);
+        var credits = await _db.ActivationCredits.AsNoTracking().Where(c => c.LandlordId == actor &&
+            c.PropertyId == lease.PropertyId && (c.LeaseId == leaseId || c.SourceLeaseId == leaseId ||
+                (lease.Status == LeaseStatus.AwaitingServiceActivation &&
+                    (c.State == CreditState.Choice || c.State == CreditState.Available || c.ReservedFor == leaseId))))
+            .OrderBy(c => c.ExpiresAt).ToListAsync();
         return quote with
         {
+            Credits = credits.Select(c => new ActivationCreditDto(c.Id, c.Cents / 100m, c.State.ToString(), c.ExpiresAt)).ToList(),
             Used = balance.Used, Reserved = balance.Reserved, Available = closed ? 0 : balance.Available,
-            UnusedAtClosure = closed ? balance.Available : 0,
+            UnusedAtClosure = closed && credits.Count == 0 ? balance.Available : 0,
             PaidAt = lease.ServicePaidAt, EndedAt = lease.ManagementEndedAt, AcceptedAt = lease.ServiceAcceptedAt,
             Acceptance = accepted?.Receipt(), Withdrawal = withdrawn?.Receipt(),
             AccountName = owner?.Name, AccountEmail = owner?.Email,
@@ -63,7 +79,7 @@ public partial class StripePaymentService
     {
         var lease = await LandlordLeaseAsync(leaseId, actor);
         var document = await _db.ManagementDocuments.FindAsync(leaseId, ManagementDocument.Acceptance);
-        var quote = document?.QuoteJson == null ? Offer(lease) : JsonSerializer.Deserialize<ServicePricingDto>(document.QuoteJson)!;
+        var quote = document?.QuoteJson == null ? await OfferAsync(lease) : JsonSerializer.Deserialize<ServicePricingDto>(document.QuoteJson)!;
         if (quote.SetupFee != ServicePricing.Activation(lease) || quote.Version != termsVersion ||
             !lease.RequiresServiceActivation || lease.Status != LeaseStatus.AwaitingServiceActivation ||
             lease.ServicePaidAt != null || termsVersion != ServicePricing.VersionFor(lease) ||
@@ -106,6 +122,10 @@ public partial class StripePaymentService
         if (document == null)
         {
             var now = DateTime.UtcNow;
+            if (quote.SetupFee > 0 && await _db.ActivationCredits.AnyAsync(c => c.LandlordId == actor &&
+                c.PropertyId == lease.PropertyId && c.State == CreditState.Choice && c.ExpiresAt > now))
+                throw new InvalidOperationException("Escolhe o destino da taxa anterior antes de continuar.");
+            await new ActivationLedger(_db).ReserveAsync(lease, quote, now);
             lease.GuaranteeLimit = guaranteeLimit;
             lease.GuaranteeThrough = guaranteeThrough;
             document = ManagementDocument.Record(lease, now, quote);
@@ -133,7 +153,21 @@ public partial class StripePaymentService
             throw new InvalidOperationException("A ativação já não está pendente.");
         // An upload or expiry during email delivery invalidates the earlier check.
         if (_delivery != null) await _delivery.RequireBeforeActivationAsync(lease.ApplicationId, lease.Id);
-        if (ServicePricing.Activation(lease) == 0)
+        var reserved = await new ActivationLedger(_db).ReservedAsync(lease, DateTime.UtcNow);
+        foreach (var sourceId in reserved.Select(c => c.SourceLeaseId).Distinct())
+        {
+            var source = await _db.Leases.AsNoTracking().SingleAsync(l => l.Id == sourceId);
+            var refunded = await _db.ActivationCredits.Where(c => c.SourceLeaseId == sourceId &&
+                c.State == CreditState.Refunded).SumAsync(c => c.Cents);
+            if (source.LandlordId != actor || source.PropertyId != lease.PropertyId || _activationRefunds == null ||
+                await _db.ManagementDocuments.AnyAsync(d => d.LeaseId == sourceId && d.Kind == ManagementDocument.Withdrawal) ||
+                !await _activationRefunds.IsFundedAsync(source, refunded))
+                throw new InvalidOperationException("O crédito precisa de verificação pelo apoio antes da ativação.");
+        }
+        var due = ActivationLedger.Due(lease);
+        if (due < 0 || due != (quote.AmountDue ?? quote.SetupFee) * 100)
+            throw new InvalidOperationException("O valor da ativação mudou. Atualiza a candidatura.");
+        if (due == 0)
         {
             var service = _leaseService ?? throw new InvalidOperationException("Serviço indisponível.");
             await service.CompleteServiceActivationAsync(lease.Id, null);
@@ -143,7 +177,7 @@ public partial class StripePaymentService
         var intent = lease.ServiceIntentId == null
             ? await StripeCreatePaymentIntentAsync(new PaymentIntentCreateOptions
             {
-                Amount = (long)(ServicePricing.Activation(lease) * 100), Currency = "eur",
+                Amount = due, Currency = "eur",
                 Description = "WeKaza · Ativação da gestão do arrendamento",
                 AutomaticPaymentMethods = new PaymentIntentAutomaticPaymentMethodsOptions { Enabled = true, AllowRedirects = "never" },
                 Metadata = new Dictionary<string, string>
@@ -160,7 +194,7 @@ public partial class StripePaymentService
             await _db.SaveChangesAsync();
         }
 
-        return new(intent.ClientSecret, lease.Id, ServicePricing.Activation(lease), "eur", intent.Status, document.Receipt());
+        return new(intent.ClientSecret, lease.Id, due / 100m, "eur", intent.Status, document.Receipt());
     }
 
     public async Task CancelWithdrawnActivationAsync(Guid leaseId)
@@ -176,11 +210,11 @@ public partial class StripePaymentService
     public async Task<bool> ConfirmActivationAsync(Guid leaseId, Guid actor)
     {
         var lease = await LandlordLeaseAsync(leaseId, actor);
-        if (ServicePricing.Activated(lease)) return lease.Status != LeaseStatus.ManagementEnded;
+        if (ServicePricing.Activated(lease)) return lease.Status is not (LeaseStatus.ManagementEnded or LeaseStatus.Cancelled);
         if (lease.ServiceIntentId == null) throw new InvalidOperationException("Falta iniciar o pagamento.");
         var intent = await StripeGetPaymentIntentAsync(lease.ServiceIntentId);
         if (intent.Status != "succeeded") return false;
-        if (intent.Id != lease.ServiceIntentId || intent.AmountReceived != ServicePricing.Activation(lease) * 100 ||
+        if (intent.Id != lease.ServiceIntentId || intent.AmountReceived != ActivationLedger.Due(lease) ||
             intent.Currency != "eur" || intent.Metadata?.GetValueOrDefault("type") != "management_activation" ||
             intent.Metadata.GetValueOrDefault("lease_id") != lease.Id.ToString() ||
             intent.Metadata.GetValueOrDefault("landlord_id") != actor.ToString() ||

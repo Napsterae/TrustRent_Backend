@@ -32,7 +32,8 @@ public static class AdminLeasingEndpoints
     private static Guid GetAdminId(HttpContext ctx) =>
         Guid.Parse(ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? ctx.User.FindFirst("sub")!.Value);
 
-    public record AdvanceSettings(int Revision, bool? PermanentAtStart, bool? TemporaryAtStart, string? Reason, int? HandoverDays = null);
+    public record AdvanceSettings(int Revision, bool? PermanentAtStart, bool? TemporaryAtStart, string? Reason, int? HandoverDays = null,
+        string? ActivationMode = null, int? CreditDays = null, string? LandlordActivationMode = null, int? LandlordCreditDays = null);
     public record TerminateLeaseRequest(string Reason);
     public record ReasonRequest(string? Reason);
 
@@ -42,7 +43,7 @@ public static class AdminLeasingEndpoints
         billing.MapGet("/", async (LeasingDbContext db) =>
         {
             var rule = await db.AdvanceRentPolicies.AsNoTracking().SingleAsync(p => p.Id == 1);
-            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.UpdatedAt });
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.UpdatedAt });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
 
         billing.MapPut("/", async (AdvanceSettings input, LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
@@ -55,6 +56,13 @@ public static class AdminLeasingEndpoints
             var before = JsonSerializer.Serialize(rule);
             if (input.HandoverDays is < 1 or > 90)
                 return Results.BadRequest(new { error = "Indica entre 1 e 90 dias para o registo da entrega." });
+            if (input.LandlordActivationMode is not (null or "Credit" or "Ask" or "Refund") ||
+                input.LandlordCreditDays is < 1 or > 90 || input.ActivationMode is not (null or "Credit" or "Ask" or "Refund") || input.CreditDays is < 1 or > 90)
+                return Results.BadRequest(new { error = "Escolhe uma opção de reembolso e um prazo entre 1 e 90 dias." });
+            rule.LandlordActivationMode = input.LandlordActivationMode ?? rule.LandlordActivationMode;
+            rule.LandlordCreditDays = input.LandlordCreditDays ?? rule.LandlordCreditDays;
+            rule.ActivationMode = input.ActivationMode ?? rule.ActivationMode;
+            rule.CreditDays = input.CreditDays ?? rule.CreditDays;
             rule.HandoverDays = input.HandoverDays ?? rule.HandoverDays;
             rule.PermanentAtStart = input.PermanentAtStart.Value;
             rule.TemporaryAtStart = input.TemporaryAtStart.Value;
@@ -65,7 +73,7 @@ public static class AdminLeasingEndpoints
             catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
             await audit.WriteAsync(GetAdminId(ctx), "settings.advance_rent", "AdvanceRentPolicy", "1",
                 before, JsonSerializer.Serialize(rule), input.Reason.Trim(), ctx);
-            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.UpdatedAt });
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.UpdatedAt });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
 
         // ===== Applications =====
@@ -163,6 +171,14 @@ public static class AdminLeasingEndpoints
                     ActivationPrice = TrustRent.Modules.Leasing.Services.ServicePricing.Activation(x.DurationMonths,
                         x.AdvanceAtStart.HasValue && x.ServiceTermsVersion != TrustRent.Modules.Leasing.Services.ServicePricing.Version &&
                         x.LeaseRegime != LeaseRegime.OpenEnded, x.AdvanceRentMonths),
+                    x.ActivationMode, x.CreditDays, x.LandlordActivationMode, x.LandlordCreditDays, x.ActivationCreditCents,
+                    ActivationSettlements = db.ActivationCredits.Where(c => c.LeaseId == x.Id ||
+                        c.SourceLeaseId == x.Id || c.ReservedFor == x.Id)
+                        .OrderBy(c => c.CreatedAt).Select(c => new
+                        {
+                            c.Id, c.SourceLeaseId, c.LeaseId, c.Cents, State = c.State.ToString(), c.ExpiresAt,
+                            c.UpdatedAt, c.RefundId, c.ReviewReason
+                        }).ToList(),
                     ManagementDocuments = db.ManagementDocuments.Where(d => d.LeaseId == x.Id)
                         .OrderBy(d => d.RecordedAt).Select(d => new
                         {
