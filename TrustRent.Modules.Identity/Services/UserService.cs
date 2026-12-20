@@ -121,7 +121,8 @@ public class UserService : IUserService
             user.PendingPhoneCountryCode,
             user.PendingPhoneNumber,
             normalizedPendingPhoneContactPlatform,
-            user.IsSuspended
+            user.IsSuspended,
+            user.IsSuspended ? user.SuspensionNotice : null
         );
     }
 

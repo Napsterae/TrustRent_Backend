@@ -630,9 +630,7 @@ public static class PropertyEndpoints
             // Private listings stay accessible to the owner and existing participants.
             if (currentUserId != property.LandlordId && !(currentUserId.HasValue && currentUserId == property.TenantId)
                 && (existingApplication == null || !IsActiveApplicationStatus(existingApplication.Status))
-                && (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || property.ModerationStatus is "flagged" or "rejected" || property.AdditionalOwners > 0 && !property.AuthorityComplete || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance || property.TenantId.HasValue
-                    || string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
-                || !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date)))
+                && !property.CanShowPublicDetail())
                 return Results.NotFound();
 
             // 4. Ir buscar o senhorio ao Identity

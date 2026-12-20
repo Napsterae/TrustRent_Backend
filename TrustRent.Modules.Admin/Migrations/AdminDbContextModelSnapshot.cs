@@ -383,6 +383,39 @@ namespace TrustRent.Modules.Admin.Migrations
                     b.ToTable("FeatureFlags", "admin");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Admin.Models.ListingReportChallenge", b =>
+                {
+                    b.Property<string>("MailboxIndex")
+                        .HasColumnType("text");
+
+                    b.Property<int>("Attempts")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CodeIndex")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Id")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("IssuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("PropertyId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("MailboxIndex");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.ToTable("ListingReportChallenges", "admin");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Admin.Models.PaymentOperation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -534,6 +567,9 @@ namespace TrustRent.Modules.Admin.Migrations
                     b.Property<bool>("DiagnosticsConsent")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("EncryptedGuestContact")
+                        .HasColumnType("text");
+
                     b.Property<bool>("IsArchived")
                         .HasColumnType("boolean");
 
@@ -556,6 +592,9 @@ namespace TrustRent.Modules.Admin.Migrations
 
                     b.Property<int>("Priority")
                         .HasColumnType("integer");
+
+                    b.Property<Guid?>("ReportedPropertyId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("SourceChannel")
                         .IsRequired()

@@ -52,6 +52,8 @@ public class User
     // Backoffice / moderação
     public bool IsSuspended { get; set; } = false;
     public DateTime? SuspendedAt { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SuspensionNotice { get; set; }
     public string? SuspendedReason { get; set; }
     public Guid? SuspendedByAdminId { get; set; }
     public DateTime? AnonymizedAt { get; set; }

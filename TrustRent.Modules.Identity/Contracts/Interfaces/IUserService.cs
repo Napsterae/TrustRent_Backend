@@ -89,7 +89,8 @@ public record UserProfileDto(
     string? PendingPhoneCountryCode = null,
     string? PendingPhoneNumber = null,
     string? PendingPhoneContactPlatform = null,
-    bool IsSuspended = false
+    bool IsSuspended = false,
+    string? SuspensionNotice = null
 );
 public record VerificationResultDto(
     bool IsIdentityVerified, 

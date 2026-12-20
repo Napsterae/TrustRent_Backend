@@ -24,7 +24,7 @@ public static partial class AdminUsersPublicEndpoints
         Guid.Parse(ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                 ?? ctx.User.FindFirst("sub")!.Value);
 
-    public record SuspendRequest(string Reason);
+    public record SuspendRequest(string Reason, bool ShareReason = false);
     public record AnonymizeRequest(string Reason);
 
     public static void MapAdminUsersPublicEndpoints(this IEndpointRouteBuilder app)
@@ -93,10 +93,13 @@ public static partial class AdminUsersPublicEndpoints
             var u = await db.Users.FirstOrDefaultAsync(x => x.Id == id);
             if (u is null) return Results.NotFound();
             if (u.IsSuspended) return Results.BadRequest(new { error = "Já suspenso." });
+            if (string.IsNullOrWhiteSpace(req.Reason) || req.Reason.Trim().Length > 500)
+                return Results.BadRequest(new { error = "Indica o motivo da suspensão em até 500 caracteres." });
             var before = JsonSerializer.Serialize(new { u.IsSuspended, u.SuspendedReason });
             u.IsSuspended = true;
             u.SuspendedAt = DateTime.UtcNow;
-            u.SuspendedReason = req.Reason;
+            u.SuspendedReason = req.Reason.Trim();
+            u.SuspensionNotice = req.ShareReason ? u.SuspendedReason : null;
             u.SuspendedByAdminId = GetAdminId(ctx);
             await db.SaveChangesAsync();
             await audit.WriteAsync(GetAdminId(ctx), "user.suspend", "User", id.ToString(), before, JsonSerializer.Serialize(new { u.IsSuspended, u.SuspendedReason }), req.Reason, ctx);
@@ -112,6 +115,7 @@ public static partial class AdminUsersPublicEndpoints
             var before = JsonSerializer.Serialize(new { u.IsSuspended });
             u.IsSuspended = false;
             u.SuspendedAt = null;
+            u.SuspensionNotice = null;
             u.SuspendedReason = null;
             u.SuspendedByAdminId = null;
             await db.SaveChangesAsync();
@@ -169,6 +173,7 @@ public static partial class AdminUsersPublicEndpoints
             u.AnonymizedByAdminId = GetAdminId(ctx);
             u.IsSuspended = true;
             u.SuspendedAt = u.SuspendedAt ?? DateTime.UtcNow;
+            u.SuspensionNotice = null;
             u.SuspendedReason = "Perfil removido (RGPD)";
             await db.SaveChangesAsync();
             await audit.WriteAsync(GetAdminId(ctx), "user.anonymize", "User", id.ToString(), before, null, req.Reason, ctx);

@@ -29,7 +29,7 @@ using TrustRent.Shared.Models;
 
 namespace TrustRent.Tests.Api;
 
-public class AdminPropertiesOwnershipEndpointsTests
+public partial class AdminPropertiesOwnershipEndpointsTests
 {
     [Fact]
     public async Task Moderate_FlaggedListingRequiresMatchingReferenceAndReason()
@@ -322,6 +322,8 @@ public class AdminPropertiesOwnershipEndpointsTests
             AdminDb = scope.ServiceProvider.GetRequiredService<AdminDbContext>();
         }
 
+        public Mock<TrustRent.Shared.Contracts.Interfaces.IEmailService> Mail =>
+            Mock.Get(_scope.ServiceProvider.GetRequiredService<TrustRent.Shared.Contracts.Interfaces.IEmailService>());
         public HttpClient Client { get; }
         public CatalogDbContext CatalogDb { get; }
         public IdentityDbContext IdentityDb { get; }
@@ -343,6 +345,7 @@ public class AdminPropertiesOwnershipEndpointsTests
             builder.Services.AddDbContext<IdentityDbContext>(o => o.UseInMemoryDatabase($"identity-{dbSuffix}"));
             builder.Services.AddDbContext<AdminDbContext>(o => o.UseInMemoryDatabase($"admin-{dbSuffix}"));
             builder.Services.AddScoped<IAuditLogService, AuditLogService>();
+            builder.Services.AddSingleton(Mock.Of<TrustRent.Shared.Contracts.Interfaces.IEmailService>());
             var permissions = new Mock<IPermissionService>();
             permissions.Setup(p => p.HasPermissionAsync(It.IsAny<Guid>(), PermissionCodes.PropertiesReject, It.IsAny<CancellationToken>())).ReturnsAsync(true);
             permissions.Setup(p => p.HasPermissionAsync(It.IsAny<Guid>(), PermissionCodes.PropertiesEdit, It.IsAny<CancellationToken>())).ReturnsAsync(true);
@@ -355,6 +358,7 @@ public class AdminPropertiesOwnershipEndpointsTests
                     options.DefaultAuthenticateScheme = AdminModuleExtensions.AuthScheme;
                     options.DefaultChallengeScheme = AdminModuleExtensions.AuthScheme;
                 })
+                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Bearer", _ => { })
                 .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(AdminModuleExtensions.AuthScheme, _ => { });
 
             builder.Services.AddAuthorization(options =>
@@ -381,6 +385,8 @@ public class AdminPropertiesOwnershipEndpointsTests
             app.UseAuthentication();
             app.UseAuthorization();
             app.MapAdminPropertiesEndpoints();
+            app.MapListingReports();
+            app.MapSupportTicketsEndpoints();
             await app.StartAsync();
 
             var scope = app.Services.CreateScope();

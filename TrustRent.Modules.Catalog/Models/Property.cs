@@ -5,6 +5,13 @@ namespace TrustRent.Modules.Catalog.Models;
 
 public class Property
 {
+    public bool CanShowPublicDetail() =>
+        IsPublic && ModerationStatus is not ("flagged" or "rejected") && (AdditionalOwners <= 0 || AuthorityComplete)
+        && RentDeclarationId.HasValue && !IsBlocked && !IsUnderMaintenance && TenantId == null
+        && TemporaryHousing.Supports(LeaseRegime, NonPermanentReason)
+        && !string.IsNullOrWhiteSpace(EnergyClass) && !string.IsNullOrWhiteSpace(EnergyCertificateNumber)
+        && EnergyCertificateExpiryDate >= DateTime.UtcNow.Date;
+
     public Guid Id { get; set; }
     public Guid LandlordId { get; set; } // Relacionamento (simulado) com o dono do imóvel
     public Guid? TenantId { get; set; }   // Relacionamento (simulado) com o inquilino atual

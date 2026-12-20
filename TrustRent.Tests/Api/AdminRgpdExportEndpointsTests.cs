@@ -469,6 +469,38 @@ public class AdminRgpdExportEndpointsTests
         Assert.Equal("user.removal_review", (await harness.AdminDb.AuditLogs.SingleAsync()).Action);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SuspensionNeedsReasonAndOnlySharesAnExplicitNotice(bool shareReason)
+    {
+        await using var harness = await RgpdHarness.CreateAsync();
+        var id = Guid.NewGuid();
+        var admin = Guid.NewGuid();
+        harness.IdentityDb.Users.Add(new User { Id = id, Email = "subject@example.test", Name = "Private name" });
+        await harness.IdentityDb.SaveChangesAsync();
+
+        Task<HttpResponseMessage> Decide(string reason, bool restore = false)
+        {
+            var action = restore ? "unsuspend" : "suspend";
+            var req = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/users/{id}/{action}")
+            {
+                Content = JsonContent.Create(new { reason, shareReason })
+            };
+            req.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            req.Headers.Add(TestAuthHandler.UserIdHeader, admin.ToString());
+            req.Headers.Add(TestAuthHandler.PermsHeader, restore ? PermissionCodes.UsersUnsuspend : PermissionCodes.UsersSuspend);
+            return harness.Client.SendAsync(req);
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Decide(" ")).StatusCode);
+        (await Decide("Notice")).EnsureSuccessStatusCode();
+        var account = await harness.IdentityDb.Users.AsNoTracking().SingleAsync();
+        Assert.Equal(shareReason ? "Notice" : null, account.SuspensionNotice);
+        (await Decide("", true)).EnsureSuccessStatusCode();
+        Assert.Null((await harness.IdentityDb.Users.AsNoTracking().SingleAsync()).SuspensionNotice);
+    }
+
     [Fact]
     public async Task ProfileRemovalRequiresPermissionAndDoesNotCopyIdentityIntoAudit()
     {

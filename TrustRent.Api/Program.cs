@@ -299,6 +299,7 @@ builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IMonthlyRentCollection
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IArrearsService, TrustRent.Modules.Leasing.Services.ArrearsService>();
 builder.Services.AddScoped<DataRetentionJob>();
 builder.Services.AddScoped<GuarantorTokenCleanupJob>();
+builder.Services.AddScoped<ListingReportCleanup>();
 builder.Services.AddScoped<TrustRent.Api.Jobs.KeyRotationJob>();
 
 /* ELECTRONIC SIGNATURE PROVIDER */
@@ -512,6 +513,10 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0
             });
     });
+
+    options.AddPolicy("listing-reports", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(10), QueueLimit = 0 }));
 
     options.AddPolicy("verify-document", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -906,6 +911,7 @@ app.MapAdminLeasingEndpoints();
 app.MapAdminDac7Endpoints();
 app.MapAdminTicketsReviewsEndpoints();
 app.MapSupportTicketsEndpoints();
+app.MapListingReports();
 app.MapConsentEndpoints();
 app.MapAgentReportsEndpoints();
 app.MapAdminCommunicationsEndpoints();
@@ -955,6 +961,9 @@ app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<DataRetentio
     "data-retention-cleanup",
     job => job.RunCleanupAsync(),
     "0 3 * * *");  // Daily at 3 AM UTC
+
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<ListingReportCleanup>(
+    "listing-report-cleanup", job => job.RunAsync(), "*/15 * * * *");
 
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<GuarantorTokenCleanupJob>(
     "guarantor-token-cleanup",

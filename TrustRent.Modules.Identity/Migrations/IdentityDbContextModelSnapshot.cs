@@ -257,6 +257,9 @@ namespace TrustRent.Modules.Identity.Migrations
                     b.Property<string>("SuspendedReason")
                         .HasColumnType("text");
 
+                    b.Property<string>("SuspensionNotice")
+                        .HasColumnType("text");
+
                     b.Property<string>("TelegramChatId")
                         .HasColumnType("text");
 
