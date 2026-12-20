@@ -23,6 +23,7 @@ public class LeasingDbContext : DbContext
     public DbSet<Lease> Leases { get; set; }
     public DbSet<LeaseDispute> LeaseDisputes { get; set; }
     public DbSet<LeaseHistory> LeaseHistories { get; set; }
+    public DbSet<DepositSettlement> DepositSettlements => Set<DepositSettlement>();
     public DbSet<Review> Reviews { get; set; }
     public DbSet<LeaseRenewalNotification> LeaseRenewalNotifications { get; set; }
     public DbSet<NoticeDelivery> NoticeDeliveries { get; set; }
@@ -36,6 +37,15 @@ public class LeasingDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("leasing");
+        modelBuilder.Entity<DepositSettlement>(b =>
+        {
+            b.HasIndex(x => x.LeaseId).IsUnique().HasFilter("\"SupersededAt\" IS NULL");
+            b.Property(x => x.Deductions).HasPrecision(12, 2);
+            b.Property(x => x.Opening).HasPrecision(12, 2);
+            b.Property(x => x.Inspection).HasMaxLength(2000);
+            b.HasOne<Lease>().WithMany().HasForeignKey(x => x.LeaseId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<Payment>().WithMany().HasForeignKey(x => x.PaymentId).OnDelete(DeleteBehavior.Restrict);
+        });
         modelBuilder.Entity<DocumentDelivery>(b =>
         {
             b.HasOne(d => d.File).WithOne().HasForeignKey<DocumentDelivery>(d => d.Id).OnDelete(DeleteBehavior.Restrict);

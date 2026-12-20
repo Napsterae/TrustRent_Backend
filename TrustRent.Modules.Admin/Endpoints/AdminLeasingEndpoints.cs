@@ -1,3 +1,4 @@
+using TrustRent.Modules.Leasing.Services;
 using Hangfire;
 using Hangfire.Storage.Monitoring;
 using Microsoft.AspNetCore.Builder;
@@ -534,6 +535,30 @@ public static class AdminLeasingEndpoints
 
             var lease = await db.Leases.AsNoTracking().FirstOrDefaultAsync(l => l.Id == payment.LeaseId);
 
+            // Operators can trace a deposit back to its original charge without seeing inspection evidence.
+            object? depositCase = null;
+            if (payment.Type == PaymentType.DepositRefund || payment.Type == PaymentType.InitialPayment && payment.DepositAmount > 0)
+            {
+                var origins = await db.Payments.AsNoTracking().Where(p => p.LeaseId == payment.LeaseId &&
+                    p.Type == PaymentType.InitialPayment && p.DepositAmount > 0 &&
+                    (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.Refunded ||
+                     p.Status == PaymentStatus.PartiallyRefunded))
+                    .Select(p => p.Id).Take(2).ToListAsync();
+                var proposal = await db.DepositSettlements.AsNoTracking().SingleOrDefaultAsync(d =>
+                    d.LeaseId == payment.LeaseId && d.SupersededAt == null);
+                depositCase = new
+                {
+                    OriginalId = origins.Count == 1 ? (Guid?)origins[0] : null,
+                    Deductions = proposal?.Deductions,
+                    Accepted = lease != null && proposal != null && DepositPolicy.Agreed(lease, proposal),
+                    Retained = proposal?.RetentionConfirmedAt,
+                    Blocked = await HandoverPolicy.UnderReviewAsync(db, payment.LeaseId),
+                    Transfers = await db.Payments.AsNoTracking().Where(p => p.LeaseId == payment.LeaseId &&
+                        p.Type == PaymentType.DepositRefund).OrderByDescending(p => p.CreatedAt)
+                        .Select(p => new { p.Id, p.Status, Amount = -p.Amount, p.FailedRefundVerifiedAt, p.CreatedAt }).ToListAsync()
+                };
+            }
+
             // Find retry history — all payments for the same lease+tenant+billing period
             var periodStart = RentSchedule.BillingPeriod(payment);
             var attempts = await db.Payments.AsNoTracking()
@@ -557,6 +582,7 @@ public static class AdminLeasingEndpoints
                 payment.ActivationDiscount, payment.DepositAmount, payment.AdvanceRentAmount,
                 payment.RefundedAmount, payment.FeeRefunded, payment.TransferReversed, payment.StripeTransferId,
                 payment.DisputedAmount, payment.DisputeDebits, payment.DisputeStatus, payment.RequiresReconciliation,
+                DepositCase = depositCase,
                 BillingPeriodStart = periodStart,
                 payment.RentDueOn, payment.FirstAdvanceMonth, payment.AdvanceMonths, payment.AmountReceived,
                 BillingPeriodEnd = periodStart?.AddMonths(1).AddDays(-1),

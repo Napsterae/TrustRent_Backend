@@ -611,6 +611,23 @@ public class RentalActivationFlowTests
         Assert.Equal(ReviewStatus.Published, reportedReview.Status);
         await reviews.CreateLeaseReviewPairAsync(lease.Id);
         Assert.Equal(2, await db.Reviews.CountAsync(r => r.LeaseId == lease.Id));
+
+        // Check revision ordering against the filtered PostgreSQL index without changing the activation fixture.
+        if (db.Database.IsNpgsql())
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            lease.Status = LeaseStatus.Expired;
+            await db.SaveChangesAsync();
+            await DepositPolicy.ChangeAsync(db, lease, owner, "ProposeDeposit", null, "Primeira vistoria",
+                [new DepositItem("Dano", 80m, "Recibo A")]);
+            await db.SaveChangesAsync();
+            var firstProposal = await DepositPolicy.CurrentAsync(db, lease.Id);
+            await DepositPolicy.ChangeAsync(db, lease, owner, "ProposeDeposit", firstProposal!.Id, "Revisão",
+                [new DepositItem("Dano", 60m, "Recibo B")]);
+            await db.SaveChangesAsync();
+            Assert.Equal(60m, (await DepositPolicy.CurrentAsync(db, lease.Id))!.Deductions);
+            await tx.RollbackAsync();
+        }
     }
 
     private static async Task CheckDeliveryAsync(LeasingDbContext db, IConfiguration config, Lease lease, Guid tenant,

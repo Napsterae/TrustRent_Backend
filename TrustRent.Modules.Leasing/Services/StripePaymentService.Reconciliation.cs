@@ -140,6 +140,7 @@ public partial class StripePaymentService
         if (refunds.Any(r => r.Currency != payment.Currency || r.PaymentIntentId != payment.StripePaymentIntentId) ||
             settled > payment.Amount || settled < payment.RefundedAmount)
             throw new InvalidOperationException("Os reembolsos ainda não estão conciliados.");
+        var verifiedFailure = false;
         if (refund != null)
         {
             var match = refunds.SingleOrDefault(r => r.Id == refund.StripeTransferId ||
@@ -153,7 +154,13 @@ public partial class StripePaymentService
                     refund.Status = refund.Type == PaymentType.DepositRefund ? PaymentStatus.Succeeded : PaymentStatus.Refunded;
                     refund.PaidAt ??= match.Created;
                 }
-                else if (match.Status is "failed" or "canceled") refund.Status = PaymentStatus.Failed;
+                else if (match.Status is "failed" or "canceled" && refund.PaidAt == null)
+                {
+                    refund.Status = PaymentStatus.Failed;
+                    verifiedFailure = refund.Type == PaymentType.DepositRefund && payment.Type == PaymentType.InitialPayment &&
+                        !string.IsNullOrWhiteSpace(match.Id) && match.Metadata?.GetValueOrDefault("wekaza_refund_id") == refund.Id.ToString() &&
+                        refunds.All(x => x.Status is "failed" or "canceled") && charge.AmountRefunded == 0;
+                }
             }
         }
         payment.RefundedAmount = settled;
@@ -174,10 +181,16 @@ public partial class StripePaymentService
             movements.Any(tx => tx.Currency != payment.Currency) ||
             disputes.Any(d => d.Currency != payment.Currency) ||
             refunds.Any(r => r.Status is "pending" or "requires_action") ||
-            (refund != null && refund.PaidAt == null) ||
-            settled != -(refund?.Amount ?? 0) || settled != payment.TransferReversed ||
+            (refund != null && refund.PaidAt == null && !verifiedFailure) ||
+            settled != (verifiedFailure ? 0 : -(refund?.Amount ?? 0)) || settled != payment.TransferReversed ||
             payment.FeeRefunded != -(refund?.PlatformFee ?? 0) ||
             charge.Transfer.Amount != charge.Amount || (charge.ApplicationFee?.Amount ?? 0) != payment.PlatformFee * 100;
+        if (verifiedFailure && !payment.RequiresReconciliation && refund != null)
+        {
+            // Release the unique reservation only after a fresh, complete provider read.
+            refund.FailedRefundVerifiedAt = now;
+            refund.StripePaymentIntentId = $"failed_refund_{refund.Id:N}";
+        }
         payment.UpdatedAt = now;
         await _db.SaveChangesAsync();
     }

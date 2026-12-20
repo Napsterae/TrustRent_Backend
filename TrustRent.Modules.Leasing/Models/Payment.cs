@@ -22,6 +22,7 @@ public class Payment
     public string? DisputeStatus { get; set; }
     public decimal DisputedAmount { get; set; }
     public decimal DisputeDebits { get; set; }
+    public DateTime? FailedRefundVerifiedAt { get; set; }
     public bool RequiresReconciliation { get; set; }
 
     // Tipo de pagamento

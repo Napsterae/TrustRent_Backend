@@ -44,7 +44,7 @@ public interface IStripePaymentService
     Task<string?> GetPaymentClientSecretAsync(Guid paymentId, Guid userId);
 
     // Refunds
-    Task<PaymentDto> RefundDepositAsync(Guid leaseId, decimal amount, Guid userId);
+    Task<PaymentDto> RefundDepositAsync(Guid leaseId, decimal amount, Guid userId, Guid? version = null, Guid? retryOf = null);
     Task<PaymentDto> RefundMonthlyRentPaymentAsync(Guid paymentId, decimal amount, Guid userId);
 
     // Receipt

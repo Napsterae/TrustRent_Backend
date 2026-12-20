@@ -25,13 +25,14 @@ public static class HandoverPolicy
 
     public static async Task<Payment?> RefundablePaymentAsync(LeasingDbContext db, Guid id)
     {
-        if (await db.Payments.AnyAsync(p => p.LeaseId == id && p.Type == PaymentType.DepositRefund))
+        if (await db.Payments.AnyAsync(p => p.LeaseId == id && p.Type == PaymentType.DepositRefund &&
+            (p.Status != PaymentStatus.Failed || p.FailedRefundVerifiedAt == null)))
             return null;
         // Resolve the original collection before checking eligibility. Filtering out a
         // disputed duplicate first could make the remaining charge look unambiguous.
         var paid = await db.Payments.Where(p => p.LeaseId == id && p.Type == PaymentType.InitialPayment &&
             (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded ||
-             p.Status == PaymentStatus.Refunded || p.RequiresReconciliation)).Take(2).ToListAsync();
+             p.Status == PaymentStatus.Refunded || p.Status == PaymentStatus.Processing || p.RequiresReconciliation)).Take(2).ToListAsync();
         if (paid.Count != 1) return null;
         var source = paid[0];
         if (source.Status != PaymentStatus.Succeeded || source.RequiresReconciliation ||

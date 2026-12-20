@@ -1300,7 +1300,7 @@ public partial class StripePaymentService : IStripePaymentService
 
     #region Refunds
 
-    public async Task<PaymentDto> RefundDepositAsync(Guid leaseId, decimal amount, Guid userId)
+    public async Task<PaymentDto> RefundDepositAsync(Guid leaseId, decimal amount, Guid userId, Guid? version = null, Guid? retryOf = null)
     {
         var lease = await _leaseAccessService.GetLeaseAccessContextAsync(leaseId)
             ?? throw new InvalidOperationException("Lease não encontrado.");
@@ -1310,6 +1310,18 @@ public partial class StripePaymentService : IStripePaymentService
 
         var agreement = await _db.Leases.SingleAsync(l => l.Id == leaseId);
         if (agreement.LandlordId != userId) throw new UnauthorizedAccessException();
+        // Serialize the balance check and reservation with other authorizations, revisions and objections.
+        await using var reservation = _db.Database.IsNpgsql() && _db.Database.CurrentTransaction == null
+            ? await _db.Database.BeginTransactionAsync() : null;
+        if (_db.Database.IsNpgsql())
+        {
+            await _db.Database.ExecuteSqlInterpolatedAsync(
+                $"""SELECT 1 FROM leasing."Leases" WHERE "Id" = {leaseId} FOR UPDATE""");
+            await _db.Entry(agreement).ReloadAsync();
+            if (agreement.LandlordId != userId) throw new UnauthorizedAccessException();
+        }
+        if (!DepositPolicy.Ended(agreement) || version != agreement.LifecycleVersion)
+            throw new InvalidOperationException("Confirma o fim do arrendamento e a versão atual do acerto.");
         if (await HandoverPolicy.UnderReviewAsync(_db, leaseId))
             throw new InvalidOperationException("Confirma a situação da contestação antes de movimentar a caução.");
 
@@ -1321,6 +1333,15 @@ public partial class StripePaymentService : IStripePaymentService
             throw new InvalidOperationException("Confirma a situação da cobrança antes de devolver a caução.");
         if (amount > initialPayment.DepositAmount)
             throw new InvalidOperationException($"O valor de reembolso ({amount}€) excede a caução ({initialPayment.DepositAmount}€).");
+
+        var proposal = await DepositPolicy.CurrentAsync(_db, leaseId);
+        if (amount != DepositPolicy.AuthorizedAmount(agreement, initialPayment, proposal))
+            throw new InvalidOperationException("A devolução deve corresponder ao saldo aceite por todos os inquilinos.");
+        var previousFailure = await _db.Payments.Where(p => p.LeaseId == leaseId && p.Type == PaymentType.DepositRefund &&
+                p.FailedRefundVerifiedAt != null).OrderByDescending(p => p.CreatedAt)
+            .Select(p => (Guid?)p.Id).FirstOrDefaultAsync();
+        if (retryOf != previousFailure)
+            throw new InvalidOperationException("Atualiza o acerto e autoriza expressamente a nova tentativa.");
 
         // Deposit is untaxed (PlatformFee = 0 on the initial payment's deposit
         // portion), so there is no application fee to refund here — the refund
@@ -1346,7 +1367,7 @@ public partial class StripePaymentService : IStripePaymentService
             TenantId = initialPayment.TenantId,
             LandlordId = lease.LandlordId,
             StripePaymentIntentId = $"refund_{initialPayment.Id:N}",
-            IdempotencyKey = $"deposit_return_{initialPayment.Id:N}",
+            IdempotencyKey = $"deposit_return_{initialPayment.Id:N}_{retryOf:N}",
             Type = PaymentType.DepositRefund,
             Amount = -amount,
             PlatformFee = 0,
@@ -1367,6 +1388,7 @@ public partial class StripePaymentService : IStripePaymentService
         _db.LeaseHistories.Add(new LeaseHistory
         {
             LeaseId = leaseId, ActorId = userId, Action = "DepositRefundAuthorized",
+            EventData = System.Text.Json.JsonSerializer.Serialize(new { proposalId = proposal?.Id, retryOf, refundPayment.Id }),
             Message = $"Devolução da caução autorizada pelo senhorio — {amount:F2} €."
         });
         try { await _db.SaveChangesAsync(); }
@@ -1376,6 +1398,7 @@ public partial class StripePaymentService : IStripePaymentService
             throw new InvalidOperationException("Já existe uma devolução registada.");
         }
 
+        if (reservation != null) await reservation.CommitAsync();
         refundOptions.Metadata["wekaza_refund_id"] = refundPayment.Id.ToString();
         Refund refund;
         try { refund = await StripeCreateRefundAsync(refundOptions); }
@@ -1683,7 +1706,9 @@ public partial class StripePaymentService : IStripePaymentService
     {
         return await new RefundService().CreateAsync(options, new RequestOptions
         {
-            IdempotencyKey = $"refund_{options.PaymentIntent}_{options.Amount}"
+            IdempotencyKey = options.Metadata?.GetValueOrDefault("type") == "deposit_refund"
+                ? $"deposit_{options.Metadata["wekaza_refund_id"]}"
+                : $"refund_{options.PaymentIntent}_{options.Amount}"
         });
     }
 
