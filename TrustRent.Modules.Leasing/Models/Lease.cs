@@ -17,6 +17,9 @@ public class Lease
     public DateTime? ServicePaidAt { get; set; }
     public string? ServiceTermsVersion { get; set; }
     public DateTime? ManagementEndedAt { get; set; }
+    public DateOnly? MutualThrough { get; set; }
+    public DateOnly? FinalRentStart { get; set; }
+    public decimal? FinalRent { get; set; }
     public Guid BillingVersion { get; set; }
     public Guid PropertyId { get; set; }
     public Guid TenantId { get; set; }

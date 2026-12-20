@@ -40,6 +40,7 @@ public interface ISigningProviderService
 
 public class SigningProviderService : ISigningProviderService
 {
+    private readonly MutualExitWorkflow? _exits;
     private readonly ISigningProvider _provider;
     private readonly LeasingDbContext _db;
     private readonly ICatalogAccessService _catalogAccess;
@@ -60,8 +61,9 @@ public class SigningProviderService : ISigningProviderService
         IUserService userService,
         IConfiguration configuration,
         ILogger<SigningProviderService> logger,
-        DocumentArchive? archive = null, IDeliveryGate? delivery = null)
+        DocumentArchive? archive = null, IDeliveryGate? delivery = null, MutualExitWorkflow? exits = null)
     {
+        _exits = exits;
         _delivery = delivery;
         _archive = archive;
         _provider = provider;
@@ -269,7 +271,11 @@ public class SigningProviderService : ISigningProviderService
         if (string.IsNullOrWhiteSpace(externalRequestId)) return;
         var lease = await _db.Leases.Include(l => l.Signatures).SingleOrDefaultAsync(l =>
             l.ExternalSigningRequestId == externalRequestId && l.SignatureProvider == _provider.Name);
-        if (lease == null) return;
+        if (lease == null)
+        {
+            if (_exits != null) await _exits.ProviderEventAsync(externalRequestId);
+            return;
+        }
         var next = lease.Signatures.OrderBy(s => s.SequenceOrder).FirstOrDefault(s => !s.Signed);
         if (externalSignerId != null && next != null && next.ExternalSignerId != externalSignerId) return;
         await ReconcileAsync(lease);

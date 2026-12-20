@@ -65,7 +65,7 @@ public class MonthlyRentCollectionJob : IMonthlyRentCollectionJob
 
         foreach (var lease in dueToday)
         {
-            foreach (var (tenantId, amount) in RentSchedule.GetExpectedPayers(lease, lease.MonthlyRent))
+            foreach (var (tenantId, amount) in RentSchedule.GetExpectedPayers(lease, RentSchedule.PeriodRent(lease, today, lease.MonthlyRent)))
             {
                 if (amount <= 0) continue;
                 try

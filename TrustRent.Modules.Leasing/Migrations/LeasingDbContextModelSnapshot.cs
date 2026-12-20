@@ -312,6 +312,13 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<decimal?>("FinalRent")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
+
+                    b.Property<DateOnly?>("FinalRentStart")
+                        .HasColumnType("date");
+
                     b.Property<string>("GasPaidBy")
                         .IsRequired()
                         .HasColumnType("text");
@@ -399,6 +406,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<decimal>("MonthlyRent")
                         .IsConcurrencyToken()
                         .HasColumnType("numeric");
+
+                    b.Property<DateOnly?>("MutualThrough")
+                        .HasColumnType("date");
 
                     b.Property<string>("OriginalContractPath")
                         .HasMaxLength(500)
@@ -1074,6 +1084,92 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("ManagementDocuments", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.MutualExit", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AgreedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("AuditHash")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EnvelopeId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("FactsHash")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Official")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("OriginalLocator")
+                        .HasColumnType("text");
+
+                    b.Property<string>("PartiesJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ProposedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("QuoteJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ReturnsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("SignedHash")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SignedLocator")
+                        .HasColumnType("text");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Terms")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("TermsHash")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateOnly>("Through")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EnvelopeId")
+                        .IsUnique();
+
+                    b.HasIndex("LeaseId")
+                        .IsUnique()
+                        .HasFilter("\"ClosedAt\" IS NULL");
+
+                    b.ToTable("MutualExits", "leasing");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.NoticeDelivery", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1190,6 +1286,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<Guid?>("ExitOriginalId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime?>("FailedRefundVerifiedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1292,6 +1391,10 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ExitOriginalId")
+                        .IsUnique()
+                        .HasFilter("\"FailedRefundVerifiedAt\" IS NULL");
 
                     b.HasIndex("IdempotencyKey")
                         .IsUnique();
@@ -2022,6 +2125,15 @@ namespace TrustRent.Modules.Leasing.Migrations
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.ManagementDocument", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany()
+                        .HasForeignKey("LeaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.MutualExit", b =>
                 {
                     b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
                         .WithMany()

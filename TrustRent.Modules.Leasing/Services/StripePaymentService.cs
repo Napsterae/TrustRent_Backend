@@ -506,6 +506,7 @@ public partial class StripePaymentService : IStripePaymentService
             .Where(r => r.LeaseId == leaseId && r.Applied && r.EffectiveDate.Date > dueDate)
             .OrderBy(r => r.EffectiveDate).Select(r => (decimal?)r.CurrentRent).FirstOrDefaultAsync() ?? lease.MonthlyRent;
 
+        periodRent = RentSchedule.PeriodRent(lease, periodStart, periodRent);
         var share = RentSchedule.GetExpectedPayers(lease, periodRent).SingleOrDefault(p => p.TenantId == tenantId);
         if (share.Amount <= 0) return null;
         if (customAmount.HasValue && customAmount != share.Amount)
@@ -680,6 +681,7 @@ public partial class StripePaymentService : IStripePaymentService
         var amountInCents = checked((long)(rent * 100));
         var feeShare = RentSchedule.GetExpectedPayers(lease, _platformFeePerMonth / 100m)
             .Single(p => p.TenantId == tenantId).Amount;
+        if (lease.FinalRentStart == DateOnly.FromDateTime(dueDate)) feeShare = Math.Min(feeShare, rent);
         var discount = Math.Min(feeShare, await ServicePricing.ReserveMonthlyAsync(_db, lease, tenantId, periodStart));
         var feeInCents = checked((int)((feeShare - discount) * 100));
         if (feeInCents > amountInCents)
@@ -1418,9 +1420,9 @@ public partial class StripePaymentService : IStripePaymentService
         }
         refundPayment.Status = PaymentStatus.Succeeded;
         refundPayment.PaidAt = DateTime.UtcNow;
-        initialPayment.RefundedAmount = amount;
-        initialPayment.TransferReversed = amount;
-        initialPayment.Status = amount >= initialPayment.Amount ? PaymentStatus.Refunded : PaymentStatus.PartiallyRefunded;
+        initialPayment.RefundedAmount += amount;
+        initialPayment.TransferReversed += amount;
+        initialPayment.Status = initialPayment.RefundedAmount >= initialPayment.Amount ? PaymentStatus.Refunded : PaymentStatus.PartiallyRefunded;
         initialPayment.UpdatedAt = DateTime.UtcNow;
 
         await _db.SaveChangesAsync();
@@ -1516,6 +1518,9 @@ public partial class StripePaymentService : IStripePaymentService
 
         if (payment.Status != PaymentStatus.Succeeded || payment.RequiresReconciliation)
             throw new InvalidOperationException("Apenas pagamentos concluídos e conciliados podem ser reembolsados.");
+        if (await _db.MutualExits.AnyAsync(e => e.LeaseId == payment.LeaseId && e.ClosedAt == null &&
+            (e.State == "Agreed" || e.State == "Completed" || e.State == "Signing" || e.State == "NeedsReview")))
+            throw new InvalidOperationException("Confirma o acerto da cessação antes de devolver esta renda.");
         var reservationKey = $"rent_return_{payment.Id:N}";
         if (await _db.Payments.AnyAsync(p => p.IdempotencyKey == reservationKey))
             throw new InvalidOperationException("Já existe uma devolução registada para esta cobrança.");
@@ -1706,8 +1711,8 @@ public partial class StripePaymentService : IStripePaymentService
     {
         return await new RefundService().CreateAsync(options, new RequestOptions
         {
-            IdempotencyKey = options.Metadata?.GetValueOrDefault("type") == "deposit_refund"
-                ? $"deposit_{options.Metadata["wekaza_refund_id"]}"
+            IdempotencyKey = options.Metadata?.GetValueOrDefault("type") is "deposit_refund" or "exit_refund"
+                ? $"{(options.Metadata["type"] == "deposit_refund" ? "deposit" : "exit")}_{options.Metadata["wekaza_refund_id"]}"
                 : $"refund_{options.PaymentIntent}_{options.Amount}"
         });
     }

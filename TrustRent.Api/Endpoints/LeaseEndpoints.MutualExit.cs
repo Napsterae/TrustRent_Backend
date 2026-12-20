@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
@@ -9,6 +10,40 @@ namespace TrustRent.Api.Endpoints;
 
 public static partial class LeaseEndpoints
 {
+    private static async Task<IResult> ExitRequestAsync(HttpContext ctx, Func<Guid, Task<IResult>> run)
+    {
+        ctx.Response.Headers.CacheControl = "private, no-store";
+        if (!TryGetUserId(ctx.User, out var actor)) return Results.Unauthorized();
+        try { return await run(actor); }
+        catch (UnauthorizedAccessException) { return Results.Forbid(); }
+        catch (KeyNotFoundException) { return Results.NotFound(); }
+        catch (DbUpdateException) { return Results.Conflict("O processo mudou. Atualiza os dados."); }
+        catch (InvalidOperationException ex) { return Results.Conflict(ex.Message); }
+        catch (HttpRequestException) { return Results.Problem("Prestador temporariamente indisponível.", statusCode: 503); }
+    }
+
+    public record ExitRefund(Guid Version, Guid PaymentId, decimal Amount, Guid? RetryOf, bool Confirmed);
+
+    private static void MapMutualExits(RouteGroupBuilder group)
+    {
+        var route = group.MapGroup("/{leaseId:guid}/mutual-exit").RequireAuthorization();
+        route.MapGet("", (Guid leaseId, HttpContext ctx, [FromServices] MutualExitWorkflow workflow) =>
+            ExitRequestAsync(ctx, async actor => Results.Ok(await workflow.ViewAsync(leaseId, actor))));
+        route.MapPost("", (Guid leaseId, HttpContext ctx, [FromServices] MutualExitWorkflow workflow, ExitAction command) =>
+            ExitRequestAsync(ctx, async actor => Results.Ok(await workflow.ActAsync(leaseId, actor, command))));
+        route.MapPost("/refund", (Guid leaseId, HttpContext ctx,
+            [FromServices] TrustRent.Modules.Leasing.Contracts.Interfaces.IStripePaymentService payments, ExitRefund input) =>
+            ExitRequestAsync(ctx, async actor =>
+            {
+                if (!input.Confirmed) return Results.BadRequest("Autoriza expressamente a devolução.");
+                await payments.ReturnExitRentAsync(leaseId, actor, input.Version, input.PaymentId, input.Amount, input.RetryOf);
+                return Results.NoContent();
+            }));
+        route.MapGet("/{exitId:guid}/document", (Guid leaseId, Guid exitId, HttpContext ctx, [FromServices] MutualExitWorkflow workflow) =>
+            ExitRequestAsync(ctx, async actor => Results.File(await workflow.DocumentAsync(leaseId, actor, exitId),
+                "application/pdf", $"WeKaza-cessacao-{exitId:N}.pdf")));
+    }
+
     public record ExitPreview(DateOnly? Through, decimal? AgreedRent);
 
     private static async Task<IResult> PreviewMutualExitAsync(Guid leaseId, ExitPreview input,
@@ -36,6 +71,7 @@ public static partial class LeaseEndpoints
         }
         return Results.Ok(new
         {
+            Hash = quote == null ? null : ExitSettlement.Fingerprint(lease, quote, payments),
             Mode = rule.MutualExitMode, rule.Revision, Earliest = earliest,
             Latest = DateOnly.FromDateTime(lease.EndDate).AddDays(-1), lease.MonthlyRent, Quote = quote,
             History = payments.Where(p => p.Status != PaymentStatus.Failed).Select(p => new

@@ -22,6 +22,7 @@ public class Payment
     public string? DisputeStatus { get; set; }
     public decimal DisputedAmount { get; set; }
     public decimal DisputeDebits { get; set; }
+    public Guid? ExitOriginalId { get; set; }
     public DateTime? FailedRefundVerifiedAt { get; set; }
     public bool RequiresReconciliation { get; set; }
 
@@ -75,7 +76,8 @@ public enum PaymentType
     InitialPayment,    // Pagamento inicial (renda + antecipada + caução)
     MonthlyRent,       // Renda mensal recorrente
     DepositRefund,     // Reembolso de caução
-    MonthlyRentRefund  // Reembolso de renda mensal
+    MonthlyRentRefund, // Reembolso de renda mensal
+    MutualExitRefund
 }
 
 public enum PaymentStatus

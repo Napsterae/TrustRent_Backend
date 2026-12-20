@@ -35,11 +35,14 @@ public static class HandoverPolicy
              p.Status == PaymentStatus.Refunded || p.Status == PaymentStatus.Processing || p.RequiresReconciliation)).Take(2).ToListAsync();
         if (paid.Count != 1) return null;
         var source = paid[0];
-        if (source.Status != PaymentStatus.Succeeded || source.RequiresReconciliation ||
+        var rentReturned = -await db.Payments.Where(p => p.ExitOriginalId == source.Id &&
+            p.Type == PaymentType.MutualExitRefund && p.Status == PaymentStatus.Succeeded).SumAsync(p => p.Amount);
+        if (source.Status != (rentReturned > 0 ? PaymentStatus.PartiallyRefunded : PaymentStatus.Succeeded) ||
+            source.RequiresReconciliation || source.DepositAmount + rentReturned > source.Amount ||
             source.Currency != "eur" || !source.StripePaymentIntentId.StartsWith("pi_", StringComparison.Ordinal) ||
             source.DepositAmount <= 0 || source.DepositAmount > source.Amount ||
             source.AmountReceived is decimal captured && captured != source.Amount ||
-            source.RefundedAmount != 0 || source.TransferReversed != 0 || source.DisputeDebits != 0 ||
+            source.RefundedAmount != rentReturned || source.TransferReversed != rentReturned || source.DisputeDebits != 0 ||
             source.DisputedAmount != 0 || source.DisputeStatus is not (null or "won" or "warning_closed"))
             return null;
         return await db.Leases.AnyAsync(l => l.Id == id && l.LandlordId == source.LandlordId &&

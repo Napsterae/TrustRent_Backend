@@ -10,7 +10,15 @@ The rent billing tab in Backoffice selects one rule. Editing requires settings p
 
 Use the charge's stored rent allocation. Separate the last period paid, last period outstanding, excess paid for the last period, later collections and unused prepaid months. Exclude the deposit and platform discounts. Mismatched charges, unresolved transfers, ambiguous billing periods and refunds require reconciliation. A preview never changes a payment history or claims a receipt.
 
-## Agreement delivery still to implement
+## Agreement and settlement
+
+Apply Leasing migration 20261220131448_MutualExitAgreements. GET /api/leases/{id}/mutual-exit provides the current proposal, actor permissions, closed proposal history and applicable returns. POST to the same route with Propose and the preview hash, then Accept, Decline or Withdraw with the current version and document hash. The proposer must also accept. Once an envelope is issued use Documenso refusal or expiry and refresh the status. Pin and Sign open a sequential signing session. Only verified provider evidence completes the agreement. A stale signed agreement requires review.
+
+The landlord and each named tenant participate. Notify the guarantor of agreement without asking for a signature, expanding liability or initiating a collection. The last occupied day is inclusive. The next daily boundary ends management of rent collections and starts the ordinary handover workflow. It does not confirm vacancy. Apply the agreed final rent to the final period only. Preserve previous arrears and earned activation discounts. Do not convert unused service discounts into cash.
+
+Each POST to the refund subroute needs explicit confirmation by the landlord and references one original payment, agreed amount and current version. Return unused rent to its original payer without offsetting arrears. An unresolved provider result blocks a second attempt. Reconcile separate deposit and rent refunds on the same initial charge before authorizing another movement. Keep deposit, release and review eligibility checks independent.
+
+### Validation checklist
 
 Capture the exact approved policy revision, term end, full breakdown, participant identities and payment state in the agreement. A policy edit must not rewrite a proposal. A change to underlying facts must prevent accepting a stale version. Use a separate Documenso agreement for generated leases. Keep the original signed file and evidence intact. Management-only rentals require explicit acceptance by each party. Refusal, withdrawal and silence leave the existing lease and independent notice options intact.
 

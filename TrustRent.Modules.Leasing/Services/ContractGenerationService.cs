@@ -54,6 +54,52 @@ public class ContractGenerationService : IContractGenerationService
     private record Party(string Role, string Capacity, string Name, string Nif, string Address,
         DateTime? SignedAt, string? SignatureReference);
 
+    public static byte[] ExitDocument(Lease lease, MutualExit agreement, IReadOnlyList<string> names)
+    {
+        QuestPDF.Settings.License = LicenseType.Community;
+        var logo = Logo.Value;
+        var parties = names.Select((name, i) => new Party(
+            new[] { "PRIMEIRO", "SEGUNDO", "TERCEIRO" }[i] + " OUTORGANTE",
+            new[] { "Senhorio", "Inquilino", "Coinquilino" }[i], name, "", "", null, null)).ToList();
+        return Document.Create(document => document.Page(page =>
+        {
+            page.Size(QuestPDF.Helpers.PageSizes.A4);
+            page.Margin(44);
+            page.DefaultTextStyle(s => s.FontFamily("Lato").FontSize(10).LineHeight(1.25f).FontColor(Ink)
+                .DisableFontFeature(QuestPDF.Helpers.FontFeatures.StandardLigatures));
+            page.Header().Row(row =>
+            {
+                row.ConstantItem(110).Image(logo).FitWidth();
+                row.RelativeItem().AlignRight().AlignMiddle().Text("ARRENDAMENTO   /   CESSAÇÃO").FontSize(9).Bold().FontColor(Teal);
+            });
+            page.Content().PaddingVertical(13).Column(col =>
+            {
+                col.Item().Text("Cessação por mútuo acordo").FontFamily(Serif).FontSize(21);
+                col.Item().PaddingVertical(7).Text($"Arrendamento {lease.Id}  ·  {agreement.CreatedAt:dd/MM/yyyy}").FontColor(Muted).FontSize(9);
+                col.Item().Background(Tint).Padding(9).Text($"Último dia incluído   ·   {agreement.Through:dd/MM/yyyy}").Bold().FontColor(Teal);
+                col.Item().PaddingTop(8).Text($"Contrato original · {lease.ContractFileHash}").FontSize(8).FontColor(Muted);
+                foreach (var line in agreement.Terms.Split('\n'))
+                    col.Item().PaddingTop(6).Text(line.Trim());
+                col.Item().PaddingTop(12).ShowEntire().Column(block =>
+                {
+                    block.Item().Text(SigningConvention.Title).Bold().FontColor(Teal);
+                    block.Item().PaddingVertical(5).Text(SigningConvention.Text).FontSize(9);
+                    TwoColumns(block.Item(), c => Signature(c, parties[0]), c => Signature(c, parties[1]));
+                    if (parties.Count == 3)
+                        TwoColumns(block.Item().PaddingTop(12), c => Signature(c, parties[2]), _ => { });
+                });
+            });
+            page.Footer().BorderTop(1).BorderColor(Rule).PaddingTop(5).Text(text =>
+            {
+                text.DefaultTextStyle(s => s.FontSize(8).FontColor(Muted));
+                text.Span($"WeKaza    ·    {agreement.Id}      /      ");
+                text.CurrentPageNumber();
+                text.Span(" de ");
+                text.TotalPages();
+            });
+        })).WithMetadata(new DocumentMetadata { Title = "Cessação do arrendamento por mútuo acordo", Author = "WeKaza" }).GeneratePdf();
+    }
+
     public async Task<string> GenerateContractPdfAsync(
         Lease lease,
         string landlordName, string landlordNif, string landlordAddress,

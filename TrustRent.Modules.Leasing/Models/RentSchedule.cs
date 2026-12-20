@@ -21,14 +21,24 @@ public static partial class RentSchedule
 
     public static bool IsBillable(Lease lease, DateTime period)
     {
+        if (lease.MutualThrough is DateOnly last)
+        {
+            var due = DateOnly.FromDateTime(DueDate(lease, period));
+            if (due > last || due == lease.FinalRentStart && lease.FinalRent == 0) return false;
+        }
         var index = MonthIndex(lease, period);
-        var end = MonthIndex(lease, lease.EndDate);
+        var end = lease.FinalRentStart is DateOnly final
+            ? MonthIndex(lease, final.ToDateTime(TimeOnly.MinValue)) + 1 : MonthIndex(lease, lease.EndDate);
         if (index < FirstRegularIndex(lease) || index >= end) return false;
         if (lease.AdvanceAtStart == true || lease.AdvanceRentMonths == 0) return true;
         // A renewal must not turn a prepaid period into arrears or apply the same credit again.
         var initialEnd = lease.AdvanceAtStart != null && lease.DurationMonths > 0 ? lease.DurationMonths : end;
         return index < initialEnd - lease.AdvanceRentMonths || index >= initialEnd;
     }
+
+    public static decimal PeriodRent(Lease lease, DateTime period, decimal regularRent) =>
+        lease.FinalRentStart == DateOnly.FromDateTime(DueDate(lease, period)) && lease.FinalRent.HasValue
+            ? lease.FinalRent.Value : regularRent;
 
     public static DateTime DueDate(Lease lease, DateTime period) =>
         new(period.Year, period.Month, Math.Min(lease.StartDate.Day, DateTime.DaysInMonth(period.Year, period.Month)),

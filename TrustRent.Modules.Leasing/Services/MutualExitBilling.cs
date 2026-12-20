@@ -87,8 +87,18 @@ public static class MutualExitBilling
             _ => throw new InvalidOperationException("Regra de acerto indisponível.")
         };
 
+        var excess = Math.Max(0, paid - due);
+        var finalCharges = charges.Where(p => p.Type == PaymentType.MonthlyRent &&
+            RentSchedule.BillingPeriod(p) == month.ToDateTime(TimeOnly.MinValue)).ToArray();
+        if (finalCharges.Length > 0)
+        {
+            var shares = RentSchedule.GetExpectedPayers(lease, due);
+            excess = finalCharges.Sum(p => Math.Max(0, p.RentAmount -
+                shares.SingleOrDefault(x => x.TenantId == p.TenantId).Amount));
+        }
+
         // Keep separate balances. Earlier debts, deposits and service credits are not part of this calculation.
         return new(rule.MutualExitMode, rule.Revision, through, period, rent, due, paid, unused, later,
-            Math.Max(0, due - paid), Math.Max(0, paid - due));
+            Math.Max(0, due - paid + excess), excess);
     }
 }

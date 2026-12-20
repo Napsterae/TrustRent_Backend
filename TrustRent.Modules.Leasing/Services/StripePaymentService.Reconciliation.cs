@@ -134,32 +134,36 @@ public partial class StripePaymentService
         payment.StripeTransferId = charge.TransferId;
         payment.TransferReversed = charge.Transfer.AmountReversed / 100m;
         payment.FeeRefunded = (charge.ApplicationFee?.AmountRefunded ?? 0) / 100m;
-        var refund = await _db.Payments.SingleOrDefaultAsync(p => p.StripePaymentIntentId == $"refund_{payment.Id:N}");
+        var localReturns = await _db.Payments.Where(p => p.StripePaymentIntentId == $"refund_{payment.Id:N}" ||
+            p.ExitOriginalId == payment.Id && p.FailedRefundVerifiedAt == null).ToListAsync();
         var refunds = await ReadRefundsAsync(chargeId);
         var settled = refunds.Where(r => r.Status == "succeeded").Sum(r => r.Amount) / 100m;
         if (refunds.Any(r => r.Currency != payment.Currency || r.PaymentIntentId != payment.StripePaymentIntentId) ||
             settled > payment.Amount || settled < payment.RefundedAmount)
             throw new InvalidOperationException("Os reembolsos ainda não estão conciliados.");
-        var verifiedFailure = false;
-        if (refund != null)
+        var failed = new List<Models.Payment>();
+        var matched = new HashSet<string>();
+        foreach (var refund in localReturns)
         {
             var match = refunds.SingleOrDefault(r => r.Id == refund.StripeTransferId ||
                 (refund.StripeTransferId == null && r.Metadata?.GetValueOrDefault("wekaza_refund_id") == refund.Id.ToString()));
-            if (match != null && -refund.Amount * 100 == match.Amount)
+            if (match != null && !string.IsNullOrWhiteSpace(match.Id) && -refund.Amount * 100 == match.Amount && matched.Add(match.Id))
             {
                 refund.StripeTransferId = match.Id;
                 refund.UpdatedAt = now;
                 if (match.Status == "succeeded")
                 {
-                    refund.Status = refund.Type == PaymentType.DepositRefund ? PaymentStatus.Succeeded : PaymentStatus.Refunded;
+                    refund.Status = refund.Type is PaymentType.DepositRefund or PaymentType.MutualExitRefund ? PaymentStatus.Succeeded : PaymentStatus.Refunded;
                     refund.PaidAt ??= match.Created;
                 }
                 else if (match.Status is "failed" or "canceled" && refund.PaidAt == null)
                 {
                     refund.Status = PaymentStatus.Failed;
-                    verifiedFailure = refund.Type == PaymentType.DepositRefund && payment.Type == PaymentType.InitialPayment &&
-                        !string.IsNullOrWhiteSpace(match.Id) && match.Metadata?.GetValueOrDefault("wekaza_refund_id") == refund.Id.ToString() &&
-                        refunds.All(x => x.Status is "failed" or "canceled") && charge.AmountRefunded == 0;
+                    if ((refund.Type == PaymentType.DepositRefund && payment.Type == PaymentType.InitialPayment ||
+                         refund.Type == PaymentType.MutualExitRefund) &&
+                        match.Metadata?.GetValueOrDefault("wekaza_refund_id") == refund.Id.ToString() &&
+                        refunds.All(x => x.Status is "succeeded" or "failed" or "canceled") && charge.AmountRefunded == settled * 100)
+                        failed.Add(refund);
                 }
             }
         }
@@ -181,11 +185,12 @@ public partial class StripePaymentService
             movements.Any(tx => tx.Currency != payment.Currency) ||
             disputes.Any(d => d.Currency != payment.Currency) ||
             refunds.Any(r => r.Status is "pending" or "requires_action") ||
-            (refund != null && refund.PaidAt == null && !verifiedFailure) ||
-            settled != (verifiedFailure ? 0 : -(refund?.Amount ?? 0)) || settled != payment.TransferReversed ||
-            payment.FeeRefunded != -(refund?.PlatformFee ?? 0) ||
+            localReturns.Any(r => r.PaidAt == null && !failed.Contains(r)) ||
+            matched.Count != localReturns.Count || refunds.Any(r => r.Status == "succeeded" && !matched.Contains(r.Id)) ||
+            settled != -localReturns.Where(r => !failed.Contains(r)).Sum(r => r.Amount) || settled != payment.TransferReversed ||
+            payment.FeeRefunded != -localReturns.Where(r => !failed.Contains(r)).Sum(r => r.PlatformFee) ||
             charge.Transfer.Amount != charge.Amount || (charge.ApplicationFee?.Amount ?? 0) != payment.PlatformFee * 100;
-        if (verifiedFailure && !payment.RequiresReconciliation && refund != null)
+        foreach (var refund in failed.Where(_ => !payment.RequiresReconciliation))
         {
             // Release the unique reservation only after a fresh, complete provider read.
             refund.FailedRefundVerifiedAt = now;

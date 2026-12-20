@@ -17,7 +17,7 @@ public static class RentEvidence
         var split = lease.CoTenantId.HasValue && lease.TenantSharePercentage.HasValue;
         var rows = attempts.Where(p => p.LeaseId == lease.Id && p.Type == PaymentType.MonthlyRent &&
             RentSchedule.BillingPeriod(p) == period).ToList();
-        return RentSchedule.GetExpectedPayers(lease, rent).Select(payer =>
+        return RentSchedule.GetExpectedPayers(lease, RentSchedule.PeriodRent(lease, period, rent)).Select(payer =>
         {
             var (id, amount) = payer;
             var review = new RentShare(id, amount, RentShareState.Review);

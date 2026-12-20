@@ -2254,6 +2254,70 @@ public class MonthlyRentCollectionTests
         Assert.False(await db.Payments.AnyAsync(p => p.LeaseId == lease.Id && p.Type == PaymentType.DepositRefund));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExitAndDepositRequireSeparateAuthorizationsAndReconciliation(bool rentFirst)
+    {
+        var lease = CreateTestLease();
+        _leaseAccessMock.Setup(l => l.GetLeaseAccessContextAsync(lease.Id)).ReturnsAsync(new LeaseAccessContext
+        {
+            LeaseId = lease.Id, TenantId = lease.TenantId, LandlordId = lease.LandlordId, PropertyId = lease.PropertyId
+        });
+        var (service, context) = CreateTestableService();
+        using var db = context;
+        var initial = CreateTestPayment(lease.Id, lease.TenantId, lease.LandlordId,
+            PaymentStatus.Succeeded, PaymentType.InitialPayment, stripePiId: $"pi_{lease.Id:N}");
+        initial.DepositAmount = 100;
+        initial.PlatformFee = 0;
+        lease.Status = LeaseStatus.TerminatedEarly;
+        var exit = new MutualExit
+        {
+            LeaseId = lease.Id, State = "Completed",
+            ReturnsJson = System.Text.Json.JsonSerializer.Serialize(new[] { new ExitReturn(initial.Id, lease.TenantId, 50m, true) })
+        };
+        db.AddRange(lease, initial, exit);
+        await db.SaveChangesAsync();
+        Task Rent() => service.ReturnExitRentAsync(lease.Id, lease.LandlordId, exit.Version, initial.Id, 50, null);
+        Task Deposit() => service.RefundDepositAsync(lease.Id, 100, lease.LandlordId, lease.LifecycleVersion);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.ReturnExitRentAsync(lease.Id, lease.TenantId, exit.Version, initial.Id, 50, null));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.ReturnExitRentAsync(lease.Id, lease.LandlordId, exit.Version, initial.Id, 55, null));
+        foreach (var rent in new[] { rentFirst, !rentFirst })
+        {
+            service.SetRefundResult(new Refund
+            {
+                Id = rent ? "re_rent" : "re_deposit", Amount = rent ? 5000 : 10000,
+                Currency = "eur", Status = "succeeded", PaymentIntentId = initial.StripePaymentIntentId
+            });
+            await (rent ? Rent() : Deposit());
+            Assert.True(initial.RequiresReconciliation);
+            await Assert.ThrowsAsync<InvalidOperationException>(Rent);
+            await Assert.ThrowsAsync<InvalidOperationException>(Deposit);
+            service.Refunds.Add(new Refund
+            {
+                Id = rent ? "re_rent" : "re_deposit", Amount = rent ? 5000 : 10000,
+                Currency = "eur", Status = "succeeded", PaymentIntentId = initial.StripePaymentIntentId,
+                Metadata = service.CapturedRefundOptions.Last().Metadata
+            });
+            var returned = service.Refunds.Sum(r => r.Amount);
+            service.ChargeResult = new Charge
+            {
+                Id = "ch_both", PaymentIntentId = initial.StripePaymentIntentId, Amount = 85000, AmountCaptured = 85000,
+                Paid = true, Currency = "eur", AmountRefunded = returned,
+                Transfer = new Transfer { Id = "tr_1", Amount = 85000, AmountReversed = returned }
+            };
+            await service.ReconcileChargeAsync("ch_both");
+            Assert.False(initial.RequiresReconciliation);
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(Rent);
+        await Assert.ThrowsAsync<InvalidOperationException>(Deposit);
+        Assert.Equal(150, initial.RefundedAmount);
+        Assert.Equal(2, service.CapturedRefundOptions.Count);
+        Assert.All(service.CapturedRefundOptions, o => Assert.Equal(initial.StripePaymentIntentId, o.PaymentIntent));
+    }
+
     [Fact]
     public async Task RefundDepositAsync_OnlyReconciledFailureAllowsANewExplicitAttempt()
     {

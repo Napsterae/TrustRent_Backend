@@ -13,6 +13,7 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
 {
     public async Task ProcessAsync(DateTime today)
     {
+        await ApplyAgreementsAsync(today);
         var exits = await db.LeaseTerminationRequests.Where(r => r.Status == "Pending" &&
             (r.TerminationType == "EarlyTermination" || r.TerminationType == "HousingNeed") &&
             r.ProposedTerminationDate < today).Select(r => r.Id).ToListAsync();
@@ -23,6 +24,47 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
             l.LeaseRegime != LeaseRegime.OpenEnded).Select(l => new { l.Id, l.EndDate }).ToListAsync();
         foreach (var term in ending)
             await DecideAsync(() => ProcessTermAsync(term.Id, term.EndDate));
+    }
+
+    private async Task ApplyAgreementsAsync(DateTime today)
+    {
+        var date = DateOnly.FromDateTime(today);
+        var ids = await db.MutualExits.AsNoTracking().Where(x => x.ClosedAt == null && x.Through < date &&
+            (x.State == "Agreed" || x.State == "Pending" || x.State == "Signing" && x.EnvelopeId == null))
+            .Select(x => x.Id).ToArrayAsync();
+        foreach (var id in ids)
+            await DecideAsync(async () =>
+            {
+                var exit = await db.MutualExits.SingleAsync(x => x.Id == id);
+                if (exit.ClosedAt != null || exit.State is "Completed" or "NeedsReview" || exit.State == "Signing" && exit.EnvelopeId != null) return;
+                var lease = await db.Leases.SingleAsync(l => l.Id == exit.LeaseId);
+                if (exit.State != "Agreed")
+                {
+                    exit.State = "Expired";
+                    exit.ClosedAt = DateTime.UtcNow;
+                }
+                else if (lease.Status != LeaseStatus.Active || lease.MutualThrough != exit.Through || lease.ManagementEndedAt != null)
+                    exit.State = "NeedsReview";
+                else
+                {
+                    lease.Status = LeaseStatus.TerminatedEarly;
+                    lease.EndDate = exit.Through.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+                    lease.ExtensionRequestedBy = null;
+                    lease.LifecycleVersion = lease.BillingVersion = Guid.NewGuid();
+                    lease.UpdatedAt = DateTime.UtcNow;
+                    exit.State = "Completed";
+                }
+                exit.Version = Guid.NewGuid();
+                var text = exit.State switch
+                {
+                    "Completed" => $"Arrendamento terminado por acordo em {exit.Through:dd/MM/yyyy}. Revê a entrega, as devoluções e a caução.",
+                    "Expired" => "Proposta de cessação expirada sem acordo.",
+                    _ => "Contacta o apoio para rever a cessação por acordo."
+                };
+                db.LeaseHistories.Add(new LeaseHistory { LeaseId = lease.Id, Action = "MutualExit" + exit.State, Message = text });
+                await db.SaveChangesAsync();
+                await NotifyAsync(lease, "lease", text);
+            });
     }
 
     private async Task DecideAsync(Func<Task> decide)

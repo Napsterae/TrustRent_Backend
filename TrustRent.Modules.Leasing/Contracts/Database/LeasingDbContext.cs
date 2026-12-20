@@ -23,6 +23,7 @@ public class LeasingDbContext : DbContext
     public DbSet<Lease> Leases { get; set; }
     public DbSet<LeaseDispute> LeaseDisputes { get; set; }
     public DbSet<LeaseHistory> LeaseHistories { get; set; }
+    public DbSet<MutualExit> MutualExits => Set<MutualExit>();
     public DbSet<DepositSettlement> DepositSettlements => Set<DepositSettlement>();
     public DbSet<Review> Reviews { get; set; }
     public DbSet<LeaseRenewalNotification> LeaseRenewalNotifications { get; set; }
@@ -37,6 +38,15 @@ public class LeasingDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("leasing");
+        modelBuilder.Entity<MutualExit>(b =>
+        {
+            b.HasIndex(x => x.EnvelopeId).IsUnique();
+            b.HasIndex(x => x.LeaseId).IsUnique().HasFilter("\"ClosedAt\" IS NULL");
+            b.HasOne<Lease>().WithMany().HasForeignKey(x => x.LeaseId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<Payment>().HasIndex(p => p.ExitOriginalId).IsUnique()
+            .HasFilter("\"FailedRefundVerifiedAt\" IS NULL");
+        modelBuilder.Entity<Lease>().Property(l => l.FinalRent).HasPrecision(12, 2);
         modelBuilder.Entity<DepositSettlement>(b =>
         {
             b.HasIndex(x => x.LeaseId).IsUnique().HasFilter("\"SupersededAt\" IS NULL");
