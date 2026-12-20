@@ -502,6 +502,9 @@ public static class PropertyEndpoints
 
                 if (file == null || file.Length == 0) return Results.BadRequest(new { Error = "Nenhum ficheiro recebido." });
 
+                if (file.Length > 25 * 1024 * 1024 || !new[] { ".pdf", ".jpg", ".jpeg", ".png", ".webp" }
+                    .Contains(Path.GetExtension(file.FileName), StringComparer.OrdinalIgnoreCase))
+                    return Results.BadRequest(new { Error = "Usa PDF, JPG, PNG ou WebP até 25 MB." });
                 using var stream = file.OpenReadStream();
 
                 var resultData = await extractionService.ExtractDataAsync(stream, file.FileName, docType);

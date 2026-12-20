@@ -17,5 +17,8 @@ public record DocumentExtractionResultDto(
     [property: System.Text.Json.Serialization.JsonIgnore] IReadOnlyList<TrustRent.Shared.Models.DocumentExtraction.RegisteredHolder>? Holders = null,
     string? OwnershipReceipt = null,
     int? HolderCount = null,
-    string? DocumentType = null
+    string? DocumentType = null,
+    string? Street = null, string? DoorNumber = null, string? PostalCode = null,
+    decimal? Area = null, string? Typology = null, string? EnergyExpiry = null,
+    bool? AuthorityToLease = null, bool? AuthorityToCollect = null
 );
