@@ -46,6 +46,21 @@ public static class ExitSettlement
         return result.ToArray();
     }
 
+    public static bool Refundable(Payment payment, ExitReturn item, Guid leaseId, Guid actor, decimal depositReturned)
+    {
+        if (!item.Initial) depositReturned = 0;
+        return !(payment.Id != item.PaymentId || item.Amount <= 0 || decimal.Round(item.Amount, 2) != item.Amount ||
+            payment.LeaseId != leaseId || payment.TenantId != item.PayerId || payment.LandlordId != actor ||
+            payment.Type != (item.Initial ? PaymentType.InitialPayment : PaymentType.MonthlyRent) ||
+            payment.Status != (depositReturned > 0 ? PaymentStatus.PartiallyRefunded : PaymentStatus.Succeeded) ||
+            payment.Currency != "eur" || !payment.StripePaymentIntentId.StartsWith("pi_", StringComparison.Ordinal) ||
+            payment.AmountReceived is decimal captured && captured != payment.Amount ||
+            payment.DisputeStatus is not (null or "won" or "warning_closed") ||
+            payment.RequiresReconciliation || payment.DisputedAmount != 0 || payment.DisputeDebits != 0 ||
+            payment.RefundedAmount != depositReturned || payment.TransferReversed != depositReturned ||
+            payment.Amount - payment.DepositAmount < item.Amount);
+    }
+
     public static string Terms(Lease lease, ExitRentQuote q)
     {
         var pt = System.Globalization.CultureInfo.GetCultureInfo("pt-PT");

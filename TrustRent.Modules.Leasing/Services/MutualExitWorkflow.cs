@@ -43,17 +43,24 @@ public sealed class MutualExitWorkflow(LeasingDbContext db, INotificationService
         var next = parties.FirstOrDefault(x => x.SignedAt == null);
         var owner = lease.LandlordId == actor;
         var blocked = await HandoverPolicy.UnderReviewAsync(db, id);
-        var refunds = await db.Payments.AsNoTracking().Where(p => p.LeaseId == id && p.ExitOriginalId != null)
+        var sources = exit.Returns.Select(x => x.PaymentId).ToArray();
+        var refunds = await db.Payments.AsNoTracking().Where(p => p.LeaseId == id &&
+                (p.ExitOriginalId != null || p.Type == PaymentType.DepositRefund || sources.Contains(p.Id)))
             .OrderByDescending(x => x.CreatedAt).ToListAsync();
+        var depositReturned = -refunds.Where(p => p.Type == PaymentType.DepositRefund && p.Status == PaymentStatus.Succeeded)
+            .Sum(p => p.Amount);
         var returns = exit.Returns.Where(x => owner || x.PayerId == actor).Select(x =>
         {
             var row = refunds.FirstOrDefault(p => p.ExitOriginalId == x.PaymentId);
             var retry = row?.FailedRefundVerifiedAt != null;
+            var ready = lease.Status == LeaseStatus.TerminatedEarly && exit.State == "Completed" &&
+                refunds.Any(p => ExitSettlement.Refundable(p, x, id, lease.LandlordId, depositReturned));
             return new
             {
                 x.PaymentId, x.Amount, x.Initial, Mine = x.PayerId == actor,
-                Status = row?.Status.ToString(), RetryOf = retry ? row!.Id : (Guid?)null,
-                CanReturn = owner && !blocked && exit.State == "Completed" && (row == null || retry)
+                Status = row?.Status.ToString(), RetryOf = retry && ready ? row!.Id : (Guid?)null,
+                Checking = exit.State == "Completed" && !ready && row?.Status != PaymentStatus.Succeeded,
+                CanReturn = owner && !blocked && ready && (row == null || retry)
             };
         }).ToArray();
         return new

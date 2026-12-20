@@ -113,6 +113,32 @@ public class MonthlyRentCollectionTests
     };
 
     [Fact]
+    public async Task CompletedExit_ProtectsTheFinalMonthButAllowsAnEarlierRefund()
+    {
+        var (service, context) = CreateTestableService();
+        using var db = context;
+        var lease = CreateTestLease();
+        var original = CreateTestPayment(lease.Id, lease.TenantId, lease.LandlordId, PaymentStatus.Succeeded);
+        var first = new DateOnly(2026, 6, 15);
+        var period = new ExitRentPeriod(first, first.AddMonths(1).AddDays(-1), 1, 30);
+        var quote = new ExitRentQuote("Prorate", 1, first, period, 850, 28.33m, 0, 0, 0, 28.33m, 0);
+        var exit = new MutualExit { LeaseId = lease.Id, State = "Completed",
+            QuoteJson = System.Text.Json.JsonSerializer.Serialize(quote) };
+        original.BillingMonth = new DateOnly(2026, 6, 1);
+        db.AddRange(lease, exit, original);
+        await db.SaveChangesAsync();
+        Task RefundRent() => service.RefundMonthlyRentPaymentAsync(original.Id, 100, lease.LandlordId);
+        await Assert.ThrowsAsync<InvalidOperationException>(RefundRent);
+        Assert.Empty(service.CapturedRefundOptions);
+        original.BillingMonth = original.BillingMonth.Value.AddMonths(-1);
+        await db.SaveChangesAsync();
+        service.SetRefundResult(new Refund { Id = "re_prior", Amount = 10000, Currency = "eur",
+            Status = "succeeded", PaymentIntentId = original.StripePaymentIntentId });
+        await RefundRent();
+        Assert.Single(service.CapturedRefundOptions);
+    }
+
+    [Fact]
     public async Task MonthlyRefund_WaitsForProviderAndReplaysCumulativeAdjustmentsOnce()
     {
         var (service, db) = CreateTestableService();
@@ -2274,10 +2300,19 @@ public class MonthlyRentCollectionTests
         var exit = new MutualExit
         {
             LeaseId = lease.Id, State = "Completed",
+            PartiesJson = System.Text.Json.JsonSerializer.Serialize(new[] { new ExitParty(lease.LandlordId, "Landlord") }),
             ReturnsJson = System.Text.Json.JsonSerializer.Serialize(new[] { new ExitReturn(initial.Id, lease.TenantId, 50m, true) })
         };
         db.AddRange(lease, initial, exit);
         await db.SaveChangesAsync();
+        var workflow = new MutualExitWorkflow(db, _notificationMock.Object, Mock.Of<ICatalogAccessService>(),
+            Mock.Of<IServiceProvider>(), Mock.Of<ILogger<MutualExitWorkflow>>());
+        async Task<bool> Offered()
+        {
+            var view = System.Text.Json.JsonSerializer.SerializeToElement(await workflow.ViewAsync(lease.Id, lease.LandlordId));
+            return view.GetProperty("Returns")[0].GetProperty("CanReturn").GetBoolean();
+        }
+        Assert.True(await Offered());
         Task Rent() => service.ReturnExitRentAsync(lease.Id, lease.LandlordId, exit.Version, initial.Id, 50, null);
         Task Deposit() => service.RefundDepositAsync(lease.Id, 100, lease.LandlordId, lease.LifecycleVersion);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
@@ -2292,6 +2327,7 @@ public class MonthlyRentCollectionTests
                 Currency = "eur", Status = "succeeded", PaymentIntentId = initial.StripePaymentIntentId
             });
             await (rent ? Rent() : Deposit());
+            Assert.False(await Offered());
             Assert.True(initial.RequiresReconciliation);
             await Assert.ThrowsAsync<InvalidOperationException>(Rent);
             await Assert.ThrowsAsync<InvalidOperationException>(Deposit);
@@ -2310,6 +2346,7 @@ public class MonthlyRentCollectionTests
             };
             await service.ReconcileChargeAsync("ch_both");
             Assert.False(initial.RequiresReconciliation);
+            Assert.Equal(!rent && !rentFirst, await Offered());
         }
         await Assert.ThrowsAsync<InvalidOperationException>(Rent);
         await Assert.ThrowsAsync<InvalidOperationException>(Deposit);

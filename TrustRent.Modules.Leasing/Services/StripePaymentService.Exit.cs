@@ -28,15 +28,7 @@ public partial class StripePaymentService
             p.Type == PaymentType.DepositRefund && p.Status == PaymentStatus.Succeeded).SumAsync(p => p.Amount);
         if (!item.Initial) depositReturned = 0;
         if (previous?.Id != retryOf || previous != null && previous.FailedRefundVerifiedAt == null ||
-            payment.LeaseId != leaseId || payment.TenantId != item.PayerId || payment.LandlordId != actor ||
-            payment.Type != (item.Initial ? PaymentType.InitialPayment : PaymentType.MonthlyRent) ||
-            payment.Status != (depositReturned > 0 ? PaymentStatus.PartiallyRefunded : PaymentStatus.Succeeded) ||
-            payment.Currency != "eur" || !payment.StripePaymentIntentId.StartsWith("pi_", StringComparison.Ordinal) ||
-            payment.AmountReceived is decimal captured && captured != payment.Amount ||
-            payment.DisputeStatus is not (null or "won" or "warning_closed") ||
-            payment.RequiresReconciliation || payment.DisputedAmount != 0 || payment.DisputeDebits != 0 ||
-            payment.RefundedAmount != depositReturned || payment.TransferReversed != depositReturned ||
-            payment.Amount - payment.DepositAmount < amount)
+            !ExitSettlement.Refundable(payment, item, leaseId, actor, depositReturned))
             throw new InvalidOperationException("Confirma a cobrança original e as devoluções anteriores.");
         var fullFee = amount == payment.Amount && payment.PlatformFee > 0;
         var row = new Models.Payment
@@ -51,6 +43,7 @@ public partial class StripePaymentService
         _db.Payments.Add(row);
         lease.LifecycleVersion = lease.BillingVersion = Guid.NewGuid();
         payment.RequiresReconciliation = true;
+        payment.UpdatedAt = DateTime.UtcNow;
         _db.LeaseHistories.Add(new LeaseHistory
         {
             LeaseId = leaseId, ActorId = actor, Action = "MutualExitRefund",

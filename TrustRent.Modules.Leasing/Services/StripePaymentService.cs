@@ -1516,10 +1516,25 @@ public partial class StripePaymentService : IStripePaymentService
         if (payment.Type != PaymentType.MonthlyRent)
             throw new InvalidOperationException("Apenas pagamentos de renda mensal podem ser reembolsados.");
 
+        await using var tx = _db.Database.IsNpgsql() && _db.Database.CurrentTransaction == null
+            ? await _db.Database.BeginTransactionAsync() : null;
+        if (_db.Database.IsNpgsql())
+        {
+            await _db.Database.ExecuteSqlInterpolatedAsync(
+                $"""SELECT 1 FROM leasing."Leases" WHERE "Id" = {payment.LeaseId} FOR UPDATE""");
+            await _db.Entry(payment).ReloadAsync();
+            if (payment.LandlordId != userId || payment.Type != PaymentType.MonthlyRent)
+                throw new UnauthorizedAccessException();
+        }
         if (payment.Status != PaymentStatus.Succeeded || payment.RequiresReconciliation)
             throw new InvalidOperationException("Apenas pagamentos concluídos e conciliados podem ser reembolsados.");
-        if (await _db.MutualExits.AnyAsync(e => e.LeaseId == payment.LeaseId && e.ClosedAt == null &&
-            (e.State == "Agreed" || e.State == "Completed" || e.State == "Signing" || e.State == "NeedsReview")))
+
+        var exit = await _db.MutualExits.AsNoTracking().SingleOrDefaultAsync(e =>
+            e.LeaseId == payment.LeaseId && e.ClosedAt == null);
+        if (exit?.State is "Signing" or "NeedsReview" ||
+            exit?.State is "Agreed" or "Completed" &&
+            (exit.Returns.Any(x => x.PaymentId == payment.Id) || RentSchedule.BillingPeriod(payment) is not DateTime month ||
+             DateOnly.FromDateTime(month.AddMonths(1)) > exit.Quote.Period.Start))
             throw new InvalidOperationException("Confirma o acerto da cessação antes de devolver esta renda.");
         var reservationKey = $"rent_return_{payment.Id:N}";
         if (await _db.Payments.AnyAsync(p => p.IdempotencyKey == reservationKey))
@@ -1583,6 +1598,7 @@ public partial class StripePaymentService : IStripePaymentService
         {
             throw new InvalidOperationException("O pagamento mudou. Confirma os movimentos antes de avançar.");
         }
+        if (tx != null) await tx.CommitAsync();
         refundOptions.Metadata["wekaza_refund_id"] = refundPayment.Id.ToString();
         Refund refund;
         try { refund = await StripeCreateRefundAsync(refundOptions); }
