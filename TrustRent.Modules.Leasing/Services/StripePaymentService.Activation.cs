@@ -62,8 +62,12 @@ public partial class StripePaymentService
                 (lease.Status == LeaseStatus.AwaitingServiceActivation &&
                     (c.State == CreditState.Choice || c.State == CreditState.Available || c.ReservedFor == leaseId))))
             .OrderBy(c => c.ExpiresAt).ToListAsync();
+        var setupPending = lease.Status == LeaseStatus.AwaitingServiceActivation && !lease.ServicePaidAt.HasValue;
+        var app = setupPending && _catalogAccess != null ? await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId) : null;
         return quote with
         {
+            PayoutReady = setupPending ? await PropertySetup.ReadyAsync(_stripeAccountService, actor, lease.PropertyId) : null,
+            OwnershipIssue = app == null ? null : PropertySetup.Issue(await PropertySetup.PolicyAsync(_db), app),
             Credits = credits.Select(c => new ActivationCreditDto(c.Id, c.Cents / 100m, c.State.ToString(), c.ExpiresAt)).ToList(),
             Used = balance.Used, Reserved = balance.Reserved, Available = closed ? 0 : balance.Available,
             UnusedAtClosure = closed && credits.Count == 0 ? balance.Available : 0,
@@ -110,10 +114,9 @@ public partial class StripePaymentService
             await ContractParticipants.ResolveAsync(lease, application, users);
         }
 
-        var account = await _stripeAccountService.GetAccountForPropertyAsync(lease.PropertyId);
-        if (account == null || account.UserId != actor || !account.ChargesEnabled || !account.PayoutsEnabled)
-            account = await _stripeAccountService.GetDefaultAccountAsync(actor);
-        if (account == null || account.UserId != actor || !account.ChargesEnabled || !account.PayoutsEnabled)
+        if (PropertySetup.Issue(await PropertySetup.PolicyAsync(_db), application) is { } issue)
+            throw new InvalidOperationException(issue);
+        if (!await PropertySetup.ReadyAsync(_stripeAccountService, actor, lease.PropertyId))
             throw new InvalidOperationException("Configura uma conta de recebimento ativa antes de pagar a ativação.");
 
         // No service acceptance, payment secret (including a retry) or free activation before delivery.

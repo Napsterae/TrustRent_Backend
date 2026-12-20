@@ -51,6 +51,9 @@ public class PropertyService : IPropertyService
 
         // 1. Mapear o DTO para o nosso Modelo da Base de Dados
         var property = dto.ToEntity(landlordId);
+        await ApplyOwnershipVerificationAsync(property, landlordId, dto, true);
+        CheckPublication(property, dto);
+
         RecordDeclaration(property, dto);
 
         // Adicionar comodidades selecionadas
@@ -97,8 +100,6 @@ public class PropertyService : IPropertyService
         }
 
         var moderationWarning = ApplyListingModeration(property);
-        await ApplyOwnershipVerificationAsync(property, landlordId, dto, true);
-
         property.IsUnderMaintenance = true;
         await _uow.Properties.AddAsync(property);
         await _uow.SaveChangesAsync();
@@ -240,6 +241,7 @@ public class PropertyService : IPropertyService
         property.UpdatedAt = DateTime.UtcNow;
         var moderationWarning = ApplyListingModeration(property);
         await ApplyOwnershipVerificationAsync(property, landlordId, dto, cadernetaChanged);
+        CheckPublication(property, dto);
         AmenityCatalog.ApplyPropertyFeatureFlags(property, normalizedAmenityIds);
 
         // 3. Atualizar Comodidades (Amenities) de forma rastreada
@@ -425,6 +427,14 @@ public class PropertyService : IPropertyService
         return null;
     }
 
+    private static void CheckPublication(Property property, CreatePropertyDto dto)
+    {
+        if (dto.IsPublic && dto.PublicationRequirement?.Issue(property.OwnershipVerificationStatus,
+            property.OwnershipVerifiedByAdminId.HasValue ? property.OwnershipVerifiedAt : null, property.OwnershipReadAt,
+            property.OwnershipReadSource, property.OwnershipReadConfidence, DateTime.UtcNow) is { } issue)
+            throw new InvalidOperationException(issue);
+    }
+
     private async Task ApplyOwnershipVerificationAsync(Property property, Guid landlordId, CreatePropertyDto dto, bool changed)
     {
         if (!changed) return;
@@ -433,6 +443,8 @@ public class PropertyService : IPropertyService
         property.OwnershipVerificationStatus = OwnershipVerificationStatus.Unverified;
         property.CadernetaOwnerName = property.CadernetaOwnerNif = null;
         property.OwnershipReadAt = dto.ExtractedHolders is { Count: > 0 } ? DateTime.UtcNow : null;
+        property.OwnershipReadSource = dto.OwnershipReadSource;
+        property.OwnershipReadConfidence = dto.OwnershipReadConfidence;
         property.ExtractedHolderCount = dto.ExtractedHolders?.Count;
         property.OwnershipVerificationWarning = "Titularidade por verificar. Confirma os dados do imóvel.";
         if (dto.ExtractedHolders is not { Count: > 0 } holders) return;

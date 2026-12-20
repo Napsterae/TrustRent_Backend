@@ -44,6 +44,11 @@ public class CatalogAccessService : ICatalogAccessService
                 ReservedTenantId = a.Property!.TenantId,
                 SelectedLeaseId = a.LeaseId,
                 LandlordId = a.Property!.LandlordId,
+                OwnershipStatus = a.Property.OwnershipVerificationStatus,
+                OwnershipReviewedAt = a.Property.OwnershipVerifiedByAdminId != null ? a.Property.OwnershipVerifiedAt : null,
+                OwnershipReadAt = a.Property.OwnershipReadAt,
+                OwnershipReadSource = a.Property.OwnershipReadSource,
+                OwnershipReadConfidence = a.Property.OwnershipReadConfidence,
                 RentDeclarationId = a.Property.IsBlocked || a.Property.ModerationStatus == "flagged" || a.Property.ModerationStatus == "rejected"
                     ? null : a.Property.RentDeclarationId,
                 Price = a.Property.Price,

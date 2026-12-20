@@ -765,6 +765,12 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<DateTime?>("OwnershipReadAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("OwnershipReadConfidence")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("OwnershipReadSource")
+                        .HasColumnType("text");
+
                     b.Property<string>("OwnershipVerificationStatus")
                         .IsRequired()
                         .ValueGeneratedOnAdd()

@@ -18,6 +18,11 @@ public interface ICatalogAccessService
 
 public class ApplicationContext
 {
+    public OwnershipVerificationStatus OwnershipStatus { get; set; }
+    public DateTime? OwnershipReviewedAt { get; set; }
+    public DateTime? OwnershipReadAt { get; set; }
+    public string? OwnershipReadSource { get; set; }
+    public int? OwnershipReadConfidence { get; set; }
     public Guid? ReservedTenantId { get; set; }
     public Guid? SelectedLeaseId { get; set; }
     public Guid? RentDeclarationId { get; set; }

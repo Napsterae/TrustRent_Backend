@@ -253,6 +253,9 @@ public class AdminPropertiesOwnershipEndpointsTests
             builder.WebHost.UseTestServer();
 
             var dbSuffix = Guid.NewGuid().ToString();
+            builder.Services.AddDbContext<TrustRent.Modules.Leasing.Contracts.Database.LeasingDbContext>(
+                o => o.UseInMemoryDatabase($"leasing-{dbSuffix}"));
+            builder.Services.AddSingleton(Moq.Mock.Of<TrustRent.Modules.Leasing.Contracts.Interfaces.IStripeAccountService>());
             builder.Services.AddDbContext<CatalogDbContext>(o => o.UseInMemoryDatabase($"catalog-{dbSuffix}"));
             builder.Services.AddDbContext<IdentityDbContext>(o => o.UseInMemoryDatabase($"identity-{dbSuffix}"));
             builder.Services.AddDbContext<AdminDbContext>(o => o.UseInMemoryDatabase($"admin-{dbSuffix}"));

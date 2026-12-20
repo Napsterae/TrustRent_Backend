@@ -60,7 +60,7 @@ public class DocumentExtractionService : IDocumentExtractionService
             read = read with { Street = data.Street, DoorNumber = data.DoorNumber,
                 PostalCode = data.PostalCode, Area = data.Area is > 0 and < 100000 ? data.Area : null,
                 Typology = data.Typology is ['T', >= '0' and <= '9'] ? data.Typology : null };
-        return read with { DocumentType = data.DocumentType };
+        return read with { DocumentType = data.DocumentType, ReadConfidence = data.ReadConfidence };
     }
 
     private async Task<DocumentExtractionResultDto> ExtractCadernetaAsync(
@@ -74,7 +74,7 @@ public class DocumentExtractionService : IDocumentExtractionService
             ParishConcelho: response.ParishConcelho,
             OwnerName: response.OwnerName,
             OwnerNif: response.OwnerNif,
-            Holders: response.Holders ?? (response.OwnerName != null || response.OwnerNif != null
+            ReadConfidence: response.ReadConfidence, Holders: response.Holders ?? (response.OwnerName != null || response.OwnerNif != null
                 ? [new RegisteredHolder(response.OwnerName, response.OwnerNif)] : [])
         );
     }

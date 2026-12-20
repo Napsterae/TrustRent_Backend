@@ -1,3 +1,6 @@
+using TrustRent.Modules.Leasing.Contracts.Database;
+using TrustRent.Modules.Leasing.Contracts.Interfaces;
+using TrustRent.Modules.Leasing.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -409,7 +412,7 @@ public static class AdminPropertiesEndpoints
             });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PropertiesRead));
 
-        g.MapPost("/{id:guid}/moderate", async (Guid id, [FromBody] ModerateRequest req, CatalogDbContext db, IdentityDbContext identityDb, IAuditLogService audit, IPermissionService permissions, HttpContext ctx) =>
+        g.MapPost("/{id:guid}/moderate", async (Guid id, [FromBody] ModerateRequest req, LeasingDbContext leasing, IStripeAccountService accounts, CatalogDbContext db, IdentityDbContext identityDb, IAuditLogService audit, IPermissionService permissions, HttpContext ctx) =>
         {
             var p = await db.Properties.FirstOrDefaultAsync(x => x.Id == id);
             if (p is null) return Results.NotFound();
@@ -438,6 +441,13 @@ public static class AdminPropertiesEndpoints
                 {
                     if (p.IsBlocked) return Results.BadRequest(new { error = "Imóvel bloqueado." });
                     PropertyPublicationValidator.ValidatePublication(p);
+                    var setup = await PropertySetup.PolicyAsync(leasing);
+                    if (setup.PayoutAtPublication && !await PropertySetup.ReadyAsync(accounts, p.LandlordId, p.Id))
+                        return Results.BadRequest(new { error = "Falta uma conta de recebimento ativa." });
+                    if (setup.Requirement(p.LeaseRegime, true)?.Issue(p.OwnershipVerificationStatus,
+                        p.OwnershipVerifiedByAdminId.HasValue ? p.OwnershipVerifiedAt : null, p.OwnershipReadAt,
+                        p.OwnershipReadSource, p.OwnershipReadConfidence, DateTime.UtcNow) is { } issue)
+                        return Results.BadRequest(new { error = issue });
                     var record = await DeclarationEvidence.CurrentAsync(db, id, p.RentDeclarationId);
                     if (record == null || record.LandlordId != p.LandlordId || !DeclarationEvidence.IsIntact(record))
                         return Results.BadRequest(new { error = "O senhorio tem de confirmar uma declaração de arrendamento válida antes da publicação." });

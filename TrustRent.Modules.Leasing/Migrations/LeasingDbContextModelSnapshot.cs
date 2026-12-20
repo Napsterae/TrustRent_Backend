@@ -114,6 +114,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<int>("LandlordCreditDays")
                         .HasColumnType("integer");
 
+                    b.Property<int>("MinimumReadConfidence")
+                        .HasColumnType("integer");
+
                     b.Property<string>("MutualExitMode")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -121,15 +124,47 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasColumnType("character varying(20)")
                         .HasDefaultValue("Prorate");
 
+                    b.Property<string>("OwnershipEvidence")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("Either");
+
+                    b.Property<int>("OwnershipValidityDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(180);
+
+                    b.Property<bool>("PayoutAtPublication")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("PermanentAtStart")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("PermanentOwnershipStage")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("Optional");
 
                     b.Property<int>("Revision")
                         .IsConcurrencyToken()
                         .HasColumnType("integer");
 
+                    b.Property<int>("SetupReminderDays")
+                        .HasColumnType("integer");
+
                     b.Property<bool>("TemporaryAtStart")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("TemporaryOwnershipStage")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("Optional");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -150,10 +185,17 @@ namespace TrustRent.Modules.Leasing.Migrations
                             HandoverDays = 14,
                             LandlordActivationMode = "Credit",
                             LandlordCreditDays = 30,
+                            MinimumReadConfidence = 0,
                             MutualExitMode = "Prorate",
+                            OwnershipEvidence = "Either",
+                            OwnershipValidityDays = 180,
+                            PayoutAtPublication = false,
                             PermanentAtStart = true,
+                            PermanentOwnershipStage = "Optional",
                             Revision = 0,
-                            TemporaryAtStart = true
+                            SetupReminderDays = 7,
+                            TemporaryAtStart = true,
+                            TemporaryOwnershipStage = "Optional"
                         });
                 });
 
@@ -388,6 +430,9 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<string>("LandlordSignedFilePath")
                         .HasColumnType("text");
+
+                    b.Property<DateTime?>("LastSetupReminderAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("LateSince")
                         .HasColumnType("timestamp with time zone");

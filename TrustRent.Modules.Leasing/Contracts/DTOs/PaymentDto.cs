@@ -63,7 +63,7 @@ public record ServicePricingDto(string Version, decimal SetupFee, decimal Monthl
     ManagementReceiptDto? Withdrawal = null, string? AccountName = null, string? AccountEmail = null,
     bool PaymentStarted = false, decimal? GuaranteeLimit = null, DateOnly? GuaranteeThrough = null, decimal UnusedAtClosure = 0,
     decimal CreditApplied = 0, decimal? AmountDue = null, string? CreditReference = null,
-    List<ActivationCreditDto>? Credits = null);
+    List<ActivationCreditDto>? Credits = null, bool? PayoutReady = null, string? OwnershipIssue = null);
 
 public record ActivationCreditDto(Guid Id, decimal Amount, string State, DateTime ExpiresAt);
 

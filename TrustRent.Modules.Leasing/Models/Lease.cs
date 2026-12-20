@@ -6,6 +6,7 @@ namespace TrustRent.Modules.Leasing.Models;
 public class Lease
 {
     public Guid Id { get; set; }
+    public DateTime? LastSetupReminderAt { get; set; }
     public bool RequiresServiceActivation { get; set; }
     public string? LandlordActivationMode { get; set; }
     public int? LandlordCreditDays { get; set; }

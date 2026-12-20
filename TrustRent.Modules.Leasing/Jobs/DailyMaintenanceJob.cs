@@ -24,6 +24,7 @@ public interface IDailyMaintenanceJob
 public class DailyMaintenanceJob : IDailyMaintenanceJob
 {
     private readonly LeasingDbContext _db;
+    private readonly IStripeAccountService? _accounts;
     private readonly IReviewService _reviewService;
     private readonly INotificationService _notificationService;
     private readonly IStripePaymentService _paymentService;
@@ -43,7 +44,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         IMonthlyRentCollectionJob monthlyRentCollectionJob,
         ILogger<DailyMaintenanceJob> logger,
         IConfiguration configuration,
-        IArrearsService? arrearsService = null, ICatalogAccessService? catalog = null, IEmailService? email = null)
+        IArrearsService? arrearsService = null, ICatalogAccessService? catalog = null, IEmailService? email = null, IStripeAccountService? accounts = null)
     {
         _db = db;
         _reviewService = reviewService;
@@ -55,6 +56,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         _arrearsService = arrearsService;
         _catalog = catalog;
         _email = email;
+        _accounts = accounts;
     }
 
     public async Task ExecuteAsync()
@@ -66,6 +68,8 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         await HandoverPolicy.ProcessAsync(_db, DateOnly.FromDateTime(LeaseDecisionPolicy.Today), _notificationService,
             _logger, _catalog, _email);
         await ProcessStuckAwaitingPaymentLeases();
+        if (_accounts != null && _catalog != null)
+            await PropertySetup.RemindAsync(_db, _accounts, _catalog, _notificationService, _logger, DateTime.UtcNow);
         await ProcessLeaseRenewalNotifications();
         await ProcessQuarterlyLeaseReviews();
         await ProcessClosedTicketReviews();

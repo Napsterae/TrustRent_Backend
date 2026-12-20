@@ -34,7 +34,9 @@ public static class AdminLeasingEndpoints
         Guid.Parse(ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? ctx.User.FindFirst("sub")!.Value);
 
     public record AdvanceSettings(int Revision, bool? PermanentAtStart, bool? TemporaryAtStart, string? Reason, int? HandoverDays = null,
-        string? ActivationMode = null, int? CreditDays = null, string? LandlordActivationMode = null, int? LandlordCreditDays = null, string? MutualExitMode = null);
+        string? ActivationMode = null, int? CreditDays = null, string? LandlordActivationMode = null, int? LandlordCreditDays = null, string? MutualExitMode = null,
+        bool? PayoutAtPublication = null, string? PermanentOwnershipStage = null, string? TemporaryOwnershipStage = null,
+        string? OwnershipEvidence = null, int? OwnershipValidityDays = null, int? MinimumReadConfidence = null, int? SetupReminderDays = null);
     public record TerminateLeaseRequest(string Reason);
     public record ReasonRequest(string? Reason);
 
@@ -44,7 +46,9 @@ public static class AdminLeasingEndpoints
         billing.MapGet("/", async (LeasingDbContext db) =>
         {
             var rule = await db.AdvanceRentPolicies.AsNoTracking().SingleAsync(p => p.Id == 1);
-            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.MutualExitMode, rule.UpdatedAt });
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.MutualExitMode,
+                rule.PayoutAtPublication, rule.PermanentOwnershipStage, rule.TemporaryOwnershipStage, rule.OwnershipEvidence,
+                rule.OwnershipValidityDays, rule.MinimumReadConfidence, rule.SetupReminderDays, rule.UpdatedAt });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
 
         billing.MapPut("/", async (AdvanceSettings input, LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
@@ -62,6 +66,19 @@ public static class AdminLeasingEndpoints
                 return Results.BadRequest(new { error = "Escolhe uma opção de reembolso e um prazo entre 1 e 90 dias." });
             if (input.MutualExitMode is not (null or "Prorate" or "AgreedAmount" or "PaidPeriodEnd"))
                 return Results.BadRequest(new { error = "Escolhe uma regra válida para a cessação por acordo." });
+            if (input.PermanentOwnershipStage is not (null or "Optional" or "Publication" or "Activation") ||
+                input.TemporaryOwnershipStage is not (null or "Optional" or "Publication" or "Activation") ||
+                input.OwnershipEvidence is not (null or "Either" or "Tax" or "Registry" or "Manual") ||
+                input.OwnershipValidityDays is < 1 or > 730 || input.MinimumReadConfidence is < 0 or > 100 ||
+                input.SetupReminderDays is < 0 or > 90)
+                return Results.BadRequest(new { error = "Revê o momento de verificação, o documento, os prazos e a confiança da leitura." });
+            rule.PayoutAtPublication = input.PayoutAtPublication ?? rule.PayoutAtPublication;
+            rule.PermanentOwnershipStage = input.PermanentOwnershipStage ?? rule.PermanentOwnershipStage;
+            rule.TemporaryOwnershipStage = input.TemporaryOwnershipStage ?? rule.TemporaryOwnershipStage;
+            rule.OwnershipEvidence = input.OwnershipEvidence ?? rule.OwnershipEvidence;
+            rule.OwnershipValidityDays = input.OwnershipValidityDays ?? rule.OwnershipValidityDays;
+            rule.MinimumReadConfidence = input.MinimumReadConfidence ?? rule.MinimumReadConfidence;
+            rule.SetupReminderDays = input.SetupReminderDays ?? rule.SetupReminderDays;
             rule.MutualExitMode = input.MutualExitMode ?? rule.MutualExitMode;
             rule.LandlordActivationMode = input.LandlordActivationMode ?? rule.LandlordActivationMode;
             rule.LandlordCreditDays = input.LandlordCreditDays ?? rule.LandlordCreditDays;
@@ -77,7 +94,9 @@ public static class AdminLeasingEndpoints
             catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
             await audit.WriteAsync(GetAdminId(ctx), "settings.advance_rent", "AdvanceRentPolicy", "1",
                 before, JsonSerializer.Serialize(rule), input.Reason.Trim(), ctx);
-            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.MutualExitMode, rule.UpdatedAt });
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.MutualExitMode,
+                rule.PayoutAtPublication, rule.PermanentOwnershipStage, rule.TemporaryOwnershipStage, rule.OwnershipEvidence,
+                rule.OwnershipValidityDays, rule.MinimumReadConfidence, rule.SetupReminderDays, rule.UpdatedAt });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
 
         // ===== Applications =====

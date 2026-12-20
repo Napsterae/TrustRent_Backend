@@ -56,7 +56,7 @@ public class PlatformTermsEndpointsTests
         services.AddSingleton(Mock.Of<IStagingAccessService>());
         services.AddSingleton(Mock.Of<IDocumentExtractionService>());
         var properties = new Mock<IPropertyService>();
-        properties.Setup(p => p.CreatePropertyAsync(It.IsAny<Guid>(), It.Is<CreatePropertyDto>(d => !d.IsPublic),
+        properties.Setup(p => p.CreatePropertyAsync(It.IsAny<Guid>(), It.IsAny<CreatePropertyDto>(),
             It.IsAny<IEnumerable<FileDto>>(), It.IsAny<IList<string>>(), It.IsAny<int>(),
             It.IsAny<IEnumerable<FileDto>>(), It.IsAny<IList<Guid>>(), It.IsAny<IList<int>>()))
             .ReturnsAsync(new PropertyCreationResult(Guid.NewGuid(), null));
@@ -170,5 +170,13 @@ public class PlatformTermsEndpointsTests
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(property + "/applications", new { })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await Accept(client, await Current(client))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(property + "/applications", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/api/properties", Listing(true))).StatusCode);
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+        db.AdvanceRentPolicies.Add(new() { PayoutAtPublication = true });
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/api/properties", Listing(true))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsync(property, Listing(true))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/api/properties", Listing(false))).StatusCode);
     }
 }

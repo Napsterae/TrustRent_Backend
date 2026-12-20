@@ -84,6 +84,10 @@ public class LeasingDbContext : DbContext
         });
         modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.Id).ValueGeneratedNever();
         modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.MutualExitMode).HasMaxLength(20).HasDefaultValue("Prorate");
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.PermanentOwnershipStage).HasMaxLength(16).HasDefaultValue("Optional");
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.TemporaryOwnershipStage).HasMaxLength(16).HasDefaultValue("Optional");
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.OwnershipEvidence).HasMaxLength(16).HasDefaultValue("Either");
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.OwnershipValidityDays).HasDefaultValue(180);
         modelBuilder.Entity<AdvanceRentPolicy>().HasData(new AdvanceRentPolicy());
 
         modelBuilder.Entity<ManagementDocument>(b =>

@@ -34,8 +34,9 @@ public static class PropertyEndpoints
         // Agrupamos os endpoints e exigimos que o utilizador esteja autenticado (Token JWT válido)
         var propertyGroup = app.MapGroup("/api/properties").RequireAuthorization();
 
-        propertyGroup.MapGet("/rental-declaration", () => Results.Ok(new
+        propertyGroup.MapGet("/rental-declaration", async (LeasingDbContext db) => Results.Ok(new
         {
+            PayoutAtPublication = (await PropertySetup.PolicyAsync(db)).PayoutAtPublication,
             RentalDeclaration.Statement, RentalDeclaration.PlatformTerms,
             RentalDeclaration.Clause, RentalDeclaration.Version
         }));
@@ -47,7 +48,7 @@ public static class PropertyEndpoints
             catch (InvalidOperationException) { return Results.BadRequest(new { error = "Não há coeficientes disponíveis para as datas indicadas." }); }
         });
 
-        propertyGroup.MapPost("/", async (HttpRequest request, ClaimsPrincipal userClaims, IPropertyService propertyService, PlatformTermsService terms, IStripeAccountService stripeAccountService) =>
+        propertyGroup.MapPost("/", async (HttpRequest request, ClaimsPrincipal userClaims, IPropertyService propertyService, PlatformTermsService terms, IStripeAccountService stripeAccountService, LeasingDbContext leasingDb) =>
         {
             try
             {
@@ -141,10 +142,10 @@ public static class PropertyEndpoints
                     if (!await terms.CanProceedAsync(userId, request.HttpContext.RequestAborted))
                         return CommunicationsEndpoints.TermsRequired();
 
-                    // Verificar se o proprietário tem um meio de recebimento Stripe configurado
-                    var stripeAccount = await stripeAccountService.GetDefaultAccountAsync(userId);
-                    if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
-                        return Results.BadRequest(new { Error = "É necessário configurar um meio de recebimento de pagamentos antes de publicar o imóvel." });
+                    var setup = await PropertySetup.PolicyAsync(leasingDb);
+                    dto.PublicationRequirement = setup.Requirement(parsedLeaseRegime, true);
+                    if (setup.PayoutAtPublication && !await PropertySetup.ReadyAsync(stripeAccountService, userId, null))
+                        return Results.BadRequest(new { Error = "Configura uma conta de recebimento ativa antes de publicar o imóvel." });
 
                     if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrWhiteSpace(dto.NonPermanentReason))
                         return Results.BadRequest(new { Error = "O motivo é obrigatório para regime não permanente." });
@@ -414,15 +415,10 @@ public static class PropertyEndpoints
                     if (!await terms.CanProceedAsync(userId, request.HttpContext.RequestAborted))
                         return CommunicationsEndpoints.TermsRequired();
 
-                    // Verificar se o proprietário tem um meio de recebimento Stripe configurado
-                    var stripeAccount = await stripeAccountService.GetAccountForPropertyAsync(id);
-                    if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
-                    {
-                        stripeAccount = await stripeAccountService.GetDefaultAccountAsync(userId);
-                    }
-
-                    if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
-                        return Results.BadRequest(new { Error = "É necessário configurar um meio de recebimento de pagamentos antes de publicar o imóvel." });
+                    var setup = await PropertySetup.PolicyAsync(leasingDb);
+                    dto.PublicationRequirement = setup.Requirement(parsedLeaseRegime, true);
+                    if (setup.PayoutAtPublication && !await PropertySetup.ReadyAsync(stripeAccountService, userId, id))
+                        return Results.BadRequest(new { Error = "Configura uma conta de recebimento ativa antes de publicar o imóvel." });
 
                     if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrWhiteSpace(dto.NonPermanentReason))
                         return Results.BadRequest(new { Error = "O motivo é obrigatório para regime não permanente." });
