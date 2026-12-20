@@ -324,6 +324,7 @@ public sealed class TelegramMessagingPlatformService : ITelegramMessagingPlatfor
         {
             linkedUser.PendingPhoneCountryCode = null;
             linkedUser.PendingPhoneNumber = null;
+            linkedUser.PendingPhoneSince = null;
             linkedUser.PendingPhoneContactPlatform = null;
             ClearTelegramPendingVerification(linkedUser);
             await _identityDb.SaveChangesAsync(ct);
@@ -584,6 +585,7 @@ public sealed class TelegramMessagingPlatformService : ITelegramMessagingPlatfor
         user.PhoneContactPlatform = PhoneContactPlatforms.Normalize(user.PendingPhoneContactPlatform, PhoneContactPlatforms.Telegram);
         user.PendingPhoneCountryCode = null;
         user.PendingPhoneNumber = null;
+        user.PendingPhoneSince = null;
         user.PendingPhoneContactPlatform = null;
     }
 

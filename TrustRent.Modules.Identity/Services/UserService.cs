@@ -856,6 +856,7 @@ public class UserService : IUserService
     {
         user.PendingPhoneCountryCode = phoneCountryCode;
         user.PendingPhoneNumber = phoneNumber;
+        user.PendingPhoneSince = DateTime.UtcNow;
         user.PendingPhoneContactPlatform = phoneContactPlatform;
         ClearTelegramPendingVerification(user);
     }
@@ -879,6 +880,7 @@ public class UserService : IUserService
     {
         user.PendingPhoneCountryCode = null;
         user.PendingPhoneNumber = null;
+        user.PendingPhoneSince = null;
         user.PendingPhoneContactPlatform = null;
     }
 

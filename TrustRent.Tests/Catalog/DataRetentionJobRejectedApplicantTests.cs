@@ -80,6 +80,48 @@ public class DataRetentionJobRejectedApplicantTests
     }
 
     [Fact]
+    public async Task CleanupUsesPendingPhoneAgeAndGivesUnknownLegacyDatesOneWindow()
+    {
+        var (job, _, db, _) = CreateHarness();
+        var now = DateTime.UtcNow;
+        var fresh = new TrustRent.Modules.Identity.Models.User
+        {
+            Id = Guid.NewGuid(), Email = "fresh@example.test", PhoneNumber = "active", IsPhoneNumberVerified = true,
+            PhoneNumberVerifiedAt = now.AddYears(-1), PendingPhoneNumber = "new", PendingPhoneSince = now.AddDays(-1)
+        };
+        var old = new TrustRent.Modules.Identity.Models.User
+        {
+            Id = Guid.NewGuid(), Email = "stale@example.test", PendingPhoneNumber = "unused", PendingPhoneCountryCode = "+351",
+            PendingPhoneSince = now.AddDays(-31), PendingPhoneContactPlatform = "telegram",
+            TelegramPendingExpectedPhoneNumber = "unused", TelegramPendingVerificationToken = "private"
+        };
+        var unknown = new TrustRent.Modules.Identity.Models.User
+        {
+            Id = Guid.NewGuid(), Email = "unknown@example.test", PendingPhoneNumber = "legacy"
+        };
+        db.Users.AddRange(fresh, old, unknown);
+        await db.SaveChangesAsync();
+        await job.RunCleanupAsync();
+        Assert.Equal("new", fresh.PendingPhoneNumber);
+        Assert.Equal("active", fresh.PhoneNumber);
+        Assert.Null(old.PendingPhoneSince);
+        Assert.Null(old.PendingPhoneNumber);
+        Assert.Null(old.PendingPhoneCountryCode);
+        Assert.Null(old.PendingPhoneContactPlatform);
+        Assert.Null(old.TelegramPendingExpectedPhoneNumber);
+        Assert.Null(old.TelegramPendingVerificationToken);
+        Assert.Equal("legacy", unknown.PendingPhoneNumber);
+        var started = unknown.PendingPhoneSince;
+        Assert.NotNull(started);
+        await job.RunCleanupAsync();
+        Assert.Equal(started, unknown.PendingPhoneSince);
+        unknown.PendingPhoneSince = now.AddDays(-31);
+        await db.SaveChangesAsync();
+        await job.RunCleanupAsync();
+        Assert.Null(unknown.PendingPhoneNumber);
+    }
+
+    [Fact]
     public async Task RunCleanupAsync_RejectedApplicationPastWindow_PurgesDocumentsAndPii_KeepsSkeleton_AndWritesAudit()
     {
         var (job, catalogDb, _, adminDb) = CreateHarness(); // default 30 days

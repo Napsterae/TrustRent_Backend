@@ -69,24 +69,31 @@ public class DataRetentionJob
             _logger.LogInformation("Clearing expired Telegram verification data for {Count} users", usersWithExpiredTelegram.Count);
         }
 
-        // 4. Clear pending phone numbers that have been verified or are stale (30 days old)
+        // A prior verification date says nothing about the age of a replacement number.
+        // Legacy rows get one full window from first observation. A concurrent restage
+        // changes PendingPhoneSince and prevents this job from clearing the replacement.
         var stalePhoneCutoff = now.AddDays(-30);
-        var usersWithStalePendingPhone = await _db.Users
-            .Where(u => u.PendingPhoneNumber != null
-                        && u.PhoneNumberVerifiedAt.HasValue
-                        && u.PhoneNumberVerifiedAt < stalePhoneCutoff)
-            .ToListAsync();
-
-        foreach (var user in usersWithStalePendingPhone)
+        var pending = await _db.Users.Where(u => u.PendingPhoneNumber != null &&
+            (u.PendingPhoneSince == null || u.PendingPhoneSince <= stalePhoneCutoff)).ToListAsync();
+        var cleared = 0;
+        foreach (var user in pending)
         {
+            if (user.PendingPhoneSince == null)
+            {
+                user.PendingPhoneSince = now;
+                continue;
+            }
             user.PendingPhoneNumber = null;
+            user.PendingPhoneSince = null;
             user.PendingPhoneCountryCode = null;
             user.PendingPhoneContactPlatform = null;
+            user.TelegramPendingVerificationToken = null;
+            user.TelegramPendingExpectedPhoneNumber = null;
+            user.TelegramPendingVerificationError = null;
+            user.TelegramPendingVerificationExpiresAt = null;
+            cleared++;
         }
-        if (usersWithStalePendingPhone.Count > 0)
-        {
-            _logger.LogInformation("Clearing stale pending phone data for {Count} users", usersWithStalePendingPhone.Count);
-        }
+        if (cleared > 0) _logger.LogInformation("Clearing stale pending phone data for {Count} users", cleared);
 
         await _db.SaveChangesAsync();
 

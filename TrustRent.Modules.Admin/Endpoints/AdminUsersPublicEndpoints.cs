@@ -141,6 +141,7 @@ public static partial class AdminUsersPublicEndpoints
             u.IsPhoneNumberVerified = false;
             u.PhoneNumberVerifiedAt = null;
             u.PendingPhoneNumber = null;
+            u.PendingPhoneSince = null;
             u.PendingPhoneCountryCode = null;
             u.PendingPhoneContactPlatform = null;
             u.TelegramChatId = null;

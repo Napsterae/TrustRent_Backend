@@ -476,6 +476,7 @@ public class UserServiceTests
         Assert.Equal("test_bot", result.BotUsername);
         Assert.Equal("https://t.me/test_bot?start=abc", result.DeepLinkUrl);
         Assert.Equal("+351912345678", user.PendingPhoneNumber);
+        Assert.NotNull(user.PendingPhoneSince);
         Assert.Equal("PT", user.PendingPhoneCountryCode);
         Assert.Equal(PhoneContactPlatforms.Telegram, user.PendingPhoneContactPlatform);
         _telegramMessagingMock.Verify(service => service.StartPhoneVerificationAsync(user.Id, "+351912345678", It.IsAny<CancellationToken>()), Times.Once);

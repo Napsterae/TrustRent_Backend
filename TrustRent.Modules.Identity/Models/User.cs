@@ -17,6 +17,7 @@ public class User
     public string PhoneContactPlatform { get; set; } = PhoneContactPlatforms.Telegram;
     public string? PendingPhoneCountryCode { get; set; }
     public string? PendingPhoneNumber { get; set; }
+    public DateTime? PendingPhoneSince { get; set; }
     public string? PendingPhoneContactPlatform { get; set; }
     public bool IsPhoneNumberVerified { get; set; } = false;
     public DateTime? PhoneNumberVerifiedAt { get; set; }

@@ -78,6 +78,9 @@ public class IdentityDbContext : DbContext
         );
 
         modelBuilder.Entity<User>()
+        .Property(u => u.PendingPhoneSince).IsConcurrencyToken();
+
+        modelBuilder.Entity<User>()
         .Property(u => u.PendingPhoneNumber)
         .HasConversion(
             v => v == null ? null : EncryptionHelperV2.Encrypt(v),

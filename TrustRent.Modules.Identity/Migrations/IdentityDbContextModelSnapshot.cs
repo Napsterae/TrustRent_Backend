@@ -218,6 +218,10 @@ namespace TrustRent.Modules.Identity.Migrations
                     b.Property<string>("PendingPhoneNumber")
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("PendingPhoneSince")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("PhoneContactPlatform")
                         .IsRequired()
                         .HasColumnType("text");
