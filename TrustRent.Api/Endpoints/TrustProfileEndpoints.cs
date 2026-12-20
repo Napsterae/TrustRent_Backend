@@ -29,7 +29,9 @@ public static class TrustProfileEndpoints
                 return policy.PrivateProfiles ? Results.Ok(new { state = "private" }) : Results.NoContent();
             var now = DateTime.UtcNow;
             var summary = await profiles.BuildAsync(id, role == "landlord", policy, now);
-            return summary == null ? Results.NoContent() : Results.Ok(new { summary, asOf = now });
+            if (summary == null) return Results.NoContent();
+            var evidence = await profiles.EvidenceAsync(id, policy, now);
+            return evidence == null ? Results.NoContent() : Results.Ok(new { summary, asOf = now, evidence });
         });
     }
 

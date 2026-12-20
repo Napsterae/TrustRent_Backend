@@ -60,3 +60,13 @@ The [storage inventory and delivery criteria](DocumentStorage.md) cover the temp
 ## Verification checkpoint
 
 On 19 December 2026 the full .NET suite passed 996 tests with one optional external test skipped. The Catalog model matched its migration. Web passed 122 tests, Backoffice 58 and mobile 388 across Android and iOS. Lint passed in all three clients. Web and Backoffice production builds passed, with a large bundle warning on Backoffice. These checks do not cover a deployment, live provider, storage recovery or end-to-end QA.
+
+## 2.03 · Sources, validity and correction requests
+
+The authenticated owner view shows dated evidence when available and a fresh calculation using the account score policy. The score starts at 50, includes eligible verification bonuses and an adjustment for qualifying published ratings across roles, including maintenance. The role-specific rental summary uses published lease reviews for the selected role only, with one rating per pair. Neither rent punctuality nor phone confirmation scores points. An empty history is neutral. The catalog does not reject applications based on this score.
+
+Verification dates, certificate expiry dates and the score calculation remain outside the reciprocal exchange. Each exchange displays the history cutoff and the time current verification was checked separately. Grace days are returned with visible monthly evidence and participate in the preview digest. Existing grants with a changed summary require renewed consent. Missing document dates do not count as current. An expiry date is inclusive through the UTC day used by the score policy.
+
+On web and mobile, open the private profile to submit a correction under the authenticated support account, inspect prior cases or reply to support. Only the text supplied by the user, role-specific category and subject are sent. Support must correct the source record. A ticket does not directly edit a score or constitute a moderation decision. Review reports and appeals are handled under 2.04.
+
+Local checks on 20 December 2026 passed 1,027 backend tests, 133 web tests and 400 mobile tests. One optional Stripe test was skipped. Web and mobile lint and the web production build passed. Full QA remains deferred.

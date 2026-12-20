@@ -59,6 +59,12 @@ public static class SupportTicketsEndpoints
         var pub = app.MapGroup("/api/support/tickets")
             .RequireAuthorization(new AuthorizeAttribute { AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme });
 
+        pub.AddEndpointFilter(async (context, next) =>
+        {
+            context.HttpContext.Response.Headers.CacheControl = "private, no-store";
+            return await next(context);
+        });
+
         pub.MapGet("/", async (HttpContext ctx, AdminDbContext db) =>
         {
             var uid = GetUserId(ctx);

@@ -13,7 +13,7 @@ namespace TrustRent.Api.Services;
 
 public sealed record ExchangeCommand(string Action, string? Preview);
 public sealed record ExchangeView(string State, TrustSummary? Preview, string? Token,
-    TrustSummary? Shared, DateTime? ExpiresAt, int DurationDays);
+    TrustSummary? Shared, DateTime? ExpiresAt, int DurationDays, DateTime? AsOf = null, DateTime? CheckedAt = null);
 
 public sealed class TrustExchangeService(CatalogDbContext db, AdminDbContext admin, TrustProfileService profiles,
     INotificationService notifications, ILogger<TrustExchangeService> logger)
@@ -115,7 +115,7 @@ public sealed class TrustExchangeService(CatalogDbContext db, AdminDbContext adm
         var state = exchange == null ? "available" : granted == null ? "invited" :
             partnerGrant == null ? "waiting" : "approved";
         return new(state, mine, Digest(new { mineHash, requestedAt = exchange?.RequestedAt, policy.ExchangeDays }),
-            shared, exchange?.ExpiresAt, policy.ExchangeDays);
+            shared, exchange?.ExpiresAt, policy.ExchangeDays, asOf, now);
 
         void Record(string kind, string? digest) => db.TrustExchangeEvents.Add(new TrustExchangeEvent
         {

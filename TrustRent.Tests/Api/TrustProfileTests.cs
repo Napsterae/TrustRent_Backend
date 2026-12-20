@@ -75,6 +75,17 @@ public class TrustProfileTests
         await db.SaveChangesAsync();
         var summary = await Read(tenant);
         Assert.False(summary.Identity);
+        var evidence = await profiles.EvidenceAsync(tenant, new TrustPolicy(), today);
+        Assert.Equal(DateOnly.FromDateTime(start.AddDays(2)), evidence!.IdentityThrough);
+        Assert.Equal(0, evidence.Score!.Identity);
+        Assert.Equal(15, evidence.Score.Reviews);
+        Assert.Equal(65, evidence.Score.Total);
+        Assert.Null(await profiles.EvidenceAsync(Guid.NewGuid(), new TrustPolicy(), today));
+        Assert.Null(await profiles.EvidenceAsync(tenant, new TrustPolicy { PrivateProfiles = false }, today));
+        var limited = await profiles.EvidenceAsync(tenant, new TrustPolicy { ShowIdentity = false }, today);
+        Assert.Null(limited!.Score);
+        Assert.Null(limited.IdentityThrough);
+        Assert.DoesNotContain("IdentityThrough", JsonSerializer.Serialize(summary));
         var redacted = await profiles.BuildAsync(tenant, false, new TrustPolicy
         {
             ShowIdentity = false, ShowPhone = false, ShowAddress = false, ShowTaxClearance = false,
@@ -88,7 +99,7 @@ public class TrustProfileTests
         Assert.Null(redacted.Reviews);
         Assert.Equal(1, summary.Completed);
         Assert.Equal(90, summary.ManagedDays);
-        Assert.Equal(new RentRecord(1, 1, 0, 0), summary.Rent);
+        Assert.Equal(new RentRecord(1, 1, 0, 0, 8), summary.Rent);
         Assert.Equal(5m, summary.Reviews!.Average);
         Assert.DoesNotContain("private", JsonSerializer.Serialize(summary));
         Assert.DoesNotContain(owner.ToString(), JsonSerializer.Serialize(summary));
@@ -105,6 +116,7 @@ public class TrustProfileTests
         Assert.Equal(35, summary.ManagedDays);
         Assert.Null(summary.Rent);
         Assert.Equal(0, summary.Reviews!.Count);
+        Assert.Equal(50, (await profiles.EvidenceAsync(tenant, new TrustPolicy(), today))!.Score!.Total);
         initial.DisputedAmount = 100;
         await db.SaveChangesAsync();
         Assert.Equal(0, (await Read(tenant)).Relationships);

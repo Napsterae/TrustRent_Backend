@@ -79,6 +79,10 @@ public class TrustExchangeTests
         }
         var approved = await Act(owner, "accept", invitation.Token);
         Assert.Equal("tenant", approved!.Shared!.Role);
+        Assert.Equal(now, approved.AsOf);
+        Assert.Equal(now, approved.CheckedAt);
+        Assert.DoesNotContain("IdentityThrough", JsonSerializer.Serialize(approved));
+        Assert.DoesNotContain("Score", JsonSerializer.Serialize(approved));
         Assert.Null((await Act(tenant))!.Shared);
         Assert.Equal("landlord", (await Act(tenant, "view", request.Token))!.Shared!.Role);
         Assert.Equal(2, await catalog.TrustExchangeEvents.CountAsync(e => e.Action == "view"));

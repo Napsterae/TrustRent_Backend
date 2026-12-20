@@ -22,7 +22,7 @@ public sealed class TrustScoreService(IdentityDbContext identity, LeasingDbConte
             NoDebtExpiryDate = u.NoDebtExpiryDate, IsAddressVerified = u.IsAddressVerified
         });
 
-    private async Task<ILookup<Guid, int>> RatingsAsync(Guid[] ids)
+    public static async Task<ILookup<Guid, int>> RatingsAsync(LeasingDbContext leasing, Guid[] ids)
     {
         var ratings = await leasing.Reviews.AsNoTracking()
             .Where(r => ids.Contains(r.ReviewedUserId) && r.Status == ReviewStatus.Published &&
@@ -63,7 +63,7 @@ public sealed class TrustScoreService(IdentityDbContext identity, LeasingDbConte
         var facts = await Facts(db).SingleOrDefaultAsync(u => u.Id == userId);
         if (facts != null)
         {
-            var ratings = await RatingsAsync([userId]);
+            var ratings = await RatingsAsync(leasing, [userId]);
             var score = TrustScorePolicy.Calculate(facts, DateOnly.FromDateTime(Today), ratings[userId]);
             var tracked = identity.Users.Local.FirstOrDefault(u => u.Id == userId);
             if (score != facts.TrustScore)
@@ -113,7 +113,7 @@ public sealed class TrustScoreService(IdentityDbContext identity, LeasingDbConte
             if (last.HasValue) query = query.Where(u => u.Id.CompareTo(last.Value) > 0);
             var batch = await query.OrderBy(u => u.Id).Take(500).ToListAsync();
             if (batch.Count == 0) break;
-            var ratings = await RatingsAsync(batch.Select(u => u.Id).ToArray());
+            var ratings = await RatingsAsync(leasing, batch.Select(u => u.Id).ToArray());
             foreach (var user in batch)
             {
                 var score = TrustScorePolicy.Calculate(user, date, ratings[user.Id]);

@@ -2,6 +2,8 @@ using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Admin.Models;
 using TrustRent.Modules.Catalog.Models;
 using TrustRent.Modules.Identity.Contracts.Database;
+using TrustRent.Modules.Identity.Services;
+using TrustRent.Modules.Identity.Models;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
 using TrustRent.Modules.Leasing.Services;
@@ -10,7 +12,10 @@ using TrustRent.Shared.Models;
 namespace TrustRent.Api.Services;
 
 public sealed record ProfileReviews(int Count, decimal? Average);
-public sealed record RentRecord(int VerifiedMonths, int WithinGrace, int AfterGrace, int UnknownTiming);
+public sealed record RentRecord(int VerifiedMonths, int WithinGrace, int AfterGrace, int UnknownTiming, int GraceDays);
+
+public sealed record PrivateEvidence(DateOnly? IdentityThrough, DateOnly? TaxThrough, DateTime? AddressCheckedAt,
+    DateTime? PhoneCheckedAt, ScoreBreakdown? Score);
 public sealed record TrustSummary(string Role, int MemberSince, bool? Identity, bool? Phone, bool? Address,
     bool? TaxClearance, int Relationships, int Completed, int ManagedDays, RentRecord? Rent, ProfileReviews? Reviews);
 
@@ -31,6 +36,35 @@ public sealed record PropertyChecks(bool Ownership, bool TaxRecordSupplied, bool
 // Aggregate only. Never return counterparty, property, payment or review identifiers.
 public sealed class TrustProfileService(IdentityDbContext identity, LeasingDbContext db, IConfiguration configuration)
 {
+    // Never pass these account-only details to an exchange or its consent digest.
+    public async Task<PrivateEvidence?> EvidenceAsync(Guid subject, TrustPolicy policy, DateTime now)
+    {
+        if (!policy.PrivateProfiles || subject == Guid.Empty) return null;
+        var person = await identity.Users.AsNoTracking().Where(u => u.Id == subject && !u.IsSuspended && u.AnonymizedAt == null)
+            .Select(u => new User
+            {
+                IsIdentityVerified = u.IsIdentityVerified, IdentityExpiryDate = u.IdentityExpiryDate,
+                IsNoDebtVerified = u.IsNoDebtVerified, NoDebtExpiryDate = u.NoDebtExpiryDate,
+                IsAddressVerified = u.IsAddressVerified, AddressVerifiedAt = u.AddressVerifiedAt,
+                IsPhoneNumberVerified = u.IsPhoneNumberVerified, PhoneNumberVerifiedAt = u.PhoneNumberVerifiedAt
+            }).SingleOrDefaultAsync();
+        if (person == null) return null;
+        ScoreBreakdown? score = null;
+        if (policy.ShowReviews && policy.ShowTaxClearance && policy.ShowAddress && policy.ShowIdentity)
+        {
+            var ratings = await TrustScoreService.RatingsAsync(db, [subject]);
+            score = TrustScorePolicy.Explain(person, DateOnly.FromDateTime(now), ratings[subject]);
+        }
+        return new(
+            policy.ShowIdentity && person.IsIdentityVerified && person.IdentityExpiryDate is DateTime identityThrough
+                ? DateOnly.FromDateTime(identityThrough) : null,
+            policy.ShowTaxClearance && person.IsNoDebtVerified && person.NoDebtExpiryDate is DateTime taxThrough
+                ? DateOnly.FromDateTime(taxThrough) : null,
+            policy.ShowAddress && person.IsAddressVerified ? person.AddressVerifiedAt : null,
+            policy.ShowPhone && person.IsPhoneNumberVerified ? person.PhoneNumberVerifiedAt : null,
+            score);
+    }
+
     public async Task<TrustSummary?> BuildAsync(Guid subject, bool landlord, TrustPolicy policy, DateTime now, DateTime? verificationTime = null)
     {
         if (!policy.PrivateProfiles || subject == Guid.Empty) return null;
@@ -103,8 +137,11 @@ public sealed class TrustProfileService(IdentityDbContext identity, LeasingDbCon
             var ratings = await db.Reviews.AsNoTracking().Where(r => r.ReviewedUserId == subject &&
                 r.ReviewerId != subject && r.LeaseId.HasValue && included.Contains(r.LeaseId.Value) &&
                 r.Type == ReviewType.LeaseReview && r.Status == ReviewStatus.Published &&
-                r.PublishedAt <= now && r.Rating >= 1 && r.Rating <= 5).Select(r => r.Rating).ToListAsync();
-            reviews = new(ratings.Count, ratings.Count == 0 ? null : Math.Round(ratings.Average(x => (decimal)x), 1));
+                r.PublishedAt <= now && r.Rating >= 1 && r.Rating <= 5)
+                .OrderByDescending(r => r.PublishedAt).ThenBy(r => r.Id)
+                .Select(r => new { r.PairId, r.Id, r.Rating }).ToListAsync();
+            var unique = ratings.DistinctBy(r => r.PairId == Guid.Empty ? r.Id : r.PairId).ToList();
+            reviews = new(unique.Count, unique.Count == 0 ? null : Math.Round(unique.Average(x => (decimal)x.Rating), 1));
         }
         var days = 0;
         var previousEnd = DateTime.MinValue;
@@ -116,7 +153,7 @@ public sealed class TrustProfileService(IdentityDbContext identity, LeasingDbCon
         }
         var rents = landlord || !policy.ShowPunctuality || timing.Count < policy.MinimumRentMonths ? null :
             new RentRecord(timing.Count, timing.Count(x => x == RentPunctuality.WithinGrace),
-                timing.Count(x => x == RentPunctuality.AfterGrace), timing.Count(x => x == RentPunctuality.Unknown));
+                timing.Count(x => x == RentPunctuality.AfterGrace), timing.Count(x => x == RentPunctuality.Unknown), graceDays);
         var validity = (verificationTime ?? now).Date;
         return new(landlord ? "landlord" : "tenant", person.CreatedAt.Year,
             policy.ShowIdentity ? person.IsIdentityVerified && person.IdentityExpiryDate >= validity : null,
