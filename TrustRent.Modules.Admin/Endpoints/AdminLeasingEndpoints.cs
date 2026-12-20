@@ -1,3 +1,4 @@
+using TrustRent.Modules.Leasing.Services;
 using Hangfire;
 using Hangfire.Storage.Monitoring;
 using Microsoft.AspNetCore.Builder;
@@ -32,7 +33,10 @@ public static class AdminLeasingEndpoints
     private static Guid GetAdminId(HttpContext ctx) =>
         Guid.Parse(ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? ctx.User.FindFirst("sub")!.Value);
 
-    public record AdvanceSettings(int Revision, bool? PermanentAtStart, bool? TemporaryAtStart, string? Reason, int? HandoverDays = null);
+    public record AdvanceSettings(int Revision, bool? PermanentAtStart, bool? TemporaryAtStart, string? Reason, int? HandoverDays = null,
+        string? ActivationMode = null, int? CreditDays = null, string? LandlordActivationMode = null, int? LandlordCreditDays = null, string? MutualExitMode = null,
+        bool? PayoutAtPublication = null, string? PermanentOwnershipStage = null, string? TemporaryOwnershipStage = null,
+        string? OwnershipEvidence = null, int? OwnershipValidityDays = null, int? MinimumReadConfidence = null, int? SetupReminderDays = null);
     public record TerminateLeaseRequest(string Reason);
     public record ReasonRequest(string? Reason);
 
@@ -42,7 +46,9 @@ public static class AdminLeasingEndpoints
         billing.MapGet("/", async (LeasingDbContext db) =>
         {
             var rule = await db.AdvanceRentPolicies.AsNoTracking().SingleAsync(p => p.Id == 1);
-            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.UpdatedAt });
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.MutualExitMode,
+                rule.PayoutAtPublication, rule.PermanentOwnershipStage, rule.TemporaryOwnershipStage, rule.OwnershipEvidence,
+                rule.OwnershipValidityDays, rule.MinimumReadConfidence, rule.SetupReminderDays, rule.UpdatedAt });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
 
         billing.MapPut("/", async (AdvanceSettings input, LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
@@ -55,6 +61,29 @@ public static class AdminLeasingEndpoints
             var before = JsonSerializer.Serialize(rule);
             if (input.HandoverDays is < 1 or > 90)
                 return Results.BadRequest(new { error = "Indica entre 1 e 90 dias para o registo da entrega." });
+            if (input.LandlordActivationMode is not (null or "Credit" or "Ask" or "Refund") ||
+                input.LandlordCreditDays is < 1 or > 90 || input.ActivationMode is not (null or "Credit" or "Ask" or "Refund") || input.CreditDays is < 1 or > 90)
+                return Results.BadRequest(new { error = "Escolhe uma opção de reembolso e um prazo entre 1 e 90 dias." });
+            if (input.MutualExitMode is not (null or "Prorate" or "AgreedAmount" or "PaidPeriodEnd"))
+                return Results.BadRequest(new { error = "Escolhe uma regra válida para a cessação por acordo." });
+            if (input.PermanentOwnershipStage is not (null or "Optional" or "Publication" or "Activation") ||
+                input.TemporaryOwnershipStage is not (null or "Optional" or "Publication" or "Activation") ||
+                input.OwnershipEvidence is not (null or "Either" or "Tax" or "Registry" or "Manual") ||
+                input.OwnershipValidityDays is < 1 or > 730 || input.MinimumReadConfidence is < 0 or > 100 ||
+                input.SetupReminderDays is < 0 or > 90)
+                return Results.BadRequest(new { error = "Revê o momento de verificação, o documento, os prazos e a confiança da leitura." });
+            rule.PayoutAtPublication = input.PayoutAtPublication ?? rule.PayoutAtPublication;
+            rule.PermanentOwnershipStage = input.PermanentOwnershipStage ?? rule.PermanentOwnershipStage;
+            rule.TemporaryOwnershipStage = input.TemporaryOwnershipStage ?? rule.TemporaryOwnershipStage;
+            rule.OwnershipEvidence = input.OwnershipEvidence ?? rule.OwnershipEvidence;
+            rule.OwnershipValidityDays = input.OwnershipValidityDays ?? rule.OwnershipValidityDays;
+            rule.MinimumReadConfidence = input.MinimumReadConfidence ?? rule.MinimumReadConfidence;
+            rule.SetupReminderDays = input.SetupReminderDays ?? rule.SetupReminderDays;
+            rule.MutualExitMode = input.MutualExitMode ?? rule.MutualExitMode;
+            rule.LandlordActivationMode = input.LandlordActivationMode ?? rule.LandlordActivationMode;
+            rule.LandlordCreditDays = input.LandlordCreditDays ?? rule.LandlordCreditDays;
+            rule.ActivationMode = input.ActivationMode ?? rule.ActivationMode;
+            rule.CreditDays = input.CreditDays ?? rule.CreditDays;
             rule.HandoverDays = input.HandoverDays ?? rule.HandoverDays;
             rule.PermanentAtStart = input.PermanentAtStart.Value;
             rule.TemporaryAtStart = input.TemporaryAtStart.Value;
@@ -65,7 +94,9 @@ public static class AdminLeasingEndpoints
             catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
             await audit.WriteAsync(GetAdminId(ctx), "settings.advance_rent", "AdvanceRentPolicy", "1",
                 before, JsonSerializer.Serialize(rule), input.Reason.Trim(), ctx);
-            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.UpdatedAt });
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.MutualExitMode,
+                rule.PayoutAtPublication, rule.PermanentOwnershipStage, rule.TemporaryOwnershipStage, rule.OwnershipEvidence,
+                rule.OwnershipValidityDays, rule.MinimumReadConfidence, rule.SetupReminderDays, rule.UpdatedAt });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
 
         // ===== Applications =====
@@ -126,7 +157,7 @@ public static class AdminLeasingEndpoints
             var items = await query.OrderBy(l => pending.Where(d => d.LeaseId == l.Id).Select(d => (DateTime?)d.RecordedAt).FirstOrDefault() ?? DateTime.MaxValue)
                 .ThenByDescending(l => l.StartDate).ThenBy(l => l.Id)
                 .Skip((page - 1) * pageSize).Take(pageSize)
-                .Select(l => new { l.Id, l.PropertyId, l.TenantId, l.LandlordId, l.StartDate, l.EndDate, l.MonthlyRent, l.ContractType, l.IsRegisteredWithTaxAuthority,
+                .Select(l => new { l.Id, l.PropertyId, l.TenantId, l.LandlordId, l.StartDate, l.EndDate, l.MonthlyRent, l.ContractType, l.TaxDocumentSubmitted, l.TaxDeclaredAt, TaxDocumentSimulated = l.TaxRegistrationReference != null && l.TaxRegistrationReference.StartsWith("DEV-"),
                     WithdrawalAt = pending.Where(d => d.LeaseId == l.Id).Select(d => (DateTime?)d.RecordedAt).FirstOrDefault() })
                 .ToListAsync();
             return Results.Ok(new { items, page, pageSize, totalCount = total });
@@ -163,6 +194,14 @@ public static class AdminLeasingEndpoints
                     ActivationPrice = TrustRent.Modules.Leasing.Services.ServicePricing.Activation(x.DurationMonths,
                         x.AdvanceAtStart.HasValue && x.ServiceTermsVersion != TrustRent.Modules.Leasing.Services.ServicePricing.Version &&
                         x.LeaseRegime != LeaseRegime.OpenEnded, x.AdvanceRentMonths),
+                    x.ActivationMode, x.CreditDays, x.LandlordActivationMode, x.LandlordCreditDays, x.ActivationCreditCents,
+                    ActivationSettlements = db.ActivationCredits.Where(c => c.LeaseId == x.Id ||
+                        c.SourceLeaseId == x.Id || c.ReservedFor == x.Id)
+                        .OrderBy(c => c.CreatedAt).Select(c => new
+                        {
+                            c.Id, c.SourceLeaseId, c.LeaseId, c.Cents, State = c.State.ToString(), c.ExpiresAt,
+                            c.UpdatedAt, c.RefundId, c.ReviewReason
+                        }).ToList(),
                     ManagementDocuments = db.ManagementDocuments.Where(d => d.LeaseId == x.Id)
                         .OrderBy(d => d.RecordedAt).Select(d => new
                         {
@@ -176,7 +215,7 @@ public static class AdminLeasingEndpoints
                     ActivationCreditUsed = db.Payments.Where(p => p.LeaseId == x.Id && p.Type == PaymentType.MonthlyRent &&
                         (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded))
                         .Sum(p => (decimal?)p.ActivationDiscount) ?? 0m,
-                    x.IsRegisteredWithTaxAuthority,
+                    x.TaxDocumentSubmitted, x.TaxDeclaredAt, TaxDocumentSimulated = x.TaxRegistrationReference != null && x.TaxRegistrationReference.StartsWith("DEV-"),
                     x.TaxRegistrationDate,
                     x.TaxRegistrationReference,
                     x.LandlordSigned,
@@ -518,13 +557,37 @@ public static class AdminLeasingEndpoints
 
             var lease = await db.Leases.AsNoTracking().FirstOrDefaultAsync(l => l.Id == payment.LeaseId);
 
+            // Operators can trace a deposit back to its original charge without seeing inspection evidence.
+            object? depositCase = null;
+            if (payment.Type == PaymentType.DepositRefund || payment.Type == PaymentType.InitialPayment && payment.DepositAmount > 0)
+            {
+                var origins = await db.Payments.AsNoTracking().Where(p => p.LeaseId == payment.LeaseId &&
+                    p.Type == PaymentType.InitialPayment && p.DepositAmount > 0 &&
+                    (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.Refunded ||
+                     p.Status == PaymentStatus.PartiallyRefunded))
+                    .Select(p => p.Id).Take(2).ToListAsync();
+                var proposal = await db.DepositSettlements.AsNoTracking().SingleOrDefaultAsync(d =>
+                    d.LeaseId == payment.LeaseId && d.SupersededAt == null);
+                depositCase = new
+                {
+                    OriginalId = origins.Count == 1 ? (Guid?)origins[0] : null,
+                    Deductions = proposal?.Deductions,
+                    Accepted = lease != null && proposal != null && DepositPolicy.Agreed(lease, proposal),
+                    Retained = proposal?.RetentionConfirmedAt,
+                    Blocked = await HandoverPolicy.UnderReviewAsync(db, payment.LeaseId),
+                    Transfers = await db.Payments.AsNoTracking().Where(p => p.LeaseId == payment.LeaseId &&
+                        p.Type == PaymentType.DepositRefund).OrderByDescending(p => p.CreatedAt)
+                        .Select(p => new { p.Id, p.Status, Amount = -p.Amount, p.FailedRefundVerifiedAt, p.CreatedAt }).ToListAsync()
+                };
+            }
+
             // Find retry history — all payments for the same lease+tenant+billing period
             var periodStart = RentSchedule.BillingPeriod(payment);
             var attempts = await db.Payments.AsNoTracking()
                 .Where(p => p.LeaseId == payment.LeaseId && p.TenantId == payment.TenantId
                     && p.Type == PaymentType.MonthlyRent)
                 .OrderBy(p => p.CreatedAt).ToListAsync();
-            var retryHistory = attempts.Where(p => payment.Type == PaymentType.MonthlyRent
+            var retryHistory = attempts.Where(p => periodStart != null && payment.Type == PaymentType.MonthlyRent
                     && RentSchedule.BillingPeriod(p) == periodStart)
                 .Select(p => new { p.Id, p.Status, p.Amount, p.RetryAttempt, p.FailureReason, p.CreatedAt, p.PaidAt })
                 .ToList();
@@ -541,14 +604,17 @@ public static class AdminLeasingEndpoints
                 payment.ActivationDiscount, payment.DepositAmount, payment.AdvanceRentAmount,
                 payment.RefundedAmount, payment.FeeRefunded, payment.TransferReversed, payment.StripeTransferId,
                 payment.DisputedAmount, payment.DisputeDebits, payment.DisputeStatus, payment.RequiresReconciliation,
-                BillingPeriodStart = payment.Type == PaymentType.MonthlyRent ? (DateTime?)periodStart : null,
-                BillingPeriodEnd = payment.Type == PaymentType.MonthlyRent ? (DateTime?)periodStart.AddMonths(1).AddDays(-1) : null,
+                DepositCase = depositCase,
+                BillingPeriodStart = periodStart,
+                payment.RentDueOn, payment.FirstAdvanceMonth, payment.AdvanceMonths, payment.AmountReceived,
+                BillingPeriodEnd = periodStart?.AddMonths(1).AddDays(-1),
                 payment.PlatformFee,
                 payment.LandlordAmount,
                 payment.RentAmount,
                 payment.Status,
                 payment.FailureReason,
                 payment.RetryAttempt,
+                payment.InitiatedAt, payment.ProviderConfirmedAt, payment.WebhookReceivedAt,
                 payment.PaidAt,
                 payment.CreatedAt,
                 payment.UpdatedAt,
@@ -668,13 +734,15 @@ public static class AdminLeasingEndpoints
             if (payment.Type != PaymentType.MonthlyRent) return Results.BadRequest("Only monthly rent payments can be retried.");
             if (payment.Status != PaymentStatus.Failed) return Results.BadRequest("Only failed payments can be retried.");
 
+            if (RentSchedule.BillingPeriod(payment) is not DateTime month)
+                return Results.Conflict("Período da renda por confirmar. Verifique o pagamento antes de repetir a cobrança.");
             var nextAttempt = payment.RetryAttempt + 1;
             var customAmount = payment.RentAmount > 0 ? (decimal?)payment.RentAmount : null;
 
             try
             {
                 var result = await paymentService.CreateMonthlyRentPaymentAsync(
-                    payment.LeaseId, payment.TenantId, RentSchedule.BillingPeriod(payment), nextAttempt, customAmount);
+                    payment.LeaseId, payment.TenantId, month, nextAttempt, customAmount);
 
                 if (result == null)
                     return Results.Conflict("A cobrança não foi iniciada. Verifique a renda e as suspensões.");
@@ -976,7 +1044,8 @@ public static class AdminLeasingEndpoints
             {
                 var objectId = webhookEvent.PayloadSummary ?? string.Empty;
 
-                if (!await StripePaymentEvents.DispatchAsync(webhookEvent.EventType, objectId, paymentService, accountService))
+                if (!await StripePaymentEvents.DispatchAsync(webhookEvent.EventType, objectId, paymentService, accountService,
+                    webhookEvent.ProviderCreatedAt, webhookEvent.CreatedAt))
                 {
                     webhookEvent.Status = "failed";
                     webhookEvent.Error = $"Tipo de evento desconhecido: {webhookEvent.EventType}";

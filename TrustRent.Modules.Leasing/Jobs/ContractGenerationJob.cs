@@ -102,7 +102,7 @@ public class ContractGenerationJob : IContractGenerationJob
             lease.OriginalContractPath = lease.ContractFilePath = filePath;
             lease.ContractGeneratedAt = DateTime.UtcNow;
 
-            var contractBytes = await File.ReadAllBytesAsync(filePath);
+            var contractBytes = await _contractGenerationService.GetContractBytesAsync(lease.Id, filePath);
             lease.ContractFileHash = Convert.ToBase64String(SHA256.HashData(contractBytes));
 
             lease.Status = LeaseStatus.PendingLandlordSignature;

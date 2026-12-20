@@ -18,13 +18,13 @@ using TrustRent.Shared.Security;
 
 namespace TrustRent.Modules.Admin.Endpoints;
 
-public static class AdminUsersPublicEndpoints
+public static partial class AdminUsersPublicEndpoints
 {
     private static Guid GetAdminId(HttpContext ctx) =>
         Guid.Parse(ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value
                 ?? ctx.User.FindFirst("sub")!.Value);
 
-    public record SuspendRequest(string Reason);
+    public record SuspendRequest(string Reason, bool ShareReason = false);
     public record AnonymizeRequest(string Reason);
 
     public static void MapAdminUsersPublicEndpoints(this IEndpointRouteBuilder app)
@@ -93,10 +93,13 @@ public static class AdminUsersPublicEndpoints
             var u = await db.Users.FirstOrDefaultAsync(x => x.Id == id);
             if (u is null) return Results.NotFound();
             if (u.IsSuspended) return Results.BadRequest(new { error = "Já suspenso." });
+            if (string.IsNullOrWhiteSpace(req.Reason) || req.Reason.Trim().Length > 500)
+                return Results.BadRequest(new { error = "Indica o motivo da suspensão em até 500 caracteres." });
             var before = JsonSerializer.Serialize(new { u.IsSuspended, u.SuspendedReason });
             u.IsSuspended = true;
             u.SuspendedAt = DateTime.UtcNow;
-            u.SuspendedReason = req.Reason;
+            u.SuspendedReason = req.Reason.Trim();
+            u.SuspensionNotice = req.ShareReason ? u.SuspendedReason : null;
             u.SuspendedByAdminId = GetAdminId(ctx);
             await db.SaveChangesAsync();
             await audit.WriteAsync(GetAdminId(ctx), "user.suspend", "User", id.ToString(), before, JsonSerializer.Serialize(new { u.IsSuspended, u.SuspendedReason }), req.Reason, ctx);
@@ -107,10 +110,12 @@ public static class AdminUsersPublicEndpoints
         {
             var u = await db.Users.FirstOrDefaultAsync(x => x.Id == id);
             if (u is null) return Results.NotFound();
+            if (u.AnonymizedAt.HasValue) return Results.Conflict(new { error = "Não é possível reativar um perfil removido." });
             if (!u.IsSuspended) return Results.BadRequest(new { error = "Não está suspenso." });
             var before = JsonSerializer.Serialize(new { u.IsSuspended });
             u.IsSuspended = false;
             u.SuspendedAt = null;
+            u.SuspensionNotice = null;
             u.SuspendedReason = null;
             u.SuspendedByAdminId = null;
             await db.SaveChangesAsync();
@@ -118,15 +123,22 @@ public static class AdminUsersPublicEndpoints
             return Results.NoContent();
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.UsersUnsuspend));
 
-        g.MapPost("/{id:guid}/anonymize", async (Guid id, [FromBody] AnonymizeRequest req, IdentityDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        g.MapPost("/{id:guid}/anonymize", async (Guid id, [FromBody] AnonymizeRequest req, IdentityDbContext db,
+            AdminDbContext admin, LeasingDbContext leasing, IAuditLogService audit, HttpContext ctx) =>
         {
+            await using var tx = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(ctx.RequestAborted) : null;
+            if (tx != null)
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""SELECT 1 FROM identity."Users" WHERE "Id" = {id} FOR UPDATE""", ctx.RequestAborted);
             var u = await db.Users.FirstOrDefaultAsync(x => x.Id == id);
             if (u is null) return Results.NotFound();
             if (u.AnonymizedAt.HasValue) return Results.BadRequest(new { error = "Já anonimizado." });
-            var before = JsonSerializer.Serialize(new { u.Name, u.Email, u.Nif, u.PhoneNumber });
+            if (string.IsNullOrWhiteSpace(req.Reason)) return Results.BadRequest(new { error = "Indica o motivo." });
+            if (await ReviewBeforeRemovalAsync(id, admin, leasing, audit, ctx) is { } review) return review;
+            var before = JsonSerializer.Serialize(new { u.IsSuspended, u.IsIdentityVerified, u.IsPhoneNumberVerified });
             var anonId = $"deleted-{id:N}";
             u.Name = "Utilizador Anónimo";
-            u.Email = $"{anonId}@trustrent.pt";
+            u.Email = $"{anonId}@removed.invalid";
             u.EmailBlindIndex = EncryptionHelperV2.ComputeBlindIndex(EncryptionHelperV2.NormalizeEmail(u.Email));
             u.Nif = null;
             u.NifBlindIndex = null;
@@ -140,6 +152,7 @@ public static class AdminUsersPublicEndpoints
             u.IsPhoneNumberVerified = false;
             u.PhoneNumberVerifiedAt = null;
             u.PendingPhoneNumber = null;
+            u.PendingPhoneSince = null;
             u.PendingPhoneCountryCode = null;
             u.PendingPhoneContactPlatform = null;
             u.TelegramChatId = null;
@@ -148,24 +161,33 @@ public static class AdminUsersPublicEndpoints
             u.TelegramPendingExpectedPhoneNumber = null;
             u.TelegramPendingVerificationError = null;
             u.TelegramPendingVerificationExpiresAt = null;
+            u.TelegramLinkedAt = null;
+            u.EmailNotificationsEnabled = u.WhatsAppNotificationsEnabled = false;
+            u.PasswordHash = string.Empty;
+            u.IsIdentityVerified = u.IsAddressVerified = u.IsNoDebtVerified = false;
+            u.AddressVerifiedAt = u.IdentityExpiryDate = u.NoDebtExpiryDate = null;
+            u.TrustScore = TrustRent.Modules.Identity.Services.TrustScorePolicy.Baseline;
             u.StripeCustomerId = null;
             u.ProfilePictureUrl = null;
             u.AnonymizedAt = DateTime.UtcNow;
             u.AnonymizedByAdminId = GetAdminId(ctx);
             u.IsSuspended = true;
             u.SuspendedAt = u.SuspendedAt ?? DateTime.UtcNow;
-            u.SuspendedReason = u.SuspendedReason ?? "Anonimizado (RGPD)";
+            u.SuspensionNotice = null;
+            u.SuspendedReason = "Perfil removido (RGPD)";
             await db.SaveChangesAsync();
             await audit.WriteAsync(GetAdminId(ctx), "user.anonymize", "User", id.ToString(), before, null, req.Reason, ctx);
-            return Results.Ok(new { message = "Utilizador anonimizado com sucesso." });
+            if (tx != null) await tx.CommitAsync(ctx.RequestAborted);
+            return Results.Ok(new { message = "Identificadores do perfil removidos. Os restantes registos exigem análise separada." });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.UsersAnonymize));
 
-        // GET /api/admin/users/{id}/rgpd-export — GDPR arts. 15/20 data export.
+        // Admin review package. Check third-party rights before releasing any free text.
         // Aggregates the user's personal data across Identity, Catalog, Leasing and Admin
         // (consents + audit) into a structured JSON package. Blind-indexed fields are never
         // exposed raw: they are reported as "indexed": true markers instead.
         g.MapGet("/{id:guid}/rgpd-export", async (Guid id, IdentityDbContext idb, CatalogDbContext cdb, LeasingDbContext ldb, AdminDbContext adb, CommunicationsDbContext communications, IAuditLogService audit, HttpContext ctx) =>
         {
+            ctx.Response.Headers.CacheControl = "private, no-store";
             var u = await idb.Users.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id);
             if (u is null) return Results.NotFound(new { error = "Utilizador não encontrado." });
 
@@ -284,10 +306,6 @@ public static class AdminUsersPublicEndpoints
                     Role = l.TenantId == id ? "Tenant"
                         : l.LandlordId == id ? "Landlord"
                         : l.CoTenantId == id ? "CoTenant" : "Guarantor",
-                    l.TenantId,
-                    l.LandlordId,
-                    l.CoTenantId,
-                    l.GuarantorUserId,
                     l.StartDate,
                     l.EndDate,
                     l.DurationMonths,
@@ -298,9 +316,10 @@ public static class AdminUsersPublicEndpoints
                     l.HousingPurpose,
                     l.ContractType,
                     Status = l.Status.ToString(),
-                    l.IsRegisteredWithTaxAuthority,
+                    l.TaxDocumentSubmitted, l.TaxDeclaredAt, TaxDocumentSimulated = l.TaxRegistrationReference != null && l.TaxRegistrationReference.StartsWith("DEV-"),
                     l.TaxRegistrationDate,
-                    l.TaxRegistrationReference,
+                    TaxRegistrationReference = l.LandlordId == id ? l.TaxRegistrationReference : null,
+                    l.MutualThrough, l.FinalRent, l.ManagementEndedAt,
                     // Mora / arrears-related state (Arts. 1041.º, 1083.º, 1084.º CC)
                     l.LateSince,
                     l.BreachCureUsed,
@@ -320,8 +339,10 @@ public static class AdminUsersPublicEndpoints
                     Role = p.TenantId == id ? "Tenant" : "Landlord",
                     Type = p.Type.ToString(),
                     p.Amount,
-                    p.PlatformFee,
-                    p.LandlordAmount,
+                    PlatformFee = p.LandlordId == id ? (decimal?)p.PlatformFee : null,
+                    LandlordAmount = p.LandlordId == id ? (decimal?)p.LandlordAmount : null,
+                    ActivationDiscount = p.LandlordId == id ? (decimal?)p.ActivationDiscount : null,
+                    p.BillingMonth, p.RentDueOn, p.InitiatedAt, p.RefundedAmount, p.RequiresReconciliation,
                     p.RentAmount,
                     p.DepositAmount,
                     p.AdvanceRentAmount,
@@ -385,7 +406,6 @@ public static class AdminUsersPublicEndpoints
                     c.Mechanism,
                     c.BannerVersion,
                     c.PrivacyPolicyVersion,
-                    c.SourceUrl,
                     c.Language,
                     c.CreatedAt
                 })
@@ -394,17 +414,19 @@ public static class AdminUsersPublicEndpoints
             var adminAuditEntries = await adb.AuditLogs.AsNoTracking()
                 .Where(a => a.EntityType == "User" && a.EntityId == id.ToString())
                 .OrderBy(a => a.CreatedAt)
-                .Select(a => new { a.Id, a.Action, a.Reason, a.CreatedAt })
+                .Select(a => new { a.Id, a.Action, a.CreatedAt })
                 .ToListAsync();
 
-            var sections = new[] { "profile", "contact", "verifications", "applications", "properties", "leases", "payments", "terminationRequests", "noticeDeliveries", "platformTermsAcceptances", "consents", "adminAuditEntries" };
+            var rentalEvidence = await RentalEvidenceAsync(id, cdb, ldb, ctx.RequestAborted);
+            var sections = new[] { "rentalEvidence", "profile", "contact", "verifications", "applications", "properties", "leases", "payments", "terminationRequests", "noticeDeliveries", "platformTermsAcceptances", "consents", "adminAuditEntries" };
 
             await audit.WriteAsync(GetAdminId(ctx), "user.rgpd_export", "User", id.ToString(), null,
                 JsonSerializer.Serialize(new { sections }), null, ctx);
 
             return Results.Ok(new
             {
-                format = "trustrent-rgpd-export/v1",
+                format = "trustrent-rgpd-export/v2",
+                rentalEvidence,
                 generatedAt = DateTime.UtcNow,
                 subject = new { u.Id, u.Name, u.Email },
                 profile,

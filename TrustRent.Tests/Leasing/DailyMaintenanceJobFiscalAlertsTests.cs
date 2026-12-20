@@ -63,7 +63,7 @@ public class DailyMaintenanceJobFiscalAlertsTests
             EndDate = startDate.AddMonths(12),
             ContractType = contractType,
             LeaseRegime = LeaseRegime.PermanentHousing,
-            IsRegisteredWithTaxAuthority = isRegistered
+            TaxDocumentSubmitted = isRegistered
         };
 
     // --- G1: Prazo legal = fim do mês seguinte ao início do contrato (Portaria 98-A/2015) ---
@@ -202,6 +202,7 @@ public class DailyMaintenanceJobFiscalAlertsTests
             monthlyRent: 900m,
             contractType: "Official",
             isRegistered: false);
+        lease.CoTenantId = Guid.NewGuid();
         db.Leases.Add(lease);
         await db.SaveChangesAsync();
 
@@ -223,6 +224,11 @@ public class DailyMaintenanceJobFiscalAlertsTests
             lease.Id),
             Times.Once);
 
+        Assert.DoesNotContain(await db.LegalCommunicationLogs.ToListAsync(), x => x.CommunicationType == "TaxRegistrationAlert_T0");
+        _notificationMock.Verify(n => n.SendNotificationAsync(
+            lease.CoTenantId!.Value, "TenantClsGuidance",
+            It.Is<string>(m => m.Contains("Se o senhorio não comunicou")), lease.Id), Times.Once);
+
         _notificationMock.Verify(n => n.SendNotificationAsync(
             lease.TenantId,
             "TenantClsGuidance",
@@ -233,6 +239,24 @@ public class DailyMaintenanceJobFiscalAlertsTests
                 m.Contains("29/02/2024")),
             lease.Id),
             Times.Once);
+    }
+
+    [Fact]
+    public async Task DeclaredWithoutDocumentStopsInitialRemindersButPreservesTheInitialEstimate()
+    {
+        using var db = CreateContext();
+        var lease = CreateLease(new DateTime(2026, 1, 31, 0, 0, 0, DateTimeKind.Utc), monthlyRent: 960m);
+        lease.TaxDeclaredAt = DateTime.UtcNow;
+        lease.InitialMonthlyRent = 900m;
+        db.Leases.Add(lease);
+        await db.SaveChangesAsync();
+
+        await CreateJob(db).ProcessTaxRegistrationAlertsAsync(new DateTime(2026, 3, 5, 7, 0, 0, DateTimeKind.Utc));
+        Assert.Empty(db.LegalCommunicationLogs);
+        Assert.Null(lease.ToDto().FiscalWarning);
+        Assert.False(lease.ToDto().TaxDocumentSubmitted);
+        Assert.Equal(90m, lease.ToDto().ImpostoDoSeloAmount);
+        Assert.Contains("28/02/2026", TrustRent.Modules.Leasing.Services.LeaseBoundaryProcessor.EndFilingReminder(lease.StartDate));
     }
 
     [Fact]

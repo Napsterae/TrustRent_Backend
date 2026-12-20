@@ -36,8 +36,12 @@ public class ApplicationStatusValidatorTests
         Assert.True(result);
     }
 
-    [Fact]
-    public async Task IsApplicationChatLockedAsync_AcceptedApplication_ReturnsTrue()
+    [Theory]
+    [InlineData(ApplicationStatus.InterestConfirmed, false)]
+    [InlineData(ApplicationStatus.Accepted, false)]
+    [InlineData(ApplicationStatus.LeaseStartDateConfirmed, false)]
+    [InlineData(ApplicationStatus.LeaseActive, true)]
+    public async Task ApplicationChatStaysOpenUntilActivation(ApplicationStatus status, bool locked)
     {
         using var context = CreateContext();
         var app = new Application
@@ -45,15 +49,13 @@ public class ApplicationStatusValidatorTests
             Id = Guid.NewGuid(),
             PropertyId = Guid.NewGuid(),
             TenantId = Guid.NewGuid(),
-            Status = ApplicationStatus.Accepted
+            Status = status
         };
         context.Applications.Add(app);
         await context.SaveChangesAsync();
 
         var sut = new ApplicationStatusValidator(context);
-        var result = await sut.IsApplicationChatLockedAsync(app.Id);
-
-        Assert.True(result);
+        Assert.Equal(locked, await sut.IsApplicationChatLockedAsync(app.Id));
     }
 
     [Fact]

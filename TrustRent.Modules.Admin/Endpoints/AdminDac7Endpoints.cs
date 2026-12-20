@@ -16,19 +16,18 @@ using TrustRent.Modules.Leasing.Models;
 
 namespace TrustRent.Modules.Admin.Endpoints;
 
-// DAC7 (Directive (EU) 2021/1154) annual export: per-landlord reportable dataset of
-// rental income collected through the platform and platform fees charged, for the
-// calendar year. The platform charges marketplace fees (Stripe Connect application
-// fees), so landlord income is reportable.
+// Internal reconciliation for Directive (EU) 2021/514. No seller eligibility or filing determination.
+public record Dac7Quarter(int Quarter, int Captures, decimal GrossRent, decimal Fees,
+    decimal RentRefunds, decimal FeeRefunds, int DatesToVerify);
 
-// DAC7 export DTOs (the Backoffice UI is built against these shapes).
 public record Dac7PropertyRow(
     Guid? PropertyId,
     List<Guid> LeaseReferences,
     int LeaseCount,
     int PaymentCount,
     decimal GrossRentalIncome,
-    decimal PlatformFees);
+    decimal PlatformFees,
+    List<Dac7Quarter> Quarters);
 
 public record Dac7LandlordRow(
     Guid LandlordId,
@@ -48,7 +47,8 @@ public record Dac7ExportResult(
     int LandlordCount,
     decimal TotalGrossRentalIncome,
     decimal TotalPlatformFees,
-    List<Dac7LandlordRow> Landlords);
+    List<Dac7LandlordRow> Landlords,
+    int ExcludedMovements, int UndatedAllYears, bool FilingReady = false);
 
 public static class AdminDac7Endpoints
 {
@@ -67,144 +67,88 @@ public static class AdminDac7Endpoints
             if (!(year >= 2000 && maxYear >= year))
                 return Results.BadRequest(new { error = $"Ano inválido. Tem de estar entre 2000 e {maxYear}." });
 
-            // Gross rental income collected: Succeeded MonthlyRent payments in the calendar year
-            // (effective date = PaidAt, falling back to CreatedAt when not set).
-            var payments = await ldb.Payments.AsNoTracking()
-                .Where(p => p.Type == PaymentType.MonthlyRent
-                    && p.Status == PaymentStatus.Succeeded
-                    && (p.PaidAt ?? p.CreatedAt).Year == year)
-                .Select(p => new { p.Id, p.LeaseId, p.LandlordId, p.Amount, p.PlatformFee })
-                .ToListAsync();
-
-            var leaseIds = payments.Select(p => p.LeaseId).Distinct().ToList();
-            var leases = await ldb.Leases.AsNoTracking()
-                .Where(l => leaseIds.Contains(l.Id))
-                .Select(l => new { l.Id, l.PropertyId })
-                .ToListAsync();
-            var propertyByLease = leases.ToDictionary(l => l.Id, l => l.PropertyId);
-
+            ctx.Response.Headers.CacheControl = "private, no-store";
+            var ct = ctx.RequestAborted;
+            var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Lisbon");
+            var from = TimeZoneInfo.ConvertTimeToUtc(new DateTime(year, 1, 1), zone);
+            var until = TimeZoneInfo.ConvertTimeToUtc(new DateTime(year + 1, 1, 1), zone);
+            var source = ldb.Payments.AsNoTracking().Where(p =>
+                ((p.Type == PaymentType.MonthlyRent || p.Type == PaymentType.InitialPayment) &&
+                    (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded ||
+                     p.Status == PaymentStatus.Refunded)) ||
+                ((p.Type == PaymentType.MonthlyRentRefund || p.Type == PaymentType.MutualExitRefund) &&
+                    p.Status == PaymentStatus.Succeeded));
+            // An undated capture cannot be attributed to a reporting year by checkout creation.
+            var undated = await source.CountAsync(p => p.ProviderConfirmedAt == null && p.PaidAt == null, ct);
+            var rows = await source.Where(p => (p.ProviderConfirmedAt ?? p.PaidAt) >= from &&
+                    (p.ProviderConfirmedAt ?? p.PaidAt) < until)
+                .Select(p => new { p.LeaseId, p.LandlordId, p.Type, p.Amount, p.AmountReceived,
+                    p.DepositAmount, p.RentAmount, p.AdvanceRentAmount, p.PlatformFee, p.Currency,
+                    p.ProviderConfirmedAt, p.PaidAt, p.DisputeStatus, p.DisputedAmount, p.RequiresReconciliation })
+                .ToListAsync(ct);
+            var leaseIds = rows.Select(p => p.LeaseId).Distinct().ToList();
+            var leases = await ldb.Leases.AsNoTracking().Where(l => leaseIds.Contains(l.Id))
+                .Select(l => new { l.Id, l.PropertyId, l.LandlordId }).ToDictionaryAsync(l => l.Id, ct);
+            var payments = rows.Where(p =>
+            {
+                if (!leases.TryGetValue(p.LeaseId, out var lease) || lease.LandlordId != p.LandlordId ||
+                    lease.PropertyId == Guid.Empty || p.LandlordId == Guid.Empty ||
+                    !string.Equals(p.Currency, "eur", StringComparison.OrdinalIgnoreCase) ||
+                    p.RequiresReconciliation || p.DisputedAmount > 0 ||
+                    p.DisputeStatus is not (null or "won" or "warning_closed")) return false;
+                if (p.Type is PaymentType.MonthlyRentRefund or PaymentType.MutualExitRefund)
+                    return p.Amount < 0 && p.PlatformFee <= 0 && p.PlatformFee >= p.Amount;
+                if (p.Amount <= 0 || p.PlatformFee < 0 || p.PlatformFee > p.Amount - p.DepositAmount ||
+                    p.AmountReceived.HasValue && p.AmountReceived != p.Amount) return false;
+                return p.Type == PaymentType.InitialPayment
+                    ? p.DepositAmount >= 0 && p.RentAmount > 0 && p.AdvanceRentAmount >= 0 &&
+                        p.RentAmount + p.AdvanceRentAmount + p.DepositAmount == p.Amount
+                    : p.DepositAmount == 0 && p.AdvanceRentAmount == 0 &&
+                        (p.RentAmount == 0 || p.RentAmount == p.Amount);
+            }).Select(p => new
+            {
+                p.LandlordId, p.LeaseId, leases[p.LeaseId].PropertyId,
+                Quarter = (TimeZoneInfo.ConvertTimeFromUtc((p.ProviderConfirmedAt ?? p.PaidAt)!.Value, zone).Month - 1) / 3 + 1,
+                VerifyDate = !p.ProviderConfirmedAt.HasValue,
+                Rent = Math.Max(0m, p.Amount - p.DepositAmount), Fee = Math.Max(0m, p.PlatformFee),
+                RentRefund = Math.Max(0m, -p.Amount), FeeRefund = Math.Max(0m, -p.PlatformFee)
+            }).ToList();
+            var excluded = rows.Count - payments.Count;
             var landlordIds = payments.Select(p => p.LandlordId).Distinct().ToList();
-            var landlords = await idb.Users.AsNoTracking()
-                .Where(u => landlordIds.Contains(u.Id))
-                .Select(u => new { u.Id, u.Name, u.Nif, u.Address, u.PostalCode })
-                .ToListAsync();
-            var userById = landlords.ToDictionary(u => u.Id);
-
-            Guid PropertyIdFor(Guid leaseId) =>
-                propertyByLease.TryGetValue(leaseId, out var pid) ? pid : Guid.Empty;
-
-            var report = new List<Dac7LandlordRow>();
-            foreach (var lid in landlordIds)
+            var users = await idb.Users.AsNoTracking().Where(u => landlordIds.Contains(u.Id))
+                .Select(u => new { u.Id, u.Name, u.Nif, u.Address, u.PostalCode }).ToDictionaryAsync(u => u.Id, ct);
+            var report = payments.GroupBy(p => p.LandlordId).OrderBy(g => g.Key).Select(owner =>
             {
-                var landlordPayments = payments.Where(p => p.LandlordId == lid).ToList();
-                userById.TryGetValue(lid, out var user);
-
-                // Accumulate per-property totals for this landlord.
-                var propertyIds = new List<Guid>();
-                var leaseRefsByProperty = new Dictionary<Guid, List<Guid>>();
-                var grossByProperty = new Dictionary<Guid, decimal>();
-                var feesByProperty = new Dictionary<Guid, decimal>();
-                var countByProperty = new Dictionary<Guid, int>();
-                var landlordGross = 0m;
-                var landlordFees = 0m;
-
-                foreach (var p in landlordPayments)
+                users.TryGetValue(owner.Key, out var user);
+                var properties = owner.GroupBy(p => p.PropertyId).OrderBy(g => g.Key).Select(property =>
                 {
-                    var propId = PropertyIdFor(p.LeaseId);
-                    if (!leaseRefsByProperty.TryGetValue(propId, out var leaseRefs))
-                    {
-                        leaseRefs = new List<Guid>();
-                        propertyIds.Add(propId);
-                        leaseRefsByProperty[propId] = leaseRefs;
-                        grossByProperty[propId] = 0m;
-                        feesByProperty[propId] = 0m;
-                        countByProperty[propId] = 0;
-                    }
-                    if (!leaseRefs.Contains(p.LeaseId)) leaseRefs.Add(p.LeaseId);
-                    grossByProperty[propId] += p.Amount;
-                    feesByProperty[propId] += p.PlatformFee;
-                    countByProperty[propId]++;
-                    landlordGross += p.Amount;
-                    landlordFees += p.PlatformFee;
-                }
-
-                propertyIds.Sort();
-                var propertyRows = new List<Dac7PropertyRow>();
-                foreach (var propId in propertyIds)
-                {
-                    var leaseRefs = leaseRefsByProperty[propId];
-                    leaseRefs.Sort();
-                    propertyRows.Add(new Dac7PropertyRow(
-                        propId == Guid.Empty ? (Guid?)null : propId,
-                        leaseRefs,
-                        leaseRefs.Count,
-                        countByProperty[propId],
-                        Math.Round(grossByProperty[propId], 2),
-                        Math.Round(feesByProperty[propId], 2)));
-                }
-
-                var landlordLeaseCount = 0;
-                foreach (var pr in propertyRows) landlordLeaseCount += pr.LeaseCount;
-
-                report.Add(new Dac7LandlordRow(
-                    lid,
-                    user?.Name,
-                    user?.Nif,
-                    user?.Address,
-                    user?.PostalCode,
-                    landlordLeaseCount,
-                    landlordPayments.Count,
-                    Math.Round(landlordGross, 2),
-                    Math.Round(landlordFees, 2),
-                    propertyRows));
-            }
-            report.Sort((a, b) => a.LandlordId.CompareTo(b.LandlordId));
-
-            var totalGross = 0m;
-            var totalFees = 0m;
-            foreach (var r in report)
-            {
-                totalGross += r.GrossRentalIncome;
-                totalFees += r.PlatformFees;
-            }
+                    var refs = property.Select(p => p.LeaseId).Distinct().Order().ToList();
+                    var quarters = property.GroupBy(p => p.Quarter).OrderBy(g => g.Key).Select(q =>
+                        new Dac7Quarter(q.Key, q.Count(p => p.Rent > 0), q.Sum(p => p.Rent), q.Sum(p => p.Fee),
+                            q.Sum(p => p.RentRefund), q.Sum(p => p.FeeRefund), q.Count(p => p.VerifyDate))).ToList();
+                    return new Dac7PropertyRow(property.Key, refs, refs.Count, quarters.Sum(q => q.Captures),
+                        quarters.Sum(q => q.GrossRent), quarters.Sum(q => q.Fees), quarters);
+                }).ToList();
+                return new Dac7LandlordRow(owner.Key, user?.Name, user?.Nif, user?.Address, user?.PostalCode,
+                    properties.Sum(p => p.LeaseCount), properties.Sum(p => p.PaymentCount),
+                    properties.Sum(p => p.GrossRentalIncome), properties.Sum(p => p.PlatformFees), properties);
+            }).ToList();
+            var totalGross = report.Sum(r => r.GrossRentalIncome);
+            var totalFees = report.Sum(r => r.PlatformFees);
 
             await audit.WriteAsync(GetAdminId(ctx), "dac7.export", "Dac7Report", year.ToString(), null,
-                JsonSerializer.Serialize(new { year, landlordCount = report.Count, totalGrossRentalIncome = totalGross, totalPlatformFees = totalFees }), null, ctx);
+                JsonSerializer.Serialize(new { year, excluded, undated, filingReady = false, landlordCount = report.Count, totalGrossRentalIncome = totalGross, totalPlatformFees = totalFees }), null, ctx);
 
             if (string.Equals(format, "csv", StringComparison.OrdinalIgnoreCase))
             {
                 var sb = new StringBuilder();
-                sb.AppendLine("year,landlord_id,landlord_name,landlord_nif,property_id,lease_count,payment_count,gross_rental_income,platform_fees");
+                sb.AppendLine("year,landlord_id,landlord_name,landlord_nif,property_id,lease_count,payment_count,gross_rental_income,platform_fees,quarter,rent_refunds,fee_refunds,dates_to_verify,excluded_in_year,undated_all_years,filing_ready");
                 foreach (var r in report)
-                {
-                    if (r.Properties.Count == 0)
-                    {
-                        sb.Append(year).Append(',')
-                            .Append(r.LandlordId).Append(',')
-                            .Append(CsvEscape(r.Name)).Append(',')
-                            .Append(CsvEscape(r.Nif)).Append(',')
-                            .Append(string.Empty).Append(',')
-                            .Append(r.LeaseCount).Append(',')
-                            .Append(r.PaymentCount).Append(',')
-                            .Append(r.GrossRentalIncome).Append(',')
-                            .Append(r.PlatformFees)
-                            .AppendLine();
-                        continue;
-                    }
-                    foreach (var prop in r.Properties)
-                    {
-                        sb.Append(year).Append(',')
-                            .Append(r.LandlordId).Append(',')
-                            .Append(CsvEscape(r.Name)).Append(',')
-                            .Append(CsvEscape(r.Nif)).Append(',')
-                            .Append(prop.PropertyId?.ToString() ?? string.Empty).Append(',')
-                            .Append(prop.LeaseCount).Append(',')
-                            .Append(prop.PaymentCount).Append(',')
-                            .Append(prop.GrossRentalIncome).Append(',')
-                            .Append(prop.PlatformFees)
-                            .AppendLine();
-                    }
-                }
+                foreach (var prop in r.Properties)
+                foreach (var q in prop.Quarters)
+                    sb.AppendLine(FormattableString.Invariant($"{year},{r.LandlordId},{CsvEscape(r.Name)},{CsvEscape(r.Nif)},{prop.PropertyId},{prop.LeaseCount},{q.Captures},{q.GrossRent},{q.Fees},{q.Quarter},{q.RentRefunds},{q.FeeRefunds},{q.DatesToVerify},{excluded},{undated},false"));
+                if (report.Count == 0)
+                    sb.AppendLine(FormattableString.Invariant($"{year},,,,,0,0,0,0,,0,0,0,{excluded},{undated},false"));
                 return Results.Text(sb.ToString(), "text/csv", Encoding.UTF8);
             }
 
@@ -214,14 +158,15 @@ public static class AdminDac7Endpoints
                 report.Count,
                 Math.Round(totalGross, 2),
                 Math.Round(totalFees, 2),
-                report));
+                report, excluded, undated));
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PaymentsDac7Export));
     }
 
     private static string CsvEscape(string? value)
     {
         if (string.IsNullOrEmpty(value)) return string.Empty;
-        var safe = value[0] is '=' or '+' or '-' or '@' or '\t' or '\r'
+        var safe = value.TrimStart().FirstOrDefault() is '=' or '+' or '-' or '@' ||
+                   value[0] is '\t' or '\r' or '\n'
             ? "'" + value
             : value;
         if (safe.Contains(',') || safe.Contains('"') || safe.Contains('\n') || safe.Contains('\r'))

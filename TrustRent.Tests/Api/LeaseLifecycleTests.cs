@@ -32,6 +32,124 @@ public partial class LeaseEndpointsIntegrationTests
     }
 
     [Fact]
+    public async Task MutualExit_PreviewUsesServerPolicyAndDoesNotMutateTheLease()
+    {
+        var id = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var path = $"/api/leases/{id}/mutual-exit/preview";
+        await using var h = await LeaseEndpointHarness.CreateAsync(owner);
+        await h.SeedActiveLeaseAsync(id, owner, tenant, 900, durationMonths: 12, allowsRenewal: false);
+        using var scope = h.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+        var lease = await db.Leases.SingleAsync(l => l.Id == id);
+        lease.StartDate = DateTime.UtcNow.Date;
+        lease.EndDate = lease.StartDate.AddYears(1);
+        lease.AdvanceRentMonths = 0;
+        var payment = new Payment
+        {
+            LeaseId = id, TenantId = tenant, LandlordId = owner, Type = PaymentType.InitialPayment,
+            Status = PaymentStatus.Succeeded, RentAmount = 900, DepositAmount = 900, Amount = 1800, StripePaymentIntentId = "pi_exit"
+        };
+        RentSchedule.SetAllocation(payment, lease, lease.StartDate);
+        db.Add(payment);
+        var rule = await db.AdvanceRentPolicies.SingleOrDefaultAsync();
+        if (rule == null) db.Add(rule = new AdvanceRentPolicy());
+        rule.MutualExitMode = "AgreedAmount";
+        await db.SaveChangesAsync();
+        var through = DateOnly.FromDateTime(lease.StartDate.AddDays(10));
+        var input = new { through, agreedRent = 200, mode = "Prorate" };
+        foreach (var actor in new[] { tenant, owner })
+        {
+            ActAs(h, actor);
+            var result = await h.Client.PostAsJsonAsync(path, input);
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            var body = await result.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("AgreedAmount", body.GetProperty("mode").GetString());
+            Assert.Equal(700m, body.GetProperty("quote").GetProperty("excessForPeriod").GetDecimal());
+            Assert.DoesNotContain("pi_exit", body.GetRawText());
+        }
+        ActAs(h, Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.PostAsJsonAsync(path, input)).StatusCode);
+        await db.Entry(lease).ReloadAsync();
+        Assert.Equal(LeaseStatus.Active, lease.Status);
+        Assert.Empty(db.LeaseTerminationRequests.Where(x => x.LeaseId == id));
+    }
+
+    [Fact]
+    public async Task Lifecycle_DeductionsRequireFreshAcceptanceFromEveryTenantAndPauseForDisputes()
+    {
+        var id = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var path = $"/api/leases/{id}/lifecycle";
+        await using var h = await LeaseEndpointHarness.CreateAsync(owner);
+        await h.SeedActiveLeaseAsync(id, owner, tenant, 900, durationMonths: 12, allowsRenewal: false);
+        using var scope = h.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+        var lease = await db.Leases.SingleAsync(l => l.Id == id);
+        lease.CoTenantId = other;
+        lease.Status = LeaseStatus.Expired;
+        lease.Deposit = 900;
+        db.Add(new Payment
+        {
+            LeaseId = id, TenantId = tenant, LandlordId = owner, Type = PaymentType.InitialPayment,
+            Status = PaymentStatus.Succeeded, DepositAmount = 900, Amount = 1800, StripePaymentIntentId = "pi_deposit"
+        });
+        await db.SaveChangesAsync();
+        async Task<JsonElement> State() => (await h.Client.GetFromJsonAsync<JsonElement>(path)).GetProperty("settlement");
+        async Task<HttpStatusCode> Act(string action, decimal deduction = 100, Guid? proposal = null, Guid? issueId = null)
+        {
+            var current = await h.Client.GetFromJsonAsync<JsonElement>(path);
+            var result = await h.Client.PostAsJsonAsync(path, new
+            {
+                action, confirmed = true, version = current.GetProperty("version"), termEnd = current.GetProperty("termEnd"),
+                proposalId = proposal ?? current.GetProperty("settlement").GetProperty("currentId").Deserialize<Guid?>(),
+                inspection = "Vistoria", items = new[] { new { description = "Dano", amount = deduction, evidence = "Fatura A" } },
+                reason = "Deduction", issueId
+            });
+            return result.StatusCode;
+        }
+        Assert.Equal(HttpStatusCode.Conflict, await Act("ProposeDeposit", 901));
+        Assert.Equal(HttpStatusCode.OK, await Act("ProposeDeposit"));
+        var first = (await State()).GetProperty("currentId").GetGuid();
+        ActAs(h, tenant);
+        Assert.Equal(HttpStatusCode.OK, await Act("AcceptDeposit"));
+        Assert.Equal(HttpStatusCode.Conflict, await Act("AcceptDeposit"));
+        ActAs(h, owner);
+        Assert.Equal(JsonValueKind.Null, (await State()).GetProperty("refundable").ValueKind);
+        Assert.Equal(HttpStatusCode.OK, await Act("ProposeDeposit", 200));
+        ActAs(h, other);
+        Assert.Equal(HttpStatusCode.Conflict, await Act("AcceptDeposit", proposal: first));
+        Assert.Equal(HttpStatusCode.OK, await Act("AcceptDeposit"));
+        Assert.Equal(HttpStatusCode.OK, await Act("ReportDeposit"));
+        ActAs(h, tenant);
+        Assert.Equal(HttpStatusCode.Conflict, await Act("AcceptDeposit"));
+        ActAs(h, other);
+        Assert.Equal(HttpStatusCode.OK, await Act("ResolveIssue", issueId: (await db.LeaseDisputes.SingleAsync()).Id));
+        ActAs(h, tenant);
+        Assert.Equal(HttpStatusCode.OK, await Act("AcceptDeposit"));
+        ActAs(h, owner);
+        Assert.Equal(700m, (await State()).GetProperty("refundable").GetDecimal());
+        Assert.Equal(2, (await State()).GetProperty("proposals").GetArrayLength());
+        Assert.Equal(HttpStatusCode.OK, await Act("ProposeDeposit", 900));
+        Assert.Equal(HttpStatusCode.Conflict, await Act("ConfirmRetention"));
+        foreach (var actor in new[] { tenant, other })
+        {
+            ActAs(h, actor);
+            Assert.Equal(HttpStatusCode.OK, await Act("AcceptDeposit"));
+        }
+        ActAs(h, owner);
+        Assert.Equal(HttpStatusCode.OK, await Act("ConfirmRetention"));
+        Assert.Equal(HttpStatusCode.Conflict, await Act("ProposeDeposit"));
+        Assert.Empty(db.Payments.Where(p => p.Type == PaymentType.DepositRefund));
+        ActAs(h, Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.GetAsync(path)).StatusCode);
+        Assert.Empty(await h.Client.GetFromJsonAsync<JsonElement[]>("/api/leases/ended/landlord") ?? []);
+    }
+
+    [Fact]
     public async Task Lifecycle_DepositChallengePausesHandoverAndOnlyReporterMayClose()
     {
         var id = Guid.NewGuid();

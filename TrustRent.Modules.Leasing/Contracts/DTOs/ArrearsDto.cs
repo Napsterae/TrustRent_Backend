@@ -106,6 +106,15 @@ public enum BreachResolutionGround
 /// </summary>
 public class ArrearsLedgerDto
 {
+    // Private to the maintenance job. The public ledger only reports contract totals.
+    internal Dictionary<Guid, decimal> OverdueByPayer { get; } = new();
+    // Keep payer identifiers and other tenants' balances out of serialized ledgers.
+    internal Dictionary<Guid, decimal> OpenByPayer { get; } = new();
+    internal HashSet<Guid> Reviewing { get; } = new();
+    internal bool Unassigned { get; set; }
+    public decimal OutstandingFor(Guid? payer) => payer.HasValue ? OpenByPayer.GetValueOrDefault(payer.Value) : OpenByPayer.Values.Sum();
+    public bool ReviewingFor(Guid? payer) => Unassigned || (payer.HasValue ? Reviewing.Contains(payer.Value) : RequiresPaymentReview);
+    public bool RequiresPaymentReview { get; set; }
     public Guid LeaseId { get; set; }
 
     /// <summary>Lista de meses vencidos sem pagamento (período, valor, dias de atraso).</summary>

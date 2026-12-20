@@ -8,7 +8,7 @@ Review the [Portuguese legal sign-off record](RevisaoJuridica.md) before custome
 
 - [ ] In Railway, select the environment and identify the Documenso service, its database and document storage, the WeKaza API and its contract storage. Record the current image digest, deployment revisions and public HTTPS origins. Avoid changing the Documenso version during setup.
 - [ ] Back up both databases, original and final PDFs, any object storage, and the encryption and signing keys in protected storage. Test restoration in isolation. Keep existing keys paired with their data. Review outstanding envelopes before changing team, certificate or application versions.
-- [ ] Confirm the WeKaza API has persistent storage at `Storage__ContractPath`. The default `./storage/leases` is relative to the process. Use an absolute mounted path for a new installation. Preserve existing file paths and files when moving storage. Test a download after a redeploy.
+- [ ] Follow the [private archive deployment report](../Storage/Railway.md). Back up the existing API filesystem before changing Railway variables. Configure S3 or an absolute path within a mounted Railway volume. Test the final PDF and signing receipt after redeploy.
 - [ ] Keep staging and production data, API keys, webhook secrets and certificates separate. Never paste passwords, private keys, signed URLs or PDFs into release notes. Restrict access to Railway variables and seal sensitive values after secure backup.
 
 See [Railway variables](https://docs.railway.com/variables) and [volume backups](https://docs.railway.com/volumes/backups).
@@ -113,7 +113,7 @@ For a self-issued organisation certificate run [New-WeKazaSeal.ps1](New-WeKazaSe
 
 ## Audit storage
 
-For each new completed document, back up the encrypted `.pdf.audit.enc` file beside the final PDF. Restore with the matching WeKaza encryption keys. It contains sensitive provider events for restricted investigations only. Hash the decrypted UTF-8 JSON bytes and compare to AuditSha256 in the final ProviderSignatureRecorded event. Keep contract storage private and outside any static file root.
+In S3 mode, back up the signed PDF, linked SigningAudit object, PostgreSQL metadata and matching document key ring. In legacy filesystem mode back up the encrypted `.pdf.audit.enc` file beside the final PDF and preserve the matching WeKaza encryption keys. It contains sensitive provider events for restricted investigations only. Hash the decrypted UTF-8 JSON bytes and compare to AuditSha256 in the final ProviderSignatureRecorded event. Keep contract storage private and outside any static file root.
 
 The local direct connection produced unknown IPs. Documenso reads proxy headers, starting with X-Forwarded-For. Verify the trusted ingress strips untrusted input and supplies accurate values on Railway. Leave missing IPs unknown. Never infer identity from these headers. Confirm retention and lawful disclosure before customer use.
 

@@ -19,6 +19,7 @@ public interface IStripePaymentService
         decimal? guaranteeLimit = null, DateOnly? guaranteeThrough = null);
     Task CancelWithdrawnActivationAsync(Guid leaseId);
     Task<bool> ConfirmActivationAsync(Guid leaseId, Guid actor);
+    Task DecideCreditAsync(Guid creditId, Guid actor, bool refund);
     Task<ServicePricingDto> GetServicePricingAsync(Guid leaseId, Guid actor);
 
     // Payments
@@ -36,14 +37,15 @@ public interface IStripePaymentService
     Task HandlePaymentRequiresActionAsync(string paymentIntentId);
     Task HandlePaymentProcessingAsync(string paymentIntentId);
     Task HandlePaymentCanceledAsync(string paymentIntentId);
-    Task<string> ReconcileIntentAsync(string intentId);
+    Task<string> ReconcileIntentAsync(string intentId, StripeSuccessTiming? timing = null);
     Task ReconcileChargeAsync(string chargeId);
 
     // Client secret for 3DS
     Task<string?> GetPaymentClientSecretAsync(Guid paymentId, Guid userId);
 
     // Refunds
-    Task<PaymentDto> RefundDepositAsync(Guid leaseId, decimal amount, Guid userId);
+    Task ReturnExitRentAsync(Guid leaseId, Guid actor, Guid version, Guid originalId, decimal amount, Guid? retryOf);
+    Task<PaymentDto> RefundDepositAsync(Guid leaseId, decimal amount, Guid userId, Guid? version = null, Guid? retryOf = null);
     Task<PaymentDto> RefundMonthlyRentPaymentAsync(Guid paymentId, decimal amount, Guid userId);
 
     // Receipt

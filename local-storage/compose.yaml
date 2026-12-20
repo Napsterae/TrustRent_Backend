@@ -1,0 +1,33 @@
+name: wekaza-storage
+x-minio: &minio
+  image: cgr.dev/chainguard/minio@sha256:e4d7e793dd1057d6b5c1157100022f00b3f78ca562aded06e88a6c32f75cb9a6
+  command: ["server", "/data", "--console-address", ":9001"]
+  user: "0:0"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: ["/tmp", "/root"]
+services:
+  scanner:
+    profiles: ["documents"]
+    image: clamav/clamav@sha256:46eb6eaa5c37f92e472b9347090a5bb09f6d2ed57a0fce36af0843ddea98eddd
+    ports: ["127.0.0.1:13310:3310"]
+    volumes: ["definitions:/var/lib/clamav"]
+  primary:
+    <<: *minio
+    ports: ["127.0.0.1:19000:9000"]
+    volumes: ["documents:/data"]
+    environment:
+      MINIO_ROOT_USER: local-primary
+      MINIO_ROOT_PASSWORD: ${Storage__Contracts__SecretKey:?Run Start-Storage.ps1}
+  recovery:
+    <<: *minio
+    ports: ["127.0.0.1:19002:9000"]
+    volumes: ["recovery:/data"]
+    environment:
+      MINIO_ROOT_USER: local-recovery
+      MINIO_ROOT_PASSWORD: ${Storage__Recovery__SecretKey:?Run Start-Storage.ps1}
+volumes:
+  definitions:
+  documents:
+  recovery:

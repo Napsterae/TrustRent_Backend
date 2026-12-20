@@ -37,6 +37,9 @@ public class SupportTicket
     public SupportTicketPriority Priority { get; set; } = SupportTicketPriority.Normal;
     public Guid? AssignedAdminId { get; set; }
     public string SourceChannel { get; set; } = "support-center";
+    [JsonIgnore]
+    public string? EncryptedGuestContact { get; set; }
+    public Guid? ReportedPropertyId { get; set; }
     public string? PagePath { get; set; }
     public string? PageUrl { get; set; }
     public string? ClientBrowser { get; set; }

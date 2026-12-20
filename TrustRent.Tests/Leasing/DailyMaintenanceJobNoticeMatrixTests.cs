@@ -98,7 +98,7 @@ public class DailyMaintenanceJobNoticeMatrixTests
             MonthlyRent = 1000m,
             DurationMonths = 72,
             AllowsRenewal = true,
-            IsRegisteredWithTaxAuthority = true,
+            TaxDocumentSubmitted = true,
             StartDate = now.AddYears(-6).AddDays(245),
             EndDate = now.AddDays(245), // dentro da janela de 240 + 14 dias
             ContractType = "Official",
@@ -131,7 +131,7 @@ public class DailyMaintenanceJobNoticeMatrixTests
             MonthlyRent = 800m,
             DurationMonths = 24,
             AllowsRenewal = true,
-            IsRegisteredWithTaxAuthority = true,
+            TaxDocumentSubmitted = true,
             StartDate = now.AddYears(-2).AddDays(125),
             EndDate = now.AddDays(125), // dentro da janela de 120 + 14 dias
             ContractType = "Official",
@@ -163,7 +163,7 @@ public class DailyMaintenanceJobNoticeMatrixTests
             MonthlyRent = 800m,
             DurationMonths = 24,
             AllowsRenewal = true,
-            IsRegisteredWithTaxAuthority = true,
+            TaxDocumentSubmitted = true,
             StartDate = now.AddYears(-2).AddDays(125),
             EndDate = now.AddDays(125),
             ContractType = "Official",
@@ -199,7 +199,7 @@ public class DailyMaintenanceJobNoticeMatrixTests
         {
             Id = Guid.NewGuid(), PropertyId = Guid.NewGuid(), TenantId = Guid.NewGuid(),
             LandlordId = Guid.NewGuid(), ApplicationId = Guid.NewGuid(), Status = LeaseStatus.Active,
-            MonthlyRent = 1000m, DurationMonths = 12, AllowsRenewal = true, IsRegisteredWithTaxAuthority = true,
+            MonthlyRent = 1000m, DurationMonths = 12, AllowsRenewal = true, TaxDocumentSubmitted = true,
             StartDate = end.AddYears(-1), EndDate = end, LeaseRegime = LeaseRegime.PermanentHousing
         };
         var notice = new LeaseRenewalNotification

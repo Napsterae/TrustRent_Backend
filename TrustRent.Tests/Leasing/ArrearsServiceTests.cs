@@ -76,7 +76,7 @@ public class ArrearsServiceTests
             StartDate = startDate,
             EndDate = endDate ?? startDate.AddMonths(24),
             AllowsRenewal = true,
-            IsRegisteredWithTaxAuthority = true,
+            TaxDocumentSubmitted = true,
             ContractType = "Official"
         };
 
@@ -102,6 +102,9 @@ public class ArrearsServiceTests
             LandlordAmount = lease.MonthlyRent,
             Currency = "eur",
             Status = status,
+            AmountReceived = status == PaymentStatus.Succeeded ? lease.MonthlyRent : null,
+            InitiatedAt = paidAt,
+            ProviderConfirmedAt = paidAt,
             PaidAt = paidAt,
             CreatedAt = createdAt ?? new DateTime(year, month, lease.StartDate.Day, 6, 0, 0, DateTimeKind.Utc)
         };
@@ -244,7 +247,7 @@ public class ArrearsServiceTests
     }
 
     [Fact]
-    public async Task UpdateLateStatesAsync_Day8DoesNotMarkLate_Day9MarksLeaseAndPaymentLate()
+    public async Task UpdateLateStatesAsync_Day8DoesNotMarkLate_Day9MarksOnlyLeaseLate()
     {
         using var db = CreateContext();
         var service = CreateService(db);
@@ -262,7 +265,7 @@ public class ArrearsServiceTests
         // Day 9: transitions into mora
         await service.UpdateLateStatesAsync(new DateTime(2026, 2, 10, 8, 0, 0, DateTimeKind.Utc));
         Assert.Equal(new DateTime(2026, 2, 10, 0, 0, 0, DateTimeKind.Utc), lease.LateSince);
-        Assert.NotNull(failedPayment.MarkedLateAt);
+        Assert.Null(failedPayment.MarkedLateAt);
 
         _notificationMock.Verify(n => n.SendNotificationAsync(
             lease.TenantId, "RentLate", It.IsAny<string>(), lease.Id), Times.Once);
@@ -756,6 +759,25 @@ public class ArrearsServiceTests
         Assert.False(ledger.FrequencyResolutionEligible); // 4 atrasos não chega (> 4 exigido)
     }
 
+    [Theory]
+    [InlineData(9, 9)]
+    [InlineData(9, 16)]
+    [InlineData(null, 16)]
+    [InlineData(16, null)]
+    [InlineData(null, null)]
+    public void CallbackOrProcessingDelayAloneNeverEstablishesLatePayment(int? start, int? confirmation)
+    {
+        using var db = CreateContext();
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1), 1000m);
+        var payment = CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Succeeded, new DateTime(2026, 2, 20));
+        payment.InitiatedAt = start.HasValue ? new DateTime(2026, 2, start.Value) : null;
+        payment.ProviderConfirmedAt = confirmation.HasValue ? new DateTime(2026, 2, confirmation.Value) : null;
+        var ledger = CreateService(db).ComputeLedger(lease, new[] { payment }, new DateTime(2026, 2, 24));
+        Assert.Empty(ledger.LateEvents);
+        Assert.True(Assert.Single(ledger.Periods).Paid);
+        Assert.Equal(payment.ProviderConfirmedAt ?? payment.PaidAt, ledger.Periods.Single().PaidAt);
+    }
+
     [Fact]
     public void ComputeLedger_PaidAfterGrace_CountsAsLateEventEvenThoughMoraIsExtinguished()
     {
@@ -922,6 +944,122 @@ public class ArrearsServiceTests
         Assert.Contains("1083.º n.º 6", ex.Message);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SplitRent_CorrectedPayerIsNeverRemindedAboutOtherShare(bool primaryPaid)
+    {
+        using var db = CreateContext();
+        var service = CreateService(db);
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1), 1000m);
+        lease.CoTenantId = Guid.NewGuid();
+        lease.TenantSharePercentage = 50;
+        var payer = primaryPaid ? lease.TenantId : lease.CoTenantId.Value;
+        var other = primaryPaid ? lease.CoTenantId.Value : lease.TenantId;
+        var due = lease.StartDate.AddMonths(1);
+        var today = due.AddDays(19);
+        Payment Share(Guid id, bool paid)
+        {
+            var row = CreateMonthlyPayment(lease, 2026, 2, paid ? PaymentStatus.Succeeded : PaymentStatus.Failed,
+                paid ? due.AddDays(2) : null, idempotencyKey: $"rent_{lease.Id}_{id}_2026-02{(paid ? "_r1" : "")}");
+            row.TenantId = id;
+            row.Amount = row.RentAmount = 500m;
+            row.AmountReceived = paid ? 500m : null;
+            return row;
+        }
+        var failed = Share(payer, false);
+        failed.MarkedLateAt = today;
+        var unpaid = Share(other, false);
+        var settled = Share(payer, true);
+        db.AddRange(lease, failed, settled, unpaid);
+        await db.SaveChangesAsync();
+
+        var shares = RentEvidence.Evaluate(lease, due, 1000m, [failed, settled, unpaid], today, due.AddDays(8));
+        Assert.Equal(RentPunctuality.WithinGrace, shares.Single(s => s.TenantId == payer).Timing);
+        Assert.Equal(RentPunctuality.Unknown, shares.Single(s => s.TenantId == other).Timing);
+        var ledger = service.ComputeLedger(lease, [failed, settled, unpaid], today);
+        Assert.Equal(500m, ledger.TotalArrearsAmount);
+        Assert.Single(ledger.LateEvents);
+        Assert.DoesNotContain(payer.ToString(), System.Text.Json.JsonSerializer.Serialize(ledger));
+        Assert.DoesNotContain(other.ToString(), System.Text.Json.JsonSerializer.Serialize(ledger));
+
+        await service.UpdateLateStatesAsync(today);
+        await service.UpdateLateStatesAsync(today);
+        Assert.Null(failed.MarkedLateAt);
+        Assert.Null(unpaid.MarkedLateAt);
+        _notificationMock.Verify(n => n.SendNotificationAsync(payer, "RentLate", It.IsAny<string>(), lease.Id), Times.Never);
+        _notificationMock.Verify(n => n.SendNotificationAsync(other, "RentLate",
+            It.Is<string>(text => text.Contains("500")), lease.Id), Times.Once);
+
+        db.Add(Share(other, true));
+        await db.SaveChangesAsync();
+        await service.UpdateLateStatesAsync(today);
+        Assert.Null(lease.LateSince);
+        Assert.Empty(service.ComputeLedger(lease, db.Payments.ToList(), today).LateEvents);
+    }
+
+    [Theory]
+    [InlineData("refund")]
+    [InlineData("dispute")]
+    [InlineData("reversed")]
+    [InlineData("duplicate")]
+    [InlineData("short")]
+    [InlineData("processing")]
+    [InlineData("unreconciled")]
+    public void UncertainShareIsNeitherAnAdverseEventNorAConfirmedSettlement(string reason)
+    {
+        using var db = CreateContext();
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1), 1000m);
+        var row = CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Succeeded, new DateTime(2026, 2, 15));
+        var attempts = new List<Payment> { row };
+        switch (reason)
+        {
+            case "refund": row.RefundedAmount = 300; break;
+            case "dispute": row.DisputeStatus = "needs_response"; break;
+            case "reversed": row.TransferReversed = 1000m; break;
+            case "duplicate": attempts.Add(CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Succeeded, row.PaidAt)); break;
+            case "short": row.AmountReceived = 900m; break;
+            case "processing": row.Status = PaymentStatus.Processing; break;
+            case "unreconciled": row.RequiresReconciliation = true; break;
+        }
+        var ledger = CreateService(db).ComputeLedger(lease, attempts, new DateTime(2026, 2, 20));
+        Assert.True(ledger.RequiresPaymentReview);
+        Assert.Empty(ledger.LateEvents);
+        Assert.Empty(ledger.Periods);
+        Assert.Equal(0m, ledger.TotalArrearsAmount);
+    }
+
+    [Fact]
+    public void FailedAttemptWithinGraceAndLaterSuccessfulRetryAreOneObligationWithUnknownTiming()
+    {
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1), 1000m);
+        var due = lease.StartDate.AddMonths(1);
+        var first = CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Failed);
+        first.InitiatedAt = due;
+        var retry = CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Succeeded, due.AddDays(10));
+        var result = Assert.Single(RentEvidence.Evaluate(lease, due, 1000m, [first, retry], due.AddDays(19), due.AddDays(8)));
+        Assert.Equal(RentShareState.Verified, result.State);
+        Assert.Equal(RentPunctuality.Unknown, result.Timing);
+        retry.TenantId = Guid.NewGuid();
+        retry.BillingMonth = DateOnly.FromDateTime(due);
+        var alternate = Assert.Single(RentEvidence.Evaluate(lease, due, 1000m, [retry], due.AddDays(19), due.AddDays(8)));
+        Assert.Equal(RentShareState.Covered, alternate.State);
+        Assert.Equal(RentPunctuality.Unknown, alternate.Timing);
+    }
+
+    [Fact]
+    public void UnknownReceiptCannotBecomeADefaultOrAConfirmedPayment()
+    {
+        var lease = CreateActiveLease(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), 1000m);
+        var row = CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Succeeded);
+        row.IdempotencyKey = null;
+        var ledger = service_ComputeLedger(lease, [row], lease.StartDate.AddMonths(1).AddDays(18));
+        Assert.True(ledger.RequiresPaymentReview);
+        Assert.Empty(ledger.Periods);
+        Assert.False(ledger.IsResolutionEligible);
+        Assert.Empty(ledger.LateEvents);
+    }
+
     [Fact]
     public void ComputeLedger_NonSplitLeasePaidWithinGraceByAlternatePayer_DoesNotCountAsLateEvent()
     {
@@ -1063,7 +1201,7 @@ public class ArrearsServiceTests
         var paid = CreateMonthlyPayment(lease, 2026, 2, PaymentStatus.Succeeded,
             paidAt: new DateTime(2026, 3, 1), createdAt: new DateTime(2026, 3, 1),
             idempotencyKey: $"rent_{lease.Id}_{lease.TenantId}_2026-02_r1");
-        paid.RentAmount = paid.Amount = 600m;
+        paid.AmountReceived = paid.RentAmount = paid.Amount = 600m;
         var increase = new RentIncreaseRequest
         {
             LeaseId = lease.Id, Applied = true, CurrentRent = 1000m, ProposedRent = 1020m,

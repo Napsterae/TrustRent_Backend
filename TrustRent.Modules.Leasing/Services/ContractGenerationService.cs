@@ -8,11 +8,14 @@ using TrustRent.Modules.Leasing.Models;
 using TrustRent.Shared.Contracts.DTOs;
 using TrustRent.Shared.Models;
 
+using TrustRent.Modules.Leasing.Storage;
+
 namespace TrustRent.Modules.Leasing.Services;
 
 public class ContractGenerationService : IContractGenerationService
 {
     private readonly string _storagePath;
+    private readonly DocumentArchive? _archive;
     private readonly string _verificationUrl;
     private static readonly CultureInfo Portuguese = CultureInfo.GetCultureInfo("pt-PT");
     private const string Title = "Contrato de arrendamento habitacional";
@@ -40,8 +43,9 @@ public class ContractGenerationService : IContractGenerationService
         typeof(ContractGenerationService).Assembly.GetManifestResourceStream("LeaseContract." + name)
         ?? throw new InvalidOperationException($"Missing contract resource: {name}");
 
-    public ContractGenerationService(IConfiguration configuration)
+    public ContractGenerationService(IConfiguration configuration, DocumentArchive? archive = null)
     {
+        _archive = archive;
         _verificationUrl = SigningReceipt.VerificationUrl(configuration);
         _storagePath = configuration["Storage:ContractPath"] ?? "./storage/leases";
         QuestPDF.Settings.License = LicenseType.Community;
@@ -50,16 +54,105 @@ public class ContractGenerationService : IContractGenerationService
     private record Party(string Role, string Capacity, string Name, string Nif, string Address,
         DateTime? SignedAt, string? SignatureReference);
 
-    public Task<string> GenerateContractPdfAsync(
+    public static byte[] MandateDocument(OwnerMandate record, string manager, string property, string terms)
+    {
+        QuestPDF.Settings.License = LicenseType.Community;
+        var logo = Logo.Value;
+        return Document.Create(document => document.Page(page =>
+        {
+            page.Size(QuestPDF.Helpers.PageSizes.A4);
+            page.Margin(44);
+            page.DefaultTextStyle(s => s.FontFamily("Lato").FontSize(10).LineHeight(1.25f).FontColor(Ink)
+                .DisableFontFeature(QuestPDF.Helpers.FontFeatures.StandardLigatures));
+            page.Header().Row(row =>
+            {
+                row.ConstantItem(110).Image(logo).FitWidth();
+                row.RelativeItem().AlignRight().AlignMiddle().Text("ARRENDAMENTO   /   COMPROPRIEDADE").FontSize(9).Bold().FontColor(Teal);
+            });
+            page.Content().PaddingVertical(13).Column(col =>
+            {
+                col.Item().Text("Autorização de arrendamento").FontFamily(Serif).FontSize(21);
+                col.Item().PaddingVertical(7).Text($"Emissão {record.IssuedAt:dd/MM/yyyy}   ·   Referência {record.Revision}").FontColor(Muted).FontSize(9);
+                col.Item().Background(Tint).Padding(10).Text(property).Bold().FontColor(Teal);
+                DrawClause(col, "01   /   Titular e representante",
+                    $"Eu, {record.Name}, NIF {record.Nif}, na qualidade de comproprietário do imóvel identificado acima, dou o meu assentimento escrito ao seu arrendamento habitacional e autorizo {manager} a representar-me nos termos seguintes.");
+                DrawClause(col, "02   /   Condições autorizadas", terms);
+                DrawClause(col, "03   /   Poderes conferidos",
+                    "O representante pode publicar o anúncio, organizar visitas, selecionar o arrendatário, celebrar e assinar o arrendamento nas condições acima, receber rendas e caução na conta por si indicada, emitir quitações, gerir reparações e expedir e receber comunicações, observando as formalidades legais. Pode acordar a cessação, receber o imóvel e acertar e restituir a caução. Não pode substabelecer, alienar o imóvel ou renunciar a créditos em meu nome.");
+                DrawClause(col, "04   /   Limites e duração",
+                    "A autorização produz efeitos com a assinatura, para arrendamentos nestas condições, até revogação ou alteração dos titulares, do representante ou das condições. A revogação deve ser comunicada ao representante e aos interessados, sem prejuízo dos direitos já constituídos. O representante presta contas aos titulares. A WeKaza conserva o documento e não representa as partes.");
+                col.Item().PaddingTop(10).ShowEntire().Column(block =>
+                {
+                    block.Item().Text(SigningConvention.Title).Bold().FontColor(Teal);
+                    block.Item().PaddingVertical(5).Text(OwnerSigning.Convention).FontSize(9);
+                    Signature(block.Item().Width(240), new Party("TITULAR AUTORIZANTE", "Comproprietário",
+                        record.Name, record.Nif, "", null, null));
+                });
+            });
+            page.Footer().BorderTop(1).BorderColor(Rule).PaddingTop(5).Text(text =>
+            {
+                text.DefaultTextStyle(s => s.FontSize(8).FontColor(Muted));
+                text.Span($"WeKaza    ·    {record.Id}      /      ");
+                text.CurrentPageNumber();
+                text.Span(" de ");
+                text.TotalPages();
+            });
+        })).WithMetadata(new DocumentMetadata { Title = "Autorização de arrendamento", Author = "WeKaza" }).GeneratePdf();
+    }
+
+    public static byte[] ExitDocument(Lease lease, MutualExit agreement, IReadOnlyList<string> names)
+    {
+        QuestPDF.Settings.License = LicenseType.Community;
+        var logo = Logo.Value;
+        var parties = names.Select((name, i) => new Party(
+            new[] { "PRIMEIRO", "SEGUNDO", "TERCEIRO" }[i] + " OUTORGANTE",
+            new[] { "Senhorio", "Inquilino", "Coinquilino" }[i], name, "", "", null, null)).ToList();
+        return Document.Create(document => document.Page(page =>
+        {
+            page.Size(QuestPDF.Helpers.PageSizes.A4);
+            page.Margin(44);
+            page.DefaultTextStyle(s => s.FontFamily("Lato").FontSize(10).LineHeight(1.25f).FontColor(Ink)
+                .DisableFontFeature(QuestPDF.Helpers.FontFeatures.StandardLigatures));
+            page.Header().Row(row =>
+            {
+                row.ConstantItem(110).Image(logo).FitWidth();
+                row.RelativeItem().AlignRight().AlignMiddle().Text("ARRENDAMENTO   /   CESSAÇÃO").FontSize(9).Bold().FontColor(Teal);
+            });
+            page.Content().PaddingVertical(13).Column(col =>
+            {
+                col.Item().Text("Cessação por mútuo acordo").FontFamily(Serif).FontSize(21);
+                col.Item().PaddingVertical(7).Text($"Arrendamento {lease.Id}  ·  {agreement.CreatedAt:dd/MM/yyyy}").FontColor(Muted).FontSize(9);
+                col.Item().Background(Tint).Padding(9).Text($"Último dia incluído   ·   {agreement.Through:dd/MM/yyyy}").Bold().FontColor(Teal);
+                col.Item().PaddingTop(8).Text($"Contrato original · {lease.ContractFileHash}").FontSize(8).FontColor(Muted);
+                foreach (var line in agreement.Terms.Split('\n'))
+                    col.Item().PaddingTop(6).Text(line.Trim());
+                col.Item().PaddingTop(12).ShowEntire().Column(block =>
+                {
+                    block.Item().Text(SigningConvention.Title).Bold().FontColor(Teal);
+                    block.Item().PaddingVertical(5).Text(SigningConvention.Text).FontSize(9);
+                    TwoColumns(block.Item(), c => Signature(c, parties[0]), c => Signature(c, parties[1]));
+                    if (parties.Count == 3)
+                        TwoColumns(block.Item().PaddingTop(12), c => Signature(c, parties[2]), _ => { });
+                });
+            });
+            page.Footer().BorderTop(1).BorderColor(Rule).PaddingTop(5).Text(text =>
+            {
+                text.DefaultTextStyle(s => s.FontSize(8).FontColor(Muted));
+                text.Span($"WeKaza    ·    {agreement.Id}      /      ");
+                text.CurrentPageNumber();
+                text.Span(" de ");
+                text.TotalPages();
+            });
+        })).WithMetadata(new DocumentMetadata { Title = "Cessação do arrendamento por mútuo acordo", Author = "WeKaza" }).GeneratePdf();
+    }
+
+    public async Task<string> GenerateContractPdfAsync(
         Lease lease,
         string landlordName, string landlordNif, string landlordAddress,
         string tenantName, string tenantNif, string tenantAddress,
         ContractPropertyInfo propertyInfo)
     {
-        var leaseDir = Path.Combine(_storagePath, lease.Id.ToString());
-        Directory.CreateDirectory(leaseDir);
         var issued = DateTime.UtcNow;
-        var filePath = Path.Combine(leaseDir, $"contract_{issued:yyyyMMddHHmmss}_{Guid.NewGuid():N}.pdf");
         var owner = new Party("PRIMEIRO OUTORGANTE", "Senhorio", landlordName, landlordNif, landlordAddress,
             lease.LandlordSignedAt, lease.LandlordSignatureRef);
         var tenant = new Party("SEGUNDO OUTORGANTE", "Arrendatário", tenantName, tenantNif, tenantAddress,
@@ -68,6 +161,15 @@ public class ContractGenerationService : IContractGenerationService
         if (lease.CoTenantId.HasValue != (propertyInfo.CoTenant != null) ||
             ContractParticipants.NeedsGuarantee(lease) != (propertyInfo.Guarantor != null))
             throw new InvalidOperationException("Identificação incompleta dos outorgantes.");
+        var owners = propertyInfo.Owners;
+        if (owners.Count > 0 && (lease.ContractType != "Official" ||
+            owners.Any(p => p.ParticipantId == Guid.Empty || string.IsNullOrWhiteSpace(p.Name) ||
+                string.IsNullOrWhiteSpace(p.Nif) || !p.ConsentOnly && string.IsNullOrWhiteSpace(p.Address)) ||
+            owners.Select(p => p.ParticipantId).Distinct().Count() != owners.Count ||
+            owners.Select(p => p.Nif.Trim()).Append(landlordNif.Trim()).Distinct().Count() != owners.Count + 1 ||
+            owners.Any(p => p.ParticipantId == lease.TenantId || p.ParticipantId == lease.CoTenantId ||
+                p.ParticipantId == lease.GuarantorUserId || p.ParticipantId == lease.LandlordId)))
+            throw new InvalidOperationException("Confirma a identificação e a qualidade de cada titular.");
         var additional = new List<Party>();
         if (propertyInfo.CoTenant is { } co)
             additional.Add(new("TERCEIRO OUTORGANTE", "Coarrendatário", co.Name, co.Nif!, co.Address, null, null));
@@ -92,9 +194,31 @@ public class ContractGenerationService : IContractGenerationService
                 page.Content().PaddingTop(14).PaddingBottom(10).Column(col =>
                 {
                     Particulars(col, lease, propertyInfo, owner, tenant);
+                    if (lease.AuthorityRevision is Guid reference)
+                        col.Item().PaddingTop(6).Text($"O primeiro outorgante intervém em nome próprio e em representação dos demais comproprietários. Autorizações arquivadas · {reference}").FontSize(9);
+                    if (owners.Count > 0)
+                    {
+                        col.Item().PageBreak();
+                        col.Item().Text("IV-A    Titularidade e intervenção no arrendamento").FontFamily(Serif).FontSize(18);
+                        col.Item().PaddingVertical(8).Text(
+                            "As referências ao senhorio abrangem os titulares identificados como senhorios. O assentimento de um comproprietário não confere, por si só, poderes de representação ou de recebimento de rendas.");
+                        foreach (var (person, index) in owners.Select((value, i) => (value, i + 1)))
+                        {
+                            col.Item().ShowEntire().PaddingVertical(8).Column(item =>
+                            {
+                                Label(item.Item(), $"Titular {index} · " + (person.ConsentOnly ? "Assentimento" : "Senhorio"), Teal);
+                                item.Item().PaddingTop(4).Text(person.Name).SemiBold();
+                                item.Item().Text("NIF " + person.Nif);
+                                if (!person.ConsentOnly) item.Item().Text(person.Address!);
+                                item.Item().PaddingTop(6).Text(person.ConsentOnly
+                                    ? "Na qualidade de comproprietário, dou o meu assentimento escrito ao arrendamento do imóvel identificado neste contrato, nas condições aqui descritas. Intervenho exclusivamente para esse efeito."
+                                    : "Intervenho como senhorio e aceito os direitos e obrigações definidos neste contrato.");
+                            });
+                        }
+                    }
                     col.Item().PageBreak();
                     Heading(col, "V", "Cláusulas gerais", first: true);
-                    Obligations(col, lease);
+                    Obligations(col, lease, owners.Any(p => !p.ConsentOnly));
                     col.Item().PageBreak();
                     Heading(col, "V", "Cláusulas gerais", first: true, continued: true);
                     RemainingTerms(col, lease);
@@ -137,19 +261,48 @@ public class ContractGenerationService : IContractGenerationService
                                 if (additional.Count == 2) Signature(c, additional[1]);
                             });
                     });
+                    var extra = owners.Select((person, i) => new Party($"TITULAR {i + 1} DO IMÓVEL",
+                        person.ConsentOnly ? "Assentimento do comproprietário" : "Senhorio",
+                        person.Name, "", "", null, null)).ToList();
+                    if (extra.Count > 0) col.Item().PageBreak();
+                    foreach (var pair in extra.Chunk(2))
+                    {
+                        col.Item().ShowEntire().PaddingTop(12).Column(item =>
+                        {
+                            if (pair[0] == extra[0])
+                            {
+                                item.Item().Text("Assinaturas dos demais titulares").FontFamily(Serif).FontSize(18);
+                                item.Item().PaddingVertical(8).Text(
+                                    "Cada titular assina este contrato na qualidade indicada na secção de titularidade, nos termos da convenção sobre assinatura eletrónica.");
+                            }
+                            TwoColumns(item.Item(), c => Signature(c, pair[0]), c =>
+                            {
+                                if (pair.Length > 1) Signature(c, pair[1]);
+                            });
+                        });
+                    }
                 });
             });
         }).WithMetadata(new DocumentMetadata { Title = Title, Author = "WeKaza", Subject = $"Arrendamento · {lease.Id}" });
 
-        document.GeneratePdf(filePath);
-        return Task.FromResult(filePath);
+        var bytes = document.GeneratePdf();
+        if (_archive != null)
+            return (await _archive.SaveAsync(lease.Id, Purpose.Original, bytes)).Locator;
+
+        var leaseDir = Path.Combine(_storagePath, lease.Id.ToString());
+        Directory.CreateDirectory(leaseDir);
+        var path = Path.Combine(leaseDir, $"contract_{issued:yyyyMMddHHmmss}_{Guid.NewGuid():N}.pdf");
+        await File.WriteAllBytesAsync(path, bytes);
+        return path;
     }
 
-    public async Task<byte[]> GetContractBytesAsync(string contractFilePath)
+    public async Task<byte[]> GetContractBytesAsync(Guid leaseId, string contractFilePath)
     {
+        if (DocumentArchive.IsStored(contractFilePath))
+            return await (_archive ?? throw new InvalidOperationException("Arquivo indisponível."))
+                .ReadContractAsync(leaseId, contractFilePath);
         if (!File.Exists(contractFilePath))
-            throw new FileNotFoundException("Ficheiro do contrato não encontrado.", contractFilePath);
-
+            throw new FileNotFoundException("Ficheiro do contrato não encontrado.");
         return await File.ReadAllBytesAsync(contractFilePath);
     }
 
@@ -266,7 +419,9 @@ public class ContractGenerationService : IContractGenerationService
         col.Item().Text(Title).FontFamily(Serif).FontSize(24).LineHeight(1.1f);
         col.Item().PaddingTop(5).Text(lease.IsOpenEnded ? term : Join("    /    ", term, regime)).FontSize(11).FontColor(Teal).SemiBold();
         if (lease.ContractType == "Official")
-            col.Item().PaddingTop(10).Text(property.CoTenant == null && property.Guarantor == null
+            col.Item().PaddingTop(10).Text(property.Owners.Count > 0
+                ? "As partes e os demais titulares intervêm nas qualidades indicadas neste contrato, incluindo na secção IV-A."
+                : property.CoTenant == null && property.Guarantor == null
                 ? "Os outorgantes abaixo identificados celebram o presente contrato nos termos seguintes."
                 : "Os outorgantes identificados nas secções I e VII celebram o presente contrato nos termos seguintes.");
         Heading(col, "I", "Outorgantes");
@@ -373,10 +528,10 @@ public class ContractGenerationService : IContractGenerationService
         });
     }
 
-    private static void Obligations(ColumnDescriptor clauses, Lease lease)
+    private static void Obligations(ColumnDescriptor clauses, Lease lease, bool jointOwners)
     {
         var occupants = lease.CoTenantId.HasValue ? "dos dois arrendatários" : "do Segundo Outorgante";
-        DrawClause(clauses, "1. Finalidade", $"O local arrendado destina-se exclusivamente a habitação {occupants}, não lhe podendo ser dado outro fim, nem subarrendar, ceder ou emprestar, no todo ou em parte, sem consentimento expresso e escrito do Primeiro Outorgante.");
+        DrawClause(clauses, "1. Finalidade", $"O local arrendado destina-se exclusivamente a habitação {occupants}, não lhe podendo ser dado outro fim, nem subarrendar, ceder ou emprestar, no todo ou em parte, sem consentimento expresso e escrito {(jointOwners ? "dos senhorios" : "do Primeiro Outorgante")}.");
         DrawClause(clauses, "2. Pagamento da renda",
             $"A primeira renda integra o pagamento inicial. As seguintes vencem-se no dia {lease.StartDate.Day} do mês a que respeitam. Se o mês não tiver esse dia, vencem-se no último dia do mês. " +
             "Durante a gestão na WeKaza, o arrendatário paga a renda pelos meios disponibilizados na plataforma." +

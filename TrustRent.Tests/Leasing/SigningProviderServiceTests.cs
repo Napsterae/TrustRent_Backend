@@ -62,7 +62,7 @@ public class SigningProviderServiceTests
                 new UnitOfWork(identityDb),
                 Mock.Of<IImageService>(),
                 Mock.Of<IGeminiDocumentService>(),
-                Mock.Of<IUserContactAccessService>());
+                Mock.Of<IUserContactAccessService>(), Mock.Of<ITrustScoreService>());
 
             // Observer: forwards every call to the REAL UserService but proves that at no
             // point are two GetProfileDtoAsync calls in flight at the same time.
@@ -109,7 +109,7 @@ public class SigningProviderServiceTests
                 .ReturnsAsync(new EmbeddedUrlResult("https://sign.example.test/", DateTime.UtcNow.AddDays(1), "rec-1"));
 
             var contractGen = new Mock<IContractGenerationService>();
-            contractGen.Setup(c => c.GetContractBytesAsync(pdfPath)).ReturnsAsync(pdfBytes);
+            contractGen.Setup(c => c.GetContractBytesAsync(It.IsAny<Guid>(), pdfPath)).ReturnsAsync(pdfBytes);
 
             var signing = new SigningProviderService(
                 provider.Object,
@@ -195,7 +195,7 @@ public class SigningProviderServiceTests
         var contracts = new Mock<IContractGenerationService>();
         lease.ContractFilePath = "original.pdf";
         lease.ContractFileHash = ContractEvidence.Hash(pdf);
-        contracts.Setup(x => x.GetContractBytesAsync("original.pdf")).ReturnsAsync(pdf);
+        contracts.Setup(x => x.GetContractBytesAsync(It.IsAny<Guid>(), "original.pdf")).ReturnsAsync(pdf);
         var scenario = new Scenario
         {
             Contracts = contracts.Object,
@@ -481,6 +481,5 @@ public class SigningProviderServiceTests
         public Task<VerificationResultDto> VerifyDocumentsAsync(Guid userId, Stream? ccFrontStream, string? ccFrontFileName, Stream? ccBackStream, string? ccBackFileName, Stream? noDebtStream, string? noDebtFileName, Stream? addressProofStream, string? addressProofFileName) => _inner.VerifyDocumentsAsync(userId, ccFrontStream, ccFrontFileName, ccBackStream, ccBackFileName, noDebtStream, noDebtFileName, addressProofStream, addressProofFileName);
         public Task<VerificationResultDto> SimulateVerifyCitizenCardAsync(Guid userId) => _inner.SimulateVerifyCitizenCardAsync(userId);
         public Task<VerificationResultDto> SimulateVerifyNoDebtAsync(Guid userId) => _inner.SimulateVerifyNoDebtAsync(userId);
-        public Task UpdateTrustScoreAsync(Guid userId, int newScore) => _inner.UpdateTrustScoreAsync(userId, newScore);
     }
 }

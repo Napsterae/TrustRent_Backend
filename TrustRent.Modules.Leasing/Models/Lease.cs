@@ -6,12 +6,21 @@ namespace TrustRent.Modules.Leasing.Models;
 public class Lease
 {
     public Guid Id { get; set; }
+    public DateTime? LastSetupReminderAt { get; set; }
     public bool RequiresServiceActivation { get; set; }
+    public string? LandlordActivationMode { get; set; }
+    public int? LandlordCreditDays { get; set; }
+    public string? ActivationMode { get; set; }
+    public int? CreditDays { get; set; }
+    public int ActivationCreditCents { get; set; }
     public string? ServiceIntentId { get; set; }
     public DateTime? ServiceAcceptedAt { get; set; }
     public DateTime? ServicePaidAt { get; set; }
     public string? ServiceTermsVersion { get; set; }
     public DateTime? ManagementEndedAt { get; set; }
+    public DateOnly? MutualThrough { get; set; }
+    public DateOnly? FinalRentStart { get; set; }
+    public decimal? FinalRent { get; set; }
     public Guid BillingVersion { get; set; }
     public Guid PropertyId { get; set; }
     public Guid TenantId { get; set; }
@@ -27,7 +36,7 @@ public class Lease
     public decimal? GuaranteeLimit { get; set; }
     public DateOnly? GuaranteeThrough { get; set; }
     public Guid? GuarantorRecordId { get; set; } // FK lógica para catalog.Guarantors
-    public int RequiredSignaturesCount { get; set; } = 2; // 2..4
+    public int RequiredSignaturesCount { get; set; } = 2; // Expected roster size
 
     // Datas e duração
     public DateTime StartDate { get; set; }
@@ -79,12 +88,15 @@ public class Lease
     /// </summary>
     public Shared.Models.LeaseRegime? HousingPurpose { get; set; }
 
+    public Guid? AuthorityRevision { get; set; }
     public Guid? RentDeclarationId { get; set; }
     public string? AgreementText { get; set; }
     public string ContractType { get; set; } = "Informal"; // "Official" ou "Informal"
 
     // Registo nas Finanças (Autoridade Tributária)
-    public bool IsRegisteredWithTaxAuthority { get; set; } = false;
+    public DateTime? TaxDeclaredAt { get; set; }
+    public decimal? InitialMonthlyRent { get; set; }
+    public bool TaxDocumentSubmitted { get; set; } = false;
     public DateTime? TaxRegistrationDate { get; set; }
     public string? TaxRegistrationReference { get; set; }
 

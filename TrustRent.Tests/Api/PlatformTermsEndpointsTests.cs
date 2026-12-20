@@ -56,7 +56,7 @@ public class PlatformTermsEndpointsTests
         services.AddSingleton(Mock.Of<IStagingAccessService>());
         services.AddSingleton(Mock.Of<IDocumentExtractionService>());
         var properties = new Mock<IPropertyService>();
-        properties.Setup(p => p.CreatePropertyAsync(It.IsAny<Guid>(), It.Is<CreatePropertyDto>(d => !d.IsPublic),
+        properties.Setup(p => p.CreatePropertyAsync(It.IsAny<Guid>(), It.IsAny<CreatePropertyDto>(),
             It.IsAny<IEnumerable<FileDto>>(), It.IsAny<IList<string>>(), It.IsAny<int>(),
             It.IsAny<IEnumerable<FileDto>>(), It.IsAny<IList<Guid>>(), It.IsAny<IList<int>>()))
             .ReturnsAsync(new PropertyCreationResult(Guid.NewGuid(), null));
@@ -83,6 +83,44 @@ public class PlatformTermsEndpointsTests
         app.MapApplicationEndpoints();
         await app.StartAsync();
         return app;
+    }
+
+    [Theory]
+    [InlineData("flagged")]
+    [InlineData("rejected")]
+    public async Task PrivateReview_IsHiddenFromPublicAndTenantEvenWithStaleVisibility(string status)
+    {
+        await using var app = await StartAsync();
+        var property = new TrustRent.Modules.Catalog.Models.Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), RentDeclarationId = Guid.NewGuid(),
+            ModerationStatus = status, ReviewNote = "Owner-only discussion", RejectionNotice = "Review the title",
+            ModerationReason = status == "flagged" ? "Text flag" : "Internal reason",
+            LeaseRegime = TrustRent.Shared.Models.LeaseRegime.PermanentHousing, IsPublic = true,
+            IsUnderMaintenance = false, EnergyClass = "B", EnergyCertificateNumber = "123",
+            EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1)
+        };
+        Mock.Get(app.Services.GetRequiredService<IPropertyService>()).Setup(x => x.GetPropertyByIdAsync(property.Id))
+            .ReturnsAsync(property);
+        var client = app.GetTestClient();
+        var path = "/api/properties/" + property.Id;
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(path)).StatusCode);
+
+        client.DefaultRequestHeaders.Add("TestAccount", property.LandlordId.ToString());
+        var owner = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.False(owner.GetProperty("isPublic").GetBoolean());
+        var review = owner.GetProperty("listingReview");
+        Assert.Equal(property.ReviewNote, review.GetProperty("reviewNote").GetString());
+        Assert.Equal(status == "flagged" ? "Text flag" : "Review the title", review.GetProperty("reason").GetString());
+        Assert.DoesNotContain("Internal reason", owner.GetRawText());
+
+        property.TenantId = Guid.NewGuid();
+        client.DefaultRequestHeaders.Remove("TestAccount");
+        client.DefaultRequestHeaders.Add("TestAccount", property.TenantId.ToString());
+        var tenant = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.DoesNotContain(property.ReviewNote, tenant.GetRawText());
+        Assert.DoesNotContain("Internal reason", tenant.GetRawText());
+        Assert.DoesNotContain("Review the title", tenant.GetRawText());
     }
 
     private static async Task<PlatformTermsStatus> Current(HttpClient client) =>
@@ -170,5 +208,13 @@ public class PlatformTermsEndpointsTests
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(property + "/applications", new { })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await Accept(client, await Current(client))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(property + "/applications", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/api/properties", Listing(true))).StatusCode);
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+        db.AdvanceRentPolicies.Add(new() { PayoutAtPublication = true });
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/api/properties", Listing(true))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsync(property, Listing(true))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/api/properties", Listing(false))).StatusCode);
     }
 }

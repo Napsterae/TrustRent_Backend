@@ -1,4 +1,5 @@
 using TrustRent.Shared.Models;
+using TrustRent.Modules.Identity.Contracts.Database;
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Catalog.Contracts.DTOs;
@@ -11,7 +12,13 @@ public class PropertyRepository : IPropertyRepository
 {
     private readonly CatalogDbContext _context;
 
-    public PropertyRepository(CatalogDbContext context) => _context = context;
+    private readonly IdentityDbContext? _identity;
+
+    public PropertyRepository(CatalogDbContext context, IdentityDbContext? identity = null)
+    {
+        _context = context;
+        _identity = identity;
+    }
 
     public async Task<Property?> GetByIdAsync(Guid id) =>
         await _context.Properties.FindAsync(id);
@@ -56,11 +63,19 @@ public class PropertyRepository : IPropertyRepository
         // Apenas listamos imóveis públicos, ativos e realmente disponíveis para arrendamento.
         var q = _context.Properties
             .Include(p => p.Images)
-            .Where(p => p.IsPublic && p.RentDeclarationId.HasValue && !p.IsUnderMaintenance && !p.IsBlocked && p.TenantId == null
+            .Where(p => p.IsPublic && p.ModerationStatus != "flagged" && p.ModerationStatus != "rejected"
+                && (p.AdditionalOwners == 0 || p.AuthorityComplete) && p.RentDeclarationId.HasValue && !p.IsUnderMaintenance && !p.IsBlocked && p.TenantId == null
                 && (p.LeaseRegime != LeaseRegime.NonPermanentHousing || TemporaryHousing.Reasons.Contains(p.NonPermanentReason))
                 && !string.IsNullOrWhiteSpace(p.EnergyClass) && !string.IsNullOrWhiteSpace(p.EnergyCertificateNumber)
                 && p.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date);
 
+        // Filter before counting and paging. The original listing stays intact during suspension.
+        if (_identity != null)
+        {
+            var restricted = await _identity.Users.AsNoTracking().Where(u => u.IsSuspended || u.AnonymizedAt != null)
+                .Select(u => u.Id).ToArrayAsync();
+            if (restricted.Length > 0) q = q.Where(p => !restricted.Contains(p.LandlordId));
+        }
         if (excludedPropertyIds is { Count: > 0 })
             q = q.Where(p => !excludedPropertyIds.Contains(p.Id));
 

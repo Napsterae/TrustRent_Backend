@@ -38,6 +38,8 @@ public class UserService : IUserService
         ["TL"] = new("670", new Regex("^7\\d{7}$", RegexOptions.Compiled), "77234567")
     };
 
+    private readonly TimeProvider _clock;
+    private readonly ITrustScoreService _scores;
     private readonly IUnitOfWork _uow;
     private readonly IImageService _imageService;
     private readonly IGeminiDocumentService _geminiService;
@@ -50,9 +52,13 @@ public class UserService : IUserService
         IImageService imageService,
         IGeminiDocumentService geminiService,
         IUserContactAccessService userContactAccessService,
+        ITrustScoreService scores,
         IWhatsAppCodeService? whatsAppCodeService = null,
-        ITelegramMessagingPlatformService? telegramMessagingPlatformService = null)
+        ITelegramMessagingPlatformService? telegramMessagingPlatformService = null,
+        TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
+        _scores = scores;
         _uow = uow;
         _imageService = imageService;
         _geminiService = geminiService;
@@ -114,7 +120,9 @@ public class UserService : IUserService
             user.TrustScore,
             user.PendingPhoneCountryCode,
             user.PendingPhoneNumber,
-            normalizedPendingPhoneContactPlatform
+            normalizedPendingPhoneContactPlatform,
+            user.IsSuspended,
+            user.IsSuspended ? user.SuspensionNotice : null
         );
     }
 
@@ -132,8 +140,8 @@ public class UserService : IUserService
             canViewDirectContact ? user.Email : null,
             user.ProfilePictureUrl,
             user.TrustScore,
-            user.IsIdentityVerified,
-            user.IsNoDebtVerified,
+            viewerUserId == userId && user.IsIdentityVerified,
+            viewerUserId == userId && user.IsNoDebtVerified,
             canViewDirectContact && user.IsPhoneNumberVerified ? user.PhoneCountryCode : null,
             canViewDirectContact && user.IsPhoneNumberVerified ? user.PhoneNumber : null
         );
@@ -517,7 +525,6 @@ public class UserService : IUserService
 
             user.IsIdentityVerified = true;
             user.IdentityExpiryDate = ParseDate(cc.ExpiryDate);
-            user.TrustScore += 20;
         }
 
         // 2. VALIDAÇÃO DA CERTIDÃO DE NÃO DÍVIDA
@@ -539,7 +546,6 @@ public class UserService : IUserService
 
             user.IsNoDebtVerified = true;
             user.NoDebtExpiryDate = ParseDate(cert.ExpiryDate);
-            user.TrustScore += 15;
         }
 
         // 3. VALIDAÇÃO DO COMPROVATIVO DE MORADA
@@ -566,13 +572,11 @@ public class UserService : IUserService
 
             user.Address = extractedAddress;
             user.PostalCode = extractedPostalCode;
-            if (!user.IsAddressVerified)
-                user.TrustScore += 10;
             user.IsAddressVerified = true;
-            user.AddressVerifiedAt = DateTime.UtcNow;
+            user.AddressVerifiedAt = _clock.GetUtcNow().UtcDateTime;
         }
 
-        await _uow.SaveChangesAsync();
+        await _scores.SaveVerificationAsync(user);
         return new VerificationResultDto(
             user.IsIdentityVerified, 
             user.IdentityExpiryDate, 
@@ -603,15 +607,10 @@ public class UserService : IUserService
             throw new Exception("Para simular a validação preenche primeiro o NIF e o número do Cartão de Cidadão no perfil.");
         }
 
-        if (!user.IsIdentityVerified)
-        {
-            user.TrustScore += 20;
-        }
-
         user.IsIdentityVerified = true;
-        user.IdentityExpiryDate = DateTime.UtcNow.AddYears(5);
+        user.IdentityExpiryDate = _clock.GetUtcNow().UtcDateTime.AddYears(5);
 
-        await _uow.SaveChangesAsync();
+        await _scores.SaveVerificationAsync(user);
 
         return new VerificationResultDto(
             user.IsIdentityVerified,
@@ -640,14 +639,11 @@ public class UserService : IUserService
         if (string.IsNullOrWhiteSpace(user.Nif))
             throw new Exception("Para simular a validação preenche primeiro o NIF no perfil.");
 
-        if (!user.IsNoDebtVerified)
-            user.TrustScore += 15;
-
         user.IsNoDebtVerified = true;
         // As certidões de não dívida (AT/SS) costumam ter validade de 3 meses.
-        user.NoDebtExpiryDate = DateTime.UtcNow.AddMonths(3);
+        user.NoDebtExpiryDate = _clock.GetUtcNow().UtcDateTime.AddMonths(3);
 
-        await _uow.SaveChangesAsync();
+        await _scores.SaveVerificationAsync(user);
 
         return new VerificationResultDto(
             user.IsIdentityVerified,
@@ -862,6 +858,7 @@ public class UserService : IUserService
     {
         user.PendingPhoneCountryCode = phoneCountryCode;
         user.PendingPhoneNumber = phoneNumber;
+        user.PendingPhoneSince = DateTime.UtcNow;
         user.PendingPhoneContactPlatform = phoneContactPlatform;
         ClearTelegramPendingVerification(user);
     }
@@ -885,6 +882,7 @@ public class UserService : IUserService
     {
         user.PendingPhoneCountryCode = null;
         user.PendingPhoneNumber = null;
+        user.PendingPhoneSince = null;
         user.PendingPhoneContactPlatform = null;
     }
 
@@ -1003,14 +1001,5 @@ public class UserService : IUserService
         }
 
         return stringBuilder.ToString().Normalize(NormalizationForm.FormC);
-    }
-
-    public async Task UpdateTrustScoreAsync(Guid userId, int newScore)
-    {
-        var user = await _uow.Users.GetByIdAsync(userId)
-            ?? throw new Exception("Utilizador não encontrado.");
-
-        user.TrustScore = Math.Clamp(newScore, 0, 100);
-        await _uow.SaveChangesAsync();
     }
 }

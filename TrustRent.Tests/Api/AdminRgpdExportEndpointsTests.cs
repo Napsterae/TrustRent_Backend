@@ -29,6 +29,7 @@ using TrustRent.Modules.Identity.Contracts.Database;
 using TrustRent.Modules.Identity.Models;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Storage;
 using TrustRent.Shared.Models;
 
 namespace TrustRent.Tests.Api;
@@ -70,9 +71,10 @@ public class AdminRgpdExportEndpointsTests
             DisplayOrder = 1
         };
         harness.CatalogDb.SalaryRanges.Add(salaryRange);
+        var appId = Guid.NewGuid();
         harness.CatalogDb.Applications.Add(new Application
         {
-            Id = Guid.NewGuid(),
+            Id = appId,
             PropertyId = propertyId,
             TenantId = userId,
             Status = ApplicationStatus.Accepted,
@@ -122,6 +124,21 @@ public class AdminRgpdExportEndpointsTests
             PaidAt = new DateTime(2025, 3, 5, 12, 0, 0, DateTimeKind.Utc)
         });
 
+        harness.CatalogDb.TrustExchanges.Add(new TrustExchange
+        {
+            ApplicationId = appId, Participants = TrustExchange.Audience(appId, propertyId, userId, userId, false),
+            ApplicantGrant = "secret-grant"
+        });
+        harness.CatalogDb.TrustExchangeEvents.Add(new TrustExchangeEvent
+        {
+            Id = Guid.NewGuid(), ApplicationId = appId, Action = "request", Digest = "private-digest"
+        });
+        harness.LeasingDb.Reviews.AddRange(
+            new Review { ReviewerId = landlordId, ReviewedUserId = userId, Comment = "blind-comment", Status = ReviewStatus.Submitted },
+            new Review { ReviewerId = userId, ReviewedUserId = landlordId, Comment = "my-comment", Reply = "private-reply", Status = ReviewStatus.Hidden });
+        harness.LeasingDb.LeaseSignatures.AddRange(
+            new LeaseSignature { LeaseId = leaseId, UserId = userId, SigningIp = "192.0.2.1", ChallengeId = "secret-challenge" },
+            new LeaseSignature { LeaseId = leaseId, UserId = landlordId, SigningIp = "192.0.2.2", SequenceOrder = 2 });
         harness.LeasingDb.LeaseTerminationRequests.Add(new LeaseTerminationRequest
         {
             Id = Guid.NewGuid(),
@@ -170,7 +187,7 @@ public class AdminRgpdExportEndpointsTests
         {
             Id = Guid.NewGuid(),
             AdminUserId = Guid.NewGuid(),
-            Action = "user.suspend",
+            Action = "user.suspend", Reason = "internal-audit",
             EntityType = "User",
             EntityId = userId.ToString(),
             CreatedAt = new DateTime(2025, 4, 1, 0, 0, 0, DateTimeKind.Utc)
@@ -188,6 +205,18 @@ public class AdminRgpdExportEndpointsTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(response.Headers.CacheControl?.Private);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Equal("trustrent-rgpd-export/v2", payload.GetProperty("format").GetString());
+        var evidence = payload.GetProperty("rentalEvidence");
+        Assert.Single(evidence.GetProperty("exchanges").EnumerateArray());
+        Assert.Single(evidence.GetProperty("reviews").EnumerateArray());
+        Assert.Contains("my-comment", evidence.GetRawText());
+        Assert.Contains("192.0.2.1", evidence.GetRawText());
+        Assert.Equal(JsonValueKind.Null, payload.GetProperty("payments")[0].GetProperty("platformFee").ValueKind);
+        foreach (var restricted in new[] { "private-reply", "blind-comment", "192.0.2.2", "internal-audit",
+                     "secret-challenge", "secret-grant", "private-digest", landlordId.ToString() })
+            Assert.DoesNotContain(restricted, payload.GetRawText());
         Assert.Equal(userId, payload.GetProperty("subject").GetProperty("id").GetGuid());
         Assert.Equal("Ana Teste", payload.GetProperty("profile").GetProperty("name").GetString());
         Assert.Equal("123456789", payload.GetProperty("profile").GetProperty("nif").GetString());
@@ -379,6 +408,177 @@ public class AdminRgpdExportEndpointsTests
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("Active")]
+    [InlineData("CoTenant")]
+    [InlineData("Guarantor")]
+    [InlineData("Dispute")]
+    [InlineData("Refund")]
+    [InlineData("Deposit")]
+    [InlineData("Credit")]
+    [InlineData("Exit")]
+    public async Task AccountRemovalRoutesOpenObligationsToOneInternalCase(string reason)
+    {
+        await using var harness = await RgpdHarness.CreateAsync();
+        var id = Guid.NewGuid();
+        var admin = Guid.NewGuid();
+        var lease = new Lease
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), TenantId = Guid.NewGuid(),
+            Status = reason is "Active" or "CoTenant" or "Guarantor" ? LeaseStatus.Active : LeaseStatus.Expired
+        };
+        if (reason == "Guarantor") lease.GuarantorUserId = id;
+        else if (reason == "CoTenant") lease.CoTenantId = id;
+        else lease.LandlordId = id;
+        harness.IdentityDb.Users.Add(new User { Id = id, Email = "person@example.test", Name = "Private name" });
+        await harness.IdentityDb.SaveChangesAsync();
+        var db = harness.LeasingDb;
+        db.Add(lease);
+        if (reason == "Dispute") db.Add(new LeaseDispute { LeaseId = lease.Id, Kind = "Deposit" });
+        if (reason is "Refund" or "Deposit") db.Add(new Payment
+        {
+            LeaseId = lease.Id, LandlordId = id, TenantId = lease.TenantId,
+            Type = reason == "Refund" ? PaymentType.DepositRefund : PaymentType.InitialPayment,
+            Status = reason == "Refund" ? PaymentStatus.Processing : PaymentStatus.Succeeded, DepositAmount = 100
+        });
+        if (reason == "Credit") db.Add(new ActivationCredit { LandlordId = id, State = CreditState.RefundPending });
+        if (reason == "Exit") db.Add(new MutualExit { LeaseId = lease.Id, State = "Completed",
+            ReturnsJson = JsonSerializer.Serialize(new[] { new ExitReturn(Guid.NewGuid(), lease.TenantId, 20, true) }) });
+        await db.SaveChangesAsync();
+
+        for (var i = 0; i < 2; i++)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/users/{id}/anonymize")
+            {
+                Content = JsonContent.Create(new { reason = "case" })
+            };
+            req.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            req.Headers.Add(TestAuthHandler.UserIdHeader, admin.ToString());
+            req.Headers.Add(TestAuthHandler.PermsHeader, PermissionCodes.UsersAnonymize);
+            var response = await harness.Client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            Assert.Contains("review_required", await response.Content.ReadAsStringAsync());
+        }
+        var original = await harness.IdentityDb.Users.AsNoTracking().SingleAsync();
+        Assert.Null(original.AnonymizedAt);
+        Assert.False(original.IsSuspended);
+        Assert.Equal("person@example.test", original.Email);
+        var ticket = await harness.AdminDb.SupportTickets.Include(x => x.Messages).SingleAsync();
+        Assert.Null(ticket.OpenedByUserId);
+        Assert.True(Assert.Single(ticket.Messages).IsInternalNote);
+        Assert.Equal("user.removal_review", (await harness.AdminDb.AuditLogs.SingleAsync()).Action);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SuspensionNeedsReasonAndOnlySharesAnExplicitNotice(bool shareReason)
+    {
+        await using var harness = await RgpdHarness.CreateAsync();
+        var id = Guid.NewGuid();
+        var admin = Guid.NewGuid();
+        harness.IdentityDb.Users.Add(new User { Id = id, Email = "subject@example.test", Name = "Private name" });
+        await harness.IdentityDb.SaveChangesAsync();
+
+        Task<HttpResponseMessage> Decide(string reason, bool restore = false)
+        {
+            var action = restore ? "unsuspend" : "suspend";
+            var req = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/users/{id}/{action}")
+            {
+                Content = JsonContent.Create(new { reason, shareReason })
+            };
+            req.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            req.Headers.Add(TestAuthHandler.UserIdHeader, admin.ToString());
+            req.Headers.Add(TestAuthHandler.PermsHeader, restore ? PermissionCodes.UsersUnsuspend : PermissionCodes.UsersSuspend);
+            return harness.Client.SendAsync(req);
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Decide(" ")).StatusCode);
+        (await Decide("Notice")).EnsureSuccessStatusCode();
+        var account = await harness.IdentityDb.Users.AsNoTracking().SingleAsync();
+        Assert.Equal(shareReason ? "Notice" : null, account.SuspensionNotice);
+        (await Decide("", true)).EnsureSuccessStatusCode();
+        Assert.Null((await harness.IdentityDb.Users.AsNoTracking().SingleAsync()).SuspensionNotice);
+    }
+
+    [Fact]
+    public async Task ProfileRemovalRequiresPermissionAndDoesNotCopyIdentityIntoAudit()
+    {
+        await using var harness = await RgpdHarness.CreateAsync();
+        var id = Guid.NewGuid();
+        var admin = Guid.NewGuid();
+        harness.IdentityDb.Users.Add(new User { Id = id, Email = "subject@example.test", Name = "Private name",
+            Nif = "123456789", PhoneNumber = "912345678" });
+        await harness.IdentityDb.SaveChangesAsync();
+
+        Task<HttpResponseMessage> Remove(string reason, string permission)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/users/{id}/anonymize")
+            {
+                Content = JsonContent.Create(new { reason })
+            };
+            req.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            req.Headers.Add(TestAuthHandler.UserIdHeader, admin.ToString());
+            req.Headers.Add(TestAuthHandler.PermsHeader, permission);
+            return harness.Client.SendAsync(req);
+        }
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await Remove("case", PermissionCodes.UsersRgpdExport)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Remove("   ", PermissionCodes.UsersAnonymize)).StatusCode);
+        Assert.Empty(await harness.AdminDb.AuditLogs.ToListAsync());
+        Assert.Equal(HttpStatusCode.OK, (await Remove("case", PermissionCodes.UsersAnonymize)).StatusCode);
+        var audit = await harness.AdminDb.AuditLogs.SingleAsync();
+        Assert.Equal("user.anonymize", audit.Action);
+        Assert.Equal("case", audit.Reason);
+        foreach (var value in new[] { "subject@example.test", "Private name", "123456789", "912345678" })
+            Assert.DoesNotContain(value, JsonSerializer.Serialize(audit));
+        var cleared = await harness.IdentityDb.Users.AsNoTracking().SingleAsync();
+        Assert.True(cleared.IsSuspended);
+        Assert.Null(cleared.PhoneNumber);
+        Assert.Null(cleared.Nif);
+    }
+
+    [Fact]
+    public async Task StorageReportProtectsMetadataAndAuditsHolds()
+    {
+        await using var harness = await RgpdHarness.CreateAsync();
+        var file = new DocumentRecord { Id = Guid.NewGuid(), ScopeId = Guid.NewGuid(), Purpose = Purpose.Energy,
+            Revision = Guid.NewGuid(), Digest = "private-data", KeyId = "secret-id", Audience = "private-group",
+            Slot = 1, State = DocumentState.Ready, ExpiresAt = DateTime.UtcNow.AddDays(1) };
+        harness.LeasingDb.Documents.Add(file);
+        await harness.LeasingDb.SaveChangesAsync();
+        var actor = Guid.NewGuid();
+        const string url = "/api/admin/settings/storage";
+        Assert.Equal(HttpStatusCode.Forbidden, (await harness.SendAdminAsync(url, actor)).StatusCode);
+        var report = await harness.SendAdminAsync(url, actor, PermissionCodes.SettingsRead);
+        var json = await report.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, report.StatusCode);
+        Assert.Contains(file.Id.ToString(), json);
+        Assert.DoesNotContain(file.ScopeId.ToString(), json);
+        Assert.DoesNotContain(file.Digest, json);
+        Assert.DoesNotContain(file.KeyId, json);
+        Assert.DoesNotContain(file.Audience, json);
+
+        Task<HttpResponseMessage> Hold(string reason, params string[] permissions)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Put, $"{url}/{file.Id}/hold")
+            {
+                Content = JsonContent.Create(new { preserve = true, file.Revision, reason })
+            };
+            req.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            req.Headers.Add(TestAuthHandler.UserIdHeader, actor.ToString());
+            req.Headers.Add(TestAuthHandler.PermsHeader, string.Join(",", permissions));
+            return harness.Client.SendAsync(req);
+        }
+        var both = new[] { PermissionCodes.SettingsRead, PermissionCodes.SettingsEdit };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Hold("case", PermissionCodes.SettingsRead)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Hold("", both)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Hold("case", both)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Hold("case", both)).StatusCode);
+        Assert.True((await harness.LeasingDb.Documents.AsNoTracking().SingleAsync()).Hold);
+        Assert.Equal("storage.hold", (await harness.AdminDb.AuditLogs.SingleAsync()).Action);
+    }
+
     private sealed class RgpdHarness : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -458,6 +658,7 @@ public class AdminRgpdExportEndpointsTests
             app.UseAuthentication();
             app.UseAuthorization();
             app.MapAdminUsersPublicEndpoints();
+            app.MapAdminStorageEndpoints();
             await app.StartAsync();
 
             var scope = app.Services.CreateScope();

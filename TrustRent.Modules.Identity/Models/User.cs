@@ -17,6 +17,7 @@ public class User
     public string PhoneContactPlatform { get; set; } = PhoneContactPlatforms.Telegram;
     public string? PendingPhoneCountryCode { get; set; }
     public string? PendingPhoneNumber { get; set; }
+    public DateTime? PendingPhoneSince { get; set; }
     public string? PendingPhoneContactPlatform { get; set; }
     public bool IsPhoneNumberVerified { get; set; } = false;
     public DateTime? PhoneNumberVerifiedAt { get; set; }
@@ -42,7 +43,7 @@ public class User
     public DateTime? NoDebtExpiryDate { get; set; }
     public bool IsAddressVerified { get; set; } = false;
     public DateTime? AddressVerifiedAt { get; set; }
-    public int TrustScore { get; set; } = 50;
+    public int TrustScore { get; set; } = Services.TrustScorePolicy.Baseline;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     // Stripe
@@ -51,6 +52,8 @@ public class User
     // Backoffice / moderação
     public bool IsSuspended { get; set; } = false;
     public DateTime? SuspendedAt { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SuspensionNotice { get; set; }
     public string? SuspendedReason { get; set; }
     public Guid? SuspendedByAdminId { get; set; }
     public DateTime? AnonymizedAt { get; set; }

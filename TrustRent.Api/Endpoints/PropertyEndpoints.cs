@@ -20,6 +20,18 @@ namespace TrustRent.Api.Endpoints;
 
 public static class PropertyEndpoints
 {
+    private static object? ReviewFor(TrustRent.Modules.Catalog.Models.Property? property, Guid? actor)
+    {
+        if (property == null || actor != property.LandlordId || property.ModerationStatus is not ("flagged" or "rejected"))
+            return null;
+        return new
+        {
+            Status = property.ModerationStatus, property.ReviewRequestedAt,
+            Reason = property.ModerationStatus == "flagged" ? property.ModerationReason : property.RejectionNotice,
+            property.ReviewNote
+        };
+    }
+
     private static decimal? ReadAmount(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
@@ -34,8 +46,9 @@ public static class PropertyEndpoints
         // Agrupamos os endpoints e exigimos que o utilizador esteja autenticado (Token JWT válido)
         var propertyGroup = app.MapGroup("/api/properties").RequireAuthorization();
 
-        propertyGroup.MapGet("/rental-declaration", () => Results.Ok(new
+        propertyGroup.MapGet("/rental-declaration", async (LeasingDbContext db) => Results.Ok(new
         {
+            PayoutAtPublication = (await PropertySetup.PolicyAsync(db)).PayoutAtPublication,
             RentalDeclaration.Statement, RentalDeclaration.PlatformTerms,
             RentalDeclaration.Clause, RentalDeclaration.Version
         }));
@@ -47,7 +60,7 @@ public static class PropertyEndpoints
             catch (InvalidOperationException) { return Results.BadRequest(new { error = "Não há coeficientes disponíveis para as datas indicadas." }); }
         });
 
-        propertyGroup.MapPost("/", async (HttpRequest request, ClaimsPrincipal userClaims, IPropertyService propertyService, PlatformTermsService terms, IStripeAccountService stripeAccountService) =>
+        propertyGroup.MapPost("/", async (HttpRequest request, ClaimsPrincipal userClaims, IPropertyService propertyService, PlatformTermsService terms, IStripeAccountService stripeAccountService, LeasingDbContext leasingDb) =>
         {
             try
             {
@@ -89,7 +102,10 @@ public static class PropertyEndpoints
                     AllowsPets = form["allowsPets"] == "true",
                     IsFurnished = form["isFurnished"] == "true",
 
+                    AdditionalOwners = string.IsNullOrWhiteSpace(form["additionalOwners"]) ? 0
+                        : int.TryParse(form["additionalOwners"], out var additional) ? additional : -1,
                     IsPublic = form["isPublic"] == "true",
+                    ReviewNote = form["reviewNote"].ToString(),
                     AcceptedDeclarationVersion = form["acceptedDeclarationVersion"].ToString(),
                     DeclarationIp = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
                     HasOfficialContract = form["hasOfficialContract"] == "true",
@@ -101,8 +117,6 @@ public static class PropertyEndpoints
                     MatrixArticle = form["matrixArticle"].ToString(),
                     PropertyFraction = form["propertyFraction"].ToString(),
                     ParishConcelho = form["parishConcelho"].ToString(),
-                    CadernetaOwnerName = FirstNonEmpty(form["cadernetaOwnerName"].ToString(), form["ownerName"].ToString()),
-                    CadernetaOwnerNif = FirstNonEmpty(form["cadernetaOwnerNif"].ToString(), form["ownerNif"].ToString()),
                     EnergyClass = form["energyClass"].ToString(),
                     EnergyCertificateNumber = form["energyCertificateNumber"].ToString(),
                     EnergyCertificateExpiryDate = form["energyCertificateExpiryDate"].ToString(),
@@ -128,6 +142,9 @@ public static class PropertyEndpoints
                     NonPermanentReason = form["nonPermanentReason"].ToString(),
                 };
 
+                if (form.ContainsKey("ownershipReceipt"))
+                    request.HttpContext.RequestServices.GetRequiredService<TrustRent.Api.Services.OwnershipReceipts>()
+                        .Read(userId, form["ownershipReceipt"].ToString(), dto);
                 if (string.IsNullOrWhiteSpace(dto.LeaseRegime))
                     return Results.BadRequest(new { Error = "Seleciona se o imóvel é habitacao permanente ou habitacao nao permanente." });
 
@@ -140,10 +157,10 @@ public static class PropertyEndpoints
                     if (!await terms.CanProceedAsync(userId, request.HttpContext.RequestAborted))
                         return CommunicationsEndpoints.TermsRequired();
 
-                    // Verificar se o proprietário tem um meio de recebimento Stripe configurado
-                    var stripeAccount = await stripeAccountService.GetDefaultAccountAsync(userId);
-                    if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
-                        return Results.BadRequest(new { Error = "É necessário configurar um meio de recebimento de pagamentos antes de publicar o imóvel." });
+                    var setup = await PropertySetup.PolicyAsync(leasingDb);
+                    dto.PublicationRequirement = setup.Requirement(parsedLeaseRegime, true);
+                    if (setup.PayoutAtPublication && !await PropertySetup.ReadyAsync(stripeAccountService, userId, null))
+                        return Results.BadRequest(new { Error = "Configura uma conta de recebimento ativa antes de publicar o imóvel." });
 
                     if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrWhiteSpace(dto.NonPermanentReason))
                         return Results.BadRequest(new { Error = "O motivo é obrigatório para regime não permanente." });
@@ -241,7 +258,7 @@ public static class PropertyEndpoints
                     return new
                     {
                         p.Id, p.Title, p.District, p.Municipality, p.Parish,
-                        p.IsPublic, p.IsUnderMaintenance, p.MainImageUrl, p.RequiresDeclaration,
+                        p.IsPublic, p.IsUnderMaintenance, p.MainImageUrl, p.RequiresDeclaration, p.ListingReviewStatus,
                         ActiveLeaseEndDate = lease?.EndDate,
                         ActiveLeaseStatus = lease?.Status.ToString()
                     };
@@ -361,7 +378,10 @@ public static class PropertyEndpoints
                     HasGarage = form["hasGarage"] == "true",
                     AllowsPets = form["allowsPets"] == "true",
                     IsFurnished = form["isFurnished"] == "true",
+                    AdditionalOwners = string.IsNullOrWhiteSpace(form["additionalOwners"]) ? 0
+                        : int.TryParse(form["additionalOwners"], out var additional) ? additional : -1,
                     IsPublic = form["isPublic"] == "true",
+                    ReviewNote = form["reviewNote"].ToString(),
                     AcceptedDeclarationVersion = form["acceptedDeclarationVersion"].ToString(),
                     DeclarationIp = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
                     HasOfficialContract = form["hasOfficialContract"] == "true",
@@ -373,8 +393,6 @@ public static class PropertyEndpoints
                     MatrixArticle = form["matrixArticle"].ToString(),
                     PropertyFraction = form["propertyFraction"].ToString(),
                     ParishConcelho = form["parishConcelho"].ToString(),
-                    CadernetaOwnerName = FirstNonEmpty(form["cadernetaOwnerName"].ToString(), form["ownerName"].ToString()),
-                    CadernetaOwnerNif = FirstNonEmpty(form["cadernetaOwnerNif"].ToString(), form["ownerNif"].ToString()),
                     EnergyClass = form["energyClass"].ToString(),
                     EnergyCertificateNumber = form["energyCertificateNumber"].ToString(),
                     EnergyCertificateExpiryDate = form["energyCertificateExpiryDate"].ToString(),
@@ -400,6 +418,9 @@ public static class PropertyEndpoints
                     NonPermanentReason = form["nonPermanentReason"].ToString(),
                 };
 
+                if (form.ContainsKey("ownershipReceipt"))
+                    request.HttpContext.RequestServices.GetRequiredService<TrustRent.Api.Services.OwnershipReceipts>()
+                        .Read(userId, form["ownershipReceipt"].ToString(), dto);
                 if (string.IsNullOrWhiteSpace(dto.LeaseRegime))
                     return Results.BadRequest(new { Error = "Seleciona se o imóvel é habitacao permanente ou habitacao nao permanente." });
 
@@ -412,15 +433,10 @@ public static class PropertyEndpoints
                     if (!await terms.CanProceedAsync(userId, request.HttpContext.RequestAborted))
                         return CommunicationsEndpoints.TermsRequired();
 
-                    // Verificar se o proprietário tem um meio de recebimento Stripe configurado
-                    var stripeAccount = await stripeAccountService.GetAccountForPropertyAsync(id);
-                    if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
-                    {
-                        stripeAccount = await stripeAccountService.GetDefaultAccountAsync(userId);
-                    }
-
-                    if (stripeAccount == null || !stripeAccount.ChargesEnabled || !stripeAccount.PayoutsEnabled)
-                        return Results.BadRequest(new { Error = "É necessário configurar um meio de recebimento de pagamentos antes de publicar o imóvel." });
+                    var setup = await PropertySetup.PolicyAsync(leasingDb);
+                    dto.PublicationRequirement = setup.Requirement(parsedLeaseRegime, true);
+                    if (setup.PayoutAtPublication && !await PropertySetup.ReadyAsync(stripeAccountService, userId, id))
+                        return Results.BadRequest(new { Error = "Configura uma conta de recebimento ativa antes de publicar o imóvel." });
 
                     if (parsedLeaseRegime == LeaseRegime.NonPermanentHousing && string.IsNullOrWhiteSpace(dto.NonPermanentReason))
                         return Results.BadRequest(new { Error = "O motivo é obrigatório para regime não permanente." });
@@ -482,7 +498,11 @@ public static class PropertyEndpoints
 
                 var moderationWarning = await propertyService.UpdatePropertyAsync(id, userId, dto, newImageFiles, imageCategories, retainedImageIds, mainImageIndex, mainRetainedImageId, amenityIds, acceptedPeriodicities);
 
-                return Results.Ok(new { Message = "Imóvel atualizado com sucesso!", Warning = moderationWarning });
+                return Results.Ok(new
+                {
+                    Message = "Imóvel atualizado com sucesso!", Warning = moderationWarning,
+                    ListingReview = moderationWarning == null ? null : ReviewFor(await propertyService.GetPropertyByIdAsync(id), userId)
+                });
             }
             catch (Exception ex)
             {
@@ -500,11 +520,18 @@ public static class PropertyEndpoints
 
                 if (file == null || file.Length == 0) return Results.BadRequest(new { Error = "Nenhum ficheiro recebido." });
 
+                if (file.Length > 25 * 1024 * 1024 || !new[] { ".pdf", ".jpg", ".jpeg", ".png", ".webp" }
+                    .Contains(Path.GetExtension(file.FileName), StringComparer.OrdinalIgnoreCase))
+                    return Results.BadRequest(new { Error = "Usa PDF, JPG, PNG ou WebP até 25 MB." });
                 using var stream = file.OpenReadStream();
 
                 var resultData = await extractionService.ExtractDataAsync(stream, file.FileName, docType);
 
-                return Results.Ok(resultData);
+                request.HttpContext.Response.Headers.CacheControl = "private, no-store";
+                var owner = TryGetCurrentUserId(request.HttpContext.User);
+                if (owner == null) return Results.Unauthorized();
+                return Results.Ok(request.HttpContext.RequestServices.GetRequiredService<TrustRent.Api.Services.OwnershipReceipts>()
+                    .Issue(owner.Value, resultData));
             }
             catch (Exception ex)
             {
@@ -564,7 +591,7 @@ public static class PropertyEndpoints
         });
 
         // GET: Obter detalhes do imóvel
-        app.MapGet("/api/properties/{id:guid}", async (Guid id, IPropertyService propertyService, IUserService userService, IApplicationService applicationService, ClaimsPrincipal userClaims) =>
+        app.MapGet("/api/properties/{id:guid}", async (TrustRent.Modules.Admin.Contracts.Database.AdminDbContext adminDb, Guid id, IPropertyService propertyService, IUserService userService, IApplicationService applicationService, ClaimsPrincipal userClaims) =>
         {
             // 1. Identificar o utilizador (se autenticado)
             var currentUserId = TryGetCurrentUserId(userClaims);
@@ -603,13 +630,15 @@ public static class PropertyEndpoints
             // Private listings stay accessible to the owner and existing participants.
             if (currentUserId != property.LandlordId && !(currentUserId.HasValue && currentUserId == property.TenantId)
                 && (existingApplication == null || !IsActiveApplicationStatus(existingApplication.Status))
-                && (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance || property.TenantId.HasValue
-                    || string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
-                || !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date)))
+                && !property.CanShowPublicDetail())
                 return Results.NotFound();
 
             // 4. Ir buscar o senhorio ao Identity
             var landlord = await userService.GetProfileAsync(property.LandlordId);
+            if (MarketplaceAccess.Restricted(landlord) && currentUserId != property.LandlordId &&
+                !(currentUserId.HasValue && currentUserId == property.TenantId) &&
+                (existingApplication == null || !IsActiveApplicationStatus(existingApplication.Status)))
+                return Results.NotFound();
 
             // 5. Verificar se o utilizador pode ver dados sensíveis de documentos
             // Proprietário vê sempre; inquilino vê se tiver candidatura aceite ou arrendamento activo
@@ -635,7 +664,8 @@ public static class PropertyEndpoints
                 property.AllowsPets,
                 property.IsFurnished,
                 property.FurnishedDescription,
-                property.IsPublic,
+                IsPublic = property.IsPublic && property.ModerationStatus is not ("flagged" or "rejected"),
+                ListingReview = ReviewFor(property, currentUserId),
                 
                 // Dados Sensíveis (Mascarados se não tiver permissão)
                 Street = showFullAddress ? property.Street : "Morada visível após agendamento de visita",
@@ -654,10 +684,19 @@ public static class PropertyEndpoints
                 MatrixArticle = canSeeDocuments ? property.MatrixArticle : null,
                 PropertyFraction = canSeeDocuments ? property.PropertyFraction : null,
                 ParishConcelho = canSeeDocuments ? property.ParishConcelho : null,
+                AdditionalOwners = currentUserId == property.LandlordId ? (int?)property.AdditionalOwners : null,
+                ManagedWithAuthority = property.AdditionalOwners > 0 && property.AuthorityComplete &&
+                    currentUserId.HasValue && (property.TenantId == currentUserId || existingApplication?.Status is
+                        "Accepted" or "LeaseStartDateProposed" or "LeaseStartDateConfirmed" or "GeneratingContract"
+                        or "ContractPendingSignature" or "AwaitingPayment" or "LeaseActive"),
+                ExtractedHolderCount = currentUserId == property.LandlordId ? property.ExtractedHolderCount : null,
+                OwnershipReadAt = currentUserId == property.LandlordId ? property.OwnershipReadAt : null,
                 OwnershipVerificationStatus = property.OwnershipVerificationStatus.ToString(),
                 OwnershipVerifiedAt = property.OwnershipVerifiedAt,
                 OwnershipVerificationWarning = currentUserId == property.LandlordId ? property.OwnershipVerificationWarning : null,
                 property.EnergyClass,
+                PropertyChecks = (await TrustRent.Modules.Admin.Models.TrustPolicy.LoadAsync(adminDb)).PropertyChecks
+                    ? TrustRent.Api.Services.PropertyChecks.From(property, DateTime.UtcNow) : null,
                 EnergyCertificateNumber = canSeeDocuments ? property.EnergyCertificateNumber : null,
                 EnergyCertificateExpiryDate = property.EnergyCertificateExpiryDate,
                 AtRegistrationNumber = canSeeDocuments ? property.AtRegistrationNumber : null,
@@ -701,8 +740,6 @@ public static class PropertyEndpoints
                 {
                     Name = landlord?.Name ?? "Senhorio Desconhecido",
                     Avatar = landlord?.ProfilePictureUrl,
-                    IsVerified = landlord?.IsIdentityVerified ?? false,
-                    IsTransparent = landlord?.IsNoDebtVerified ?? false,
                     TrustScore = landlord?.TrustScore ?? 0,
                     JoinedAt = landlord?.CreatedAt
                 }
@@ -771,16 +808,6 @@ public static class PropertyEndpoints
         }
 
         return false;
-    }
-
-    private static string? FirstNonEmpty(params string?[] candidates)
-    {
-        foreach (var c in candidates)
-        {
-            if (!string.IsNullOrWhiteSpace(c))
-                return c.Trim();
-        }
-        return null;
     }
 
     private static Guid? TryGetCurrentUserId(ClaimsPrincipal userClaims)

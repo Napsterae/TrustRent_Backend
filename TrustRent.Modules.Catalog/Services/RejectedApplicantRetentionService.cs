@@ -106,6 +106,9 @@ public class RejectedApplicantRetentionService : IRejectedApplicantRetentionServ
             auditRecords.Add((app.Id, beforeJson, afterJson));
         }
 
+        var purgedIds = candidates.Select(app => app.Id).ToArray();
+        _db.TrustExchanges.RemoveRange(await _db.TrustExchanges.Where(e => purgedIds.Contains(e.ApplicationId)).ToListAsync(ct));
+        _db.TrustExchangeEvents.RemoveRange(await _db.TrustExchangeEvents.Where(e => purgedIds.Contains(e.ApplicationId)).ToListAsync(ct));
         await _db.SaveChangesAsync(ct);
 
         var reason = $"GDPR art. 5(1)(e) rejected-applicant purge ({retentionDays}d window)";

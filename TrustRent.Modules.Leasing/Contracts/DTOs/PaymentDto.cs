@@ -32,7 +32,15 @@ public record PaymentDto(
     string? DisputeStatus = null,
     decimal DisputedAmount = 0,
     bool RequiresReconciliation = false,
-    bool IsPayer = false
+    bool IsPayer = false,
+    DateOnly? RentDueOn = null,
+    DateOnly? FirstAdvanceMonth = null,
+    int? AdvanceMonths = null,
+    decimal? AmountReceived = null,
+    DateTime? InitiatedAt = null,
+    DateTime? ProviderConfirmedAt = null,
+    DateTime? WebhookReceivedAt = null,
+    DateTime? RecordedAt = null
 );
 
 // PlatformFee/LandlordReceives are role-filtered: null for tenant callers,
@@ -53,7 +61,11 @@ public record ServicePricingDto(string Version, decimal SetupFee, decimal Monthl
     decimal? EstimatedDiscount = null, int? RegularMonths = null, string? StartRequest = null,
     string? OfferText = null, string? OfferHash = null, ManagementReceiptDto? Acceptance = null,
     ManagementReceiptDto? Withdrawal = null, string? AccountName = null, string? AccountEmail = null,
-    bool PaymentStarted = false, decimal? GuaranteeLimit = null, DateOnly? GuaranteeThrough = null, decimal UnusedAtClosure = 0);
+    bool PaymentStarted = false, decimal? GuaranteeLimit = null, DateOnly? GuaranteeThrough = null, decimal UnusedAtClosure = 0,
+    decimal CreditApplied = 0, decimal? AmountDue = null, string? CreditReference = null,
+    List<ActivationCreditDto>? Credits = null, bool? PayoutReady = null, string? OwnershipIssue = null);
+
+public record ActivationCreditDto(Guid Id, decimal Amount, string State, DateTime ExpiresAt);
 
 public record ManagementReceiptDto(string Body, string Hash, DateTime RecordedAt, DateTime? SentAt, DateTime? ReviewedAt);
 

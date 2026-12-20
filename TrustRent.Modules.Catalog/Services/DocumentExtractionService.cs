@@ -18,6 +18,7 @@ public class DocumentExtractionService : IDocumentExtractionService
     public async Task<DocumentExtractionResultDto> ExtractDataAsync(
         Stream fileStream, string fileName, string docType)
     {
+        if (docType == "auto") return await ReadPropertyAsync(fileStream, fileName);
         var prompt = DocumentPrompts.GetPromptForDocType(docType);
 
         return docType switch
@@ -31,6 +32,37 @@ public class DocumentExtractionService : IDocumentExtractionService
         };
     }
 
+    private async Task<DocumentExtractionResultDto> ReadPropertyAsync(Stream stream, string fileName)
+    {
+        var data = await _geminiService.ExtractDocumentAsync<PropertyDocumentRead>(stream, fileName, DocumentPrompts.PropertyRead);
+        if (!data.IsAuthentic || data.ImageQuality != "good")
+            throw new InvalidOperationException("Não foi possível ler o documento com segurança. Usa o PDF original ou uma fotografia nítida.");
+        static bool Has(string? value) => !string.IsNullOrWhiteSpace(value);
+        static string? Date(string? value) => DateOnly.TryParseExact(value, "yyyy-MM-dd",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _) ? value : null;
+        var read = data.DocumentType switch
+        {
+            "caderneta" when Has(data.MatrixArticle) => new DocumentExtractionResultDto(
+                MatrixArticle: data.MatrixArticle, PropertyFraction: data.PropertyFraction,
+                ParishConcelho: data.ParishConcelho, Holders: data.Holders ?? []),
+            "certidao" when Has(data.PermanentCertNumber) => new DocumentExtractionResultDto(
+                PermanentCertNumber: data.PermanentCertNumber, PermanentCertOffice: data.PermanentCertOffice,
+                Holders: data.Holders ?? []),
+            "certificado" when Has(data.EnergyCertNumber) && Has(data.EnergyClass) => new DocumentExtractionResultDto(
+                EnergyClass: data.EnergyClass, EnergyCertNumber: data.EnergyCertNumber, EnergyExpiry: Date(data.EnergyExpiry)),
+            "licenca" when Has(data.LicenseNumber) => new DocumentExtractionResultDto(
+                LicenseNumber: data.LicenseNumber, LicenseDate: Date(data.LicenseDate), LicenseIssuer: data.LicenseIssuer),
+            "procuracao" => new DocumentExtractionResultDto(AuthorityToLease: data.AuthorityToLease,
+                AuthorityToCollect: data.AuthorityToCollect),
+            _ => throw new InvalidOperationException("Não foi possível identificar o documento. Envia um documento por ficheiro.")
+        };
+        if (data.DocumentType is "caderneta" or "certificado")
+            read = read with { Street = data.Street, DoorNumber = data.DoorNumber,
+                PostalCode = data.PostalCode, Area = data.Area is > 0 and < 100000 ? data.Area : null,
+                Typology = data.Typology is ['T', >= '0' and <= '9'] ? data.Typology : null };
+        return read with { DocumentType = data.DocumentType, ReadConfidence = data.ReadConfidence };
+    }
+
     private async Task<DocumentExtractionResultDto> ExtractCadernetaAsync(
         Stream fileStream, string fileName, string prompt)
     {
@@ -41,7 +73,9 @@ public class DocumentExtractionService : IDocumentExtractionService
             PropertyFraction: response.PropertyFraction,
             ParishConcelho: response.ParishConcelho,
             OwnerName: response.OwnerName,
-            OwnerNif: response.OwnerNif
+            OwnerNif: response.OwnerNif,
+            ReadConfidence: response.ReadConfidence, Holders: response.Holders ?? (response.OwnerName != null || response.OwnerNif != null
+                ? [new RegisteredHolder(response.OwnerName, response.OwnerNif)] : [])
         );
     }
 
@@ -73,7 +107,7 @@ public class DocumentExtractionService : IDocumentExtractionService
         ValidateResponse(response);
         return new DocumentExtractionResultDto(
             PermanentCertNumber: response.PermanentCertNumber,
-            PermanentCertOffice: response.PermanentCertOffice
+            PermanentCertOffice: response.PermanentCertOffice, Holders: response.Holders
         );
     }
 

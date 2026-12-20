@@ -18,6 +18,33 @@ public class DocumentExtractionServiceTests
         _sut = new DocumentExtractionService(_geminiMock.Object);
     }
 
+    [Theory]
+    [InlineData("caderneta")]
+    [InlineData("certidao")]
+    [InlineData("certificado")]
+    [InlineData("licenca")]
+    [InlineData("procuracao")]
+    [InlineData("unknown")]
+    public async Task AutomaticIntakeScopesFieldsToRecognisedDocument(string type)
+    {
+        _geminiMock.Setup(g => g.ExtractDocumentAsync<PropertyDocumentRead>(It.IsAny<Stream>(),
+            It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(new PropertyDocumentRead
+        {
+            DocumentType = type, IsAuthentic = true, MatrixArticle = "99", EnergyCertNumber = "CE1",
+            EnergyExpiry = "not-a-date", EnergyClass = "B", PermanentCertNumber = "44", LicenseNumber = "33",
+            Holders = [new("One", null), new("Two", null)], AuthorityToLease = true
+        });
+        using var stream = new MemoryStream();
+        var task = _sut.ExtractDataAsync(stream, "file.pdf", "auto");
+        if (type == "unknown") { await Assert.ThrowsAsync<InvalidOperationException>(() => task); return; }
+        var result = await task;
+        Assert.Equal(type, result.DocumentType);
+        Assert.Equal(type is "caderneta" or "certidao" ? 2 : 0, result.Holders?.Count ?? 0);
+        Assert.Equal(type == "certificado", result.EnergyClass != null);
+        Assert.Equal(type == "procuracao", result.AuthorityToLease == true);
+        Assert.Null(result.EnergyExpiry);
+    }
+
     [Fact]
     public async Task ExtractDataAsync_UnsupportedDocType_ThrowsException()
     {

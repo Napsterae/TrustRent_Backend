@@ -9,5 +9,6 @@ public record PropertySummaryDto(
     bool IsPublic,
     bool IsUnderMaintenance,
     string MainImageUrl,
-    bool RequiresDeclaration = false
+    bool RequiresDeclaration = false,
+    string? ListingReviewStatus = null
 );

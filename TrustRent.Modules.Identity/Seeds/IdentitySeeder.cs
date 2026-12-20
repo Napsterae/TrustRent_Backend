@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Identity.Contracts.Database;
 using TrustRent.Modules.Identity.Models;
+using TrustRent.Modules.Identity.Services;
 using TrustRent.Shared.Security;
 
 namespace TrustRent.Modules.Identity.Seeds;
@@ -51,7 +52,7 @@ public static class IdentitySeeder
             ProfilePictureUrl = "https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=256&q=80",
             IsIdentityVerified = true, IdentityExpiryDate = DateTime.UtcNow.AddYears(3),
             IsNoDebtVerified = true, NoDebtExpiryDate = DateTime.UtcNow.AddMonths(6),
-            TrustScore = 85, CreatedAt = DateTime.UtcNow.AddMonths(-8)
+            CreatedAt = DateTime.UtcNow.AddMonths(-8)
         });
         users.Add(new User
         {
@@ -65,7 +66,7 @@ public static class IdentitySeeder
             ProfilePictureUrl = "https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=256&q=80",
             IsIdentityVerified = true, IdentityExpiryDate = DateTime.UtcNow.AddYears(2),
             IsNoDebtVerified = false,
-            TrustScore = 65, CreatedAt = DateTime.UtcNow.AddMonths(-6)
+            CreatedAt = DateTime.UtcNow.AddMonths(-6)
         });
         users.Add(new User
         {
@@ -79,7 +80,7 @@ public static class IdentitySeeder
             ProfilePictureUrl = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=256&q=80",
             IsIdentityVerified = true, IdentityExpiryDate = DateTime.UtcNow.AddYears(4),
             IsNoDebtVerified = true, NoDebtExpiryDate = DateTime.UtcNow.AddMonths(3),
-            TrustScore = 50, CreatedAt = DateTime.UtcNow.AddMonths(-4)
+            CreatedAt = DateTime.UtcNow.AddMonths(-4)
         });
         users.Add(new User
         {
@@ -93,7 +94,7 @@ public static class IdentitySeeder
             ProfilePictureUrl = "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=256&q=80",
             IsIdentityVerified = true, IdentityExpiryDate = DateTime.UtcNow.AddYears(5),
             IsNoDebtVerified = true, NoDebtExpiryDate = DateTime.UtcNow.AddMonths(9),
-            TrustScore = 92, CreatedAt = DateTime.UtcNow.AddMonths(-10)
+            CreatedAt = DateTime.UtcNow.AddMonths(-10)
         });
 
         // 2. Gerar mais 16 utilizadores dinamicamente (Total 20) — todos com campos preenchidos
@@ -146,13 +147,15 @@ public static class IdentitySeeder
                 IdentityExpiryDate = isIdVerified ? DateTime.UtcNow.AddYears(random.Next(1, 5)) : null,
                 IsNoDebtVerified = isDebtVerified,
                 NoDebtExpiryDate = isDebtVerified ? DateTime.UtcNow.AddMonths(random.Next(1, 12)) : null,
-                TrustScore = random.Next(40, 95),
                 CreatedAt = DateTime.UtcNow.AddMonths(-random.Next(1, 12))
             });
         }
 
         try
         {
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            foreach (var user in users)
+                user.TrustScore = TrustScorePolicy.Calculate(user, today, []);
             context.Users.AddRange(users);
             await context.SaveChangesAsync();
             AllGeneratedUserIds = users.Select(u => u.Id).ToList();

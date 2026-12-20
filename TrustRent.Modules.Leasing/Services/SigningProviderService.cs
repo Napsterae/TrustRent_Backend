@@ -11,6 +11,8 @@ using TrustRent.Shared.Contracts.DTOs;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
 
+using TrustRent.Modules.Leasing.Storage;
+
 namespace TrustRent.Modules.Leasing.Services;
 
 public interface ISigningProviderService
@@ -38,12 +40,16 @@ public interface ISigningProviderService
 
 public class SigningProviderService : ISigningProviderService
 {
+    private readonly MutualExitWorkflow? _exits;
     private readonly ISigningProvider _provider;
     private readonly LeasingDbContext _db;
+    private readonly IOwnerSigningEvents? _mandates;
     private readonly ICatalogAccessService _catalogAccess;
     private readonly IContractGenerationService _contractGenerationService;
     private readonly ISignedPdfVerificationService _verification;
     private readonly IUserService _userService;
+    private readonly IDeliveryGate? _delivery;
+    private readonly DocumentArchive? _archive;
     private readonly IConfiguration _configuration;
     private readonly ILogger<SigningProviderService> _logger;
 
@@ -55,8 +61,14 @@ public class SigningProviderService : ISigningProviderService
         ISignedPdfVerificationService verification,
         IUserService userService,
         IConfiguration configuration,
-        ILogger<SigningProviderService> logger)
+        ILogger<SigningProviderService> logger,
+        DocumentArchive? archive = null, IDeliveryGate? delivery = null, MutualExitWorkflow? exits = null,
+        IOwnerSigningEvents? mandates = null)
     {
+        _mandates = mandates;
+        _exits = exits;
+        _delivery = delivery;
+        _archive = archive;
         _provider = provider;
         _db = db;
         _catalogAccess = catalogAccess;
@@ -99,6 +111,7 @@ public class SigningProviderService : ISigningProviderService
             .FirstOrDefault(s => s.UserId == userId && s.Role == expectedRole.Value);
         if (signature == null)
             throw new UnauthorizedAccessException("Não és o signatário esperado para esta fase.");
+        await RequireAuthorityAsync(lease);
 
         if (lease.ContractType != "Official" || lease.Signatures.OrderBy(s => s.SequenceOrder).FirstOrDefault(s => !s.Signed) != signature ||
             (lease.SignatureProvider != null && lease.SignatureProvider != _provider.Name))
@@ -119,7 +132,7 @@ public class SigningProviderService : ISigningProviderService
             // IdentityDbContext (UnitOfWork -> UserRepository), and EF Core DbContext is
             // not thread-safe — concurrent GetProfileDtoAsync calls throw "A second operation
             // was started on this context instance before a previous operation completed".
-            // Signer count is tiny (1-4), so resolving profiles one at a time is negligible
+            // Resolve the ordered roster sequentially
             // and keeps the exact recipient order.
             var orderedSignatures = lease.Signatures
                 .OrderBy(s => s.SequenceOrder)
@@ -155,6 +168,8 @@ public class SigningProviderService : ISigningProviderService
                 (configuredSeal is not { Length: 64 } || !configuredSeal.All(Uri.IsHexDigit)))
                 throw new InvalidOperationException("O certificado do serviço de assinatura não está configurado.");
 
+            if (_delivery != null)
+                await _delivery.RequireBeforeStartAsync(lease.ApplicationId, lease.Id);
             var result = await _provider.InitiateSigningAsync(
                 contractPdf,
                 $"Contrato de Arrendamento - {leaseId}",
@@ -165,6 +180,7 @@ public class SigningProviderService : ISigningProviderService
                 resolvedSigners.Any(rs => !result.RecipientIds.TryGetValue(rs.Email, out var id) || string.IsNullOrWhiteSpace(id)))
                 throw new InvalidOperationException("O prestador não confirmou todos os signatários.");
             lease.SignatureProvider = _provider.Name;
+            lease.BillingVersion = Guid.NewGuid();
             lease.ExternalSigningRequestId = result.ExternalRequestId;
             foreach (var rs in resolvedSigners)
                 rs.Signature.ExternalSignerId = result.RecipientIds[rs.Email];
@@ -202,7 +218,7 @@ public class SigningProviderService : ISigningProviderService
     {
         if (string.IsNullOrWhiteSpace(lease.ContractFilePath))
             throw new InvalidOperationException("O contrato ainda não foi gerado.");
-        var original = await _contractGenerationService.GetContractBytesAsync(lease.ContractFilePath);
+        var original = await _contractGenerationService.GetContractBytesAsync(lease.Id, lease.ContractFilePath);
         ContractEvidence.RequireHash(original, lease.ContractFileHash);
         return original;
     }
@@ -259,10 +275,23 @@ public class SigningProviderService : ISigningProviderService
         if (string.IsNullOrWhiteSpace(externalRequestId)) return;
         var lease = await _db.Leases.Include(l => l.Signatures).SingleOrDefaultAsync(l =>
             l.ExternalSigningRequestId == externalRequestId && l.SignatureProvider == _provider.Name);
-        if (lease == null) return;
+        if (lease == null)
+        {
+            if (_mandates != null && await _mandates.HandleAsync(externalRequestId)) return;
+            if (_exits != null) await _exits.ProviderEventAsync(externalRequestId);
+            return;
+        }
         var next = lease.Signatures.OrderBy(s => s.SequenceOrder).FirstOrDefault(s => !s.Signed);
         if (externalSignerId != null && next != null && next.ExternalSignerId != externalSignerId) return;
         await ReconcileAsync(lease);
+    }
+
+    private async Task RequireAuthorityAsync(Lease lease)
+    {
+        if (lease.AuthorityRevision == null) return;
+        var app = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId)
+            ?? throw new InvalidOperationException("Falta a candidatura.");
+        LeaseValidator.ValidateDeclaration(lease, app);
     }
 
     private async Task ReconcileAsync(Lease lease)
@@ -277,6 +306,7 @@ public class SigningProviderService : ISigningProviderService
             return;
         }
         if (GetExpectedUploadRole(lease.Status) != current.Role || current.VerificationError is "Expired" or "Rejected") return;
+        await RequireAuthorityAsync(lease);
         var id = lease.ExternalSigningRequestId!;
         var snapshot = await _provider.InspectAsync(id);
         if (snapshot.RequestId != id) throw new InvalidOperationException("Pedido de assinatura inválido.");
@@ -341,13 +371,23 @@ public class SigningProviderService : ISigningProviderService
                     requireCertificate: _provider is DocumensoSigningProvider { IsLocal: false });
                 var audit = _provider is DocumensoSigningProvider documenso
                     ? await documenso.ReadAuditAsync(id, evidence) : null;
-                path = await ContractEvidence.SaveAsync(_configuration["Storage:ContractPath"], lease.Id, signed);
                 hash = ContractEvidence.Hash(signed);
-                if (audit != null)
+                if (audit != null) auditHash = ContractEvidence.Hash(audit);
+                if (_archive != null)
                 {
-                    auditHash = ContractEvidence.Hash(audit);
-                    var encrypted = TrustRent.Shared.Security.EncryptionHelperV2.Encrypt(System.Text.Encoding.UTF8.GetString(audit));
-                    await File.WriteAllTextAsync(path + ".audit.enc", encrypted);
+                    var version = await _archive.SaveAsync(lease.Id, Purpose.Signed, signed);
+                    if (audit != null)
+                        await _archive.SaveAsync(lease.Id, Purpose.SigningAudit, audit, version.Id);
+                    path = version.Locator;
+                }
+                else
+                {
+                    path = await ContractEvidence.SaveAsync(_configuration["Storage:ContractPath"], lease.Id, signed);
+                    if (audit != null)
+                    {
+                        var encrypted = TrustRent.Shared.Security.EncryptionHelperV2.Encrypt(System.Text.Encoding.UTF8.GetString(audit));
+                        await File.WriteAllTextAsync(path + ".audit.enc", encrypted);
+                    }
                 }
                 verifiedSeal = result.Signatures[^1];
                 lease.ProviderSealSha256 = verifiedSeal.Fingerprint;

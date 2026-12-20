@@ -48,6 +48,8 @@ public static class ServicePricing
          lease.Status != TrustRent.Shared.Models.LeaseStatus.AwaitingServiceActivation);
 
     public static string VersionFor(Lease lease) => !Tiered(lease) ? Version :
+        lease.ActivationMode != null
+            ? $"management-v3-{lease.DurationMonths}-{lease.AdvanceRentMonths}-{lease.AdvanceAtStart}-{lease.ActivationMode}-{lease.CreditDays}-{lease.LandlordActivationMode}-{lease.LandlordCreditDays}" :
         $"management-v2-{lease.DurationMonths}-{lease.AdvanceRentMonths}-{(lease.AdvanceAtStart == true ? "start" : "end")}";
 
     public record DiscountMonth(int Month, decimal Discount);

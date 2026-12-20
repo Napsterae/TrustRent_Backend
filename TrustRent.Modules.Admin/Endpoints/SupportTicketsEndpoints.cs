@@ -14,6 +14,7 @@ using TrustRent.Modules.Admin.Contracts.Database;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Admin.Models;
 using TrustRent.Shared.Security;
+using TrustRent.Shared.Contracts.Interfaces;
 
 namespace TrustRent.Modules.Admin.Endpoints;
 
@@ -58,6 +59,12 @@ public static class SupportTicketsEndpoints
         // ===== Endpoints públicos (utilizador autenticado normal) =====
         var pub = app.MapGroup("/api/support/tickets")
             .RequireAuthorization(new AuthorizeAttribute { AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme });
+
+        pub.AddEndpointFilter(async (context, next) =>
+        {
+            context.HttpContext.Response.Headers.CacheControl = "private, no-store";
+            return await next(context);
+        });
 
         pub.MapGet("/", async (HttpContext ctx, AdminDbContext db) =>
         {
@@ -218,11 +225,18 @@ public static class SupportTicketsEndpoints
             return t is null ? Results.NotFound() : Results.Ok(t);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.TicketsSupportRead));
 
-        adm.MapPost("/{id:guid}/messages", async (Guid id, [FromBody] AddMessageRequest req, HttpContext ctx, AdminDbContext db, IAuditLogService audit) =>
+        adm.MapPost("/{id:guid}/messages", async (Guid id, [FromBody] AddMessageRequest req, HttpContext ctx, AdminDbContext db, IAuditLogService audit, IEmailService mail) =>
         {
             if (string.IsNullOrWhiteSpace(req.Body)) return Results.BadRequest(new { error = "Mensagem vazia." });
             var t = await db.SupportTickets.FirstOrDefaultAsync(x => x.Id == id && x.Kind == SupportTicketKind.Support);
             if (t is null) return Results.NotFound();
+            if (t.SourceChannel == "backoffice" && t.Category == "privacy" && !req.IsInternalNote)
+                return Results.BadRequest(new { error = "Este pedido admite apenas notas internas." });
+            if (t.SourceChannel == "listing-guest" && !req.IsInternalNote)
+            {
+                try { await ListingReportEndpoints.NotifyGuestAsync(t, req.Body.Trim(), mail); }
+                catch { return Results.Json(new { error = "Não foi possível enviar o e-mail. Tenta novamente." }, statusCode: 503); }
+            }
             var adminId = GetUserId(ctx);
             db.SupportTicketMessages.Add(new SupportTicketMessage
             {

@@ -1,0 +1,16 @@
+# 3.04 · Internal DAC7 reconciliation
+
+20 December 2026. Existing Backoffice permission payments.dac7_export only. No submission, determination of scope, new seller data collection or automatic restriction. Treat both downloads as private personal data and review working-copy retention before use. The API sets private, no-store and audits aggregate counts and amounts.
+
+## How to read the export
+
+- JSON retains the annual totals and adds quarterly detail per landlord and property. CSV now has one row per landlord, property and quarter with movements. Update importers before use. Annual property lease counts and global exception counts repeat on each row. Never add those columns across rows. An empty report has a summary row without a landlord or quarter.
+- Use gross rent and associated charges before refunds. The first collection includes advance rent and excludes the deposit. An original refunded charge stays in its collection quarter. Separate successful rent and mutual exit refund rows and fee returns appear as positive adjustments in their own quarters. No deposit return, activation fee, service credit or bank payout is included. Check separately for unlinked or missing adjustments and provider disputes.
+- Quarters use Europe/Lisbon. Use provider confirmation when recorded, otherwise payment date flagged for verification. Both are proxies for matching against actual seller credits. Never substitute checkout creation. Undated rows are counted across all years. Excluded movements are dated rows in the selected year that failed consistency checks, such as disputed amounts, unknown lease, incorrect owner, non-euro amounts or inconsistent breakdowns. Neither count is a complete exception register.
+- Capture count means payment records. Several payments can correspond to one month's rent. Current contact details can differ from historical identity. Gross collections and captured fees cannot establish reportable consideration, number of relevant activities, beneficiary or seller eligibility. FilingReady stays false. See [AT technical guidance](https://info.portaldasfinancas.gov.pt/pt/apoio_ao_contribuinte/Outras_entidades/Suporte_tecnologico/Trocas_Info_Internacionais/AEOI_DAC7_DPI/Paginas/default.aspx) and [Lei 36/2023](https://diariodarepublica.pt/dr/detalhe/lei/36-2023-216188321).
+
+## Synthetic reconciliation and release gate
+
+The endpoint test records €2,700.50, including €900 deposit, €900.25 current rent and €900.25 advance. Confirmation at 23:30 UTC on 31 March falls in Lisbon Q2. Expect €1,800.50 gross and €60 fee. In Q3 expect €630 rent returns, €10 fee returned, no deposit adjustment and two dates requiring confirmation. Four inconsistent rows are excluded. Compare CSV with JSON, access checks and audit. No provider or AT submission was made.
+
+Tax lead and counsel must determine operator, sellers, exclusions and jurisdictions. If in scope, map historical identity, notices, verification, each property, days, consideration, fees, refunds, corrections and source references to the applicable AT format. Assign a filing owner and backup. Reconcile a reviewed population to the provider and accounting records, validate a synthetic file, retain submission evidence and acceptance, and link corrections to the original receipt. No new fiscal data should be collected on the basis of this preview alone.

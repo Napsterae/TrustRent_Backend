@@ -33,7 +33,7 @@ public class UserServiceTests
             _uowMock.Object,
             _imageServiceMock.Object,
             _geminiMock.Object,
-            _contactAccessMock.Object);
+            _contactAccessMock.Object, Mock.Of<ITrustScoreService>());
     }
 
     [Fact]
@@ -134,6 +134,7 @@ public class UserServiceTests
     {
         var userId = Guid.NewGuid();
         var user = CreateTestUser(userId);
+        user.IsNoDebtVerified = user.IsIdentityVerified = true;
         user.Email = "visible@example.com";
         user.IsPhoneNumberVerified = true;
         user.PhoneCountryCode = "PT";
@@ -144,6 +145,8 @@ public class UserServiceTests
 
         Assert.NotNull(dto);
         Assert.Equal("visible@example.com", dto!.Email);
+        Assert.True(dto.IsNoDebtVerified);
+        Assert.True(dto.IsIdentityVerified);
         Assert.Equal("PT", dto.PhoneCountryCode);
         Assert.Equal("+351912345678", dto.PhoneNumber);
     }
@@ -174,6 +177,7 @@ public class UserServiceTests
         var targetId = Guid.NewGuid();
         var viewerId = Guid.NewGuid();
         var user = CreateTestUser(targetId);
+        user.IsNoDebtVerified = user.IsIdentityVerified = true;
         user.Email = "visible@example.com";
         _userRepoMock.Setup(r => r.GetByIdAsync(targetId)).ReturnsAsync(user);
         _contactAccessMock.Setup(s => s.CanViewDirectContactAsync(viewerId, targetId)).ReturnsAsync(true);
@@ -181,6 +185,8 @@ public class UserServiceTests
         var dto = await _sut.GetPublicProfileAsync(targetId, viewerId);
 
         Assert.Equal("visible@example.com", dto!.Email);
+        Assert.False(dto.IsNoDebtVerified);
+        Assert.False(dto.IsIdentityVerified);
     }
 
     // --- UpdateProfileAsync ---
@@ -456,7 +462,7 @@ public class UserServiceTests
             _uowMock.Object,
             _imageServiceMock.Object,
             _geminiMock.Object,
-            _contactAccessMock.Object,
+            _contactAccessMock.Object, Mock.Of<ITrustScoreService>(),
             whatsAppCodeService: null,
             telegramMessagingPlatformService: _telegramMessagingMock.Object);
 
@@ -470,6 +476,7 @@ public class UserServiceTests
         Assert.Equal("test_bot", result.BotUsername);
         Assert.Equal("https://t.me/test_bot?start=abc", result.DeepLinkUrl);
         Assert.Equal("+351912345678", user.PendingPhoneNumber);
+        Assert.NotNull(user.PendingPhoneSince);
         Assert.Equal("PT", user.PendingPhoneCountryCode);
         Assert.Equal(PhoneContactPlatforms.Telegram, user.PendingPhoneContactPlatform);
         _telegramMessagingMock.Verify(service => service.StartPhoneVerificationAsync(user.Id, "+351912345678", It.IsAny<CancellationToken>()), Times.Once);
@@ -520,7 +527,7 @@ public class UserServiceTests
             _uowMock.Object,
             _imageServiceMock.Object,
             _geminiMock.Object,
-            _contactAccessMock.Object,
+            _contactAccessMock.Object, Mock.Of<ITrustScoreService>(),
             whatsAppCodeService: _whatsAppCodeServiceMock.Object,
             telegramMessagingPlatformService: null);
 

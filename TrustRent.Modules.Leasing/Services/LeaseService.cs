@@ -29,6 +29,7 @@ public class LeaseService : ILeaseService
     private readonly ICommunicationContentService _communicationContentService;
     private readonly IEmailService _emailService;
     private readonly IBackgroundJobClient _backgroundJobs;
+    private readonly TrustRent.Modules.Leasing.Storage.IDeliveryGate? _delivery;
     private readonly IConfiguration? _configuration;
     private readonly IIneCoefficientService _ineCoefficientService;
 
@@ -43,8 +44,10 @@ public class LeaseService : ILeaseService
         IBackgroundJobClient backgroundJobs,
         IConfiguration? configuration = null,
         IIneCoefficientService? ineCoefficientService = null,
-        ILogger<LeaseService>? logger = null)
+        ILogger<LeaseService>? logger = null,
+        TrustRent.Modules.Leasing.Storage.IDeliveryGate? delivery = null)
     {
+        _delivery = delivery;
         _managementLogger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<LeaseService>.Instance;
         _context = context;
         _catalogAccess = catalogAccess;
@@ -68,6 +71,8 @@ public class LeaseService : ILeaseService
         if (userId != appContext.TenantId && userId != appContext.LandlordId)
             throw new UnauthorizedAccessException("Apenas o proprietário ou o inquilino podem iniciar o procedimento de arrendamento.");
 
+        await _userService.RequireMarketplaceAsync(appContext.LandlordId, appContext.TenantId, appContext.CoTenantUserId,
+            appContext.GuarantorUserId);
         var isOpenEnded = dto.IsOpenEnded
             || appContext.LeaseRegime == LeaseRegime.OpenEnded;
 
@@ -91,6 +96,9 @@ public class LeaseService : ILeaseService
             ? 0
             : LeaseValidator.NormalizeFixedTermDurationMonths(appContext.DurationMonths);
 
+        if (appContext.AuthorityPending || appContext.AuthorityRevision != null && effectiveDurationMonths is < 1 or > 72)
+            throw new InvalidOperationException("Faltam autorizações para este prazo de arrendamento.");
+
         if (appContext.AdvanceRentMonths is < 0 or > 2
             || (!isOpenEnded && appContext.AdvanceRentMonths >= effectiveDurationMonths))
             throw new ArgumentException("As rendas antecipadas não podem exceder dois meses nem incluir o primeiro mês já pago.");
@@ -104,6 +112,10 @@ public class LeaseService : ILeaseService
         var lease = new Lease
         {
             HandoverDays = allocation.HandoverDays,
+            LandlordActivationMode = allocation.LandlordActivationMode,
+            LandlordCreditDays = allocation.LandlordCreditDays,
+            ActivationMode = allocation.ActivationMode,
+            CreditDays = allocation.CreditDays,
             AdvanceAtStart = isOpenEnded || (appContext.LeaseRegime == LeaseRegime.NonPermanentHousing
                 ? allocation.TemporaryAtStart : allocation.PermanentAtStart),
             RequiresServiceActivation = true,
@@ -125,6 +137,7 @@ public class LeaseService : ILeaseService
             LeaseRegime = isOpenEnded ? Shared.Models.LeaseRegime.OpenEnded : appContext.LeaseRegime,
             HousingPurpose = appContext.LeaseRegime,
             TemporaryPurpose = appContext.LeaseRegime == LeaseRegime.NonPermanentHousing ? appContext.NonPermanentReason : null,
+            AuthorityRevision = appContext.AuthorityRevision,
             RentDeclarationId = appContext.RentDeclarationId,
             ContractType = appContext.HasOfficialContract ? "Official" : "Informal",
             CondominiumFeesPaidBy = appContext.CondominiumFeesPaidBy,
@@ -180,8 +193,17 @@ public class LeaseService : ILeaseService
             Message = $"Procedimento de arrendamento iniciado. Data proposta: {dto.ProposedStartDate:dd/MM/yyyy}, Duração: {durationLabel}."
         });
 
+        // Two tabs may propose a date on the same accepted application at the same time.
+        await using var creation = _context.Database.IsNpgsql() && _context.Database.CurrentTransaction == null
+            ? await _context.Database.BeginTransactionAsync() : null;
+        if (_context.Database.IsNpgsql())
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(21202, {BitConverter.ToInt32(applicationId.ToByteArray())})");
+        if (await _context.Leases.AnyAsync(l => l.ApplicationId == applicationId && l.Status != LeaseStatus.Cancelled))
+            throw new InvalidOperationException("O processo de arrendamento já começou. Atualiza a candidatura.");
         _context.Leases.Add(lease);
         await _context.SaveChangesAsync();
+        if (creation != null) await creation.CommitAsync();
 
         // Update application status via cross-module access
         await _catalogAccess.UpdateApplicationStatusAsync(applicationId, (int)ApplicationStatus.LeaseStartDateProposed, userId,
@@ -287,7 +309,7 @@ public class LeaseService : ILeaseService
     {
         var lease = await _context.Leases.Include(l => l.History).Include(l => l.Signatures)
             .SingleAsync(l => l.Id == leaseId);
-        var free = ServicePricing.Activation(lease) == 0;
+        var free = ActivationLedger.Due(lease) == 0;
         if (!lease.RequiresServiceActivation || (free ? verifiedIntentId != null : string.IsNullOrEmpty(verifiedIntentId)) ||
             lease.ServiceIntentId != verifiedIntentId || lease.ServiceAcceptedAt == null ||
             lease.ServiceTermsVersion != ServicePricing.VersionFor(lease))
@@ -299,7 +321,9 @@ public class LeaseService : ILeaseService
             ?? throw new KeyNotFoundException("Candidatura não encontrada.");
         LeaseValidator.ValidateDeclaration(lease, application);
         lease.UpdatedAt = DateTime.UtcNow;
-        if (!free) lease.ServicePaidAt = lease.UpdatedAt;
+        await new ActivationLedger(_context).ApplyAsync(lease, lease.UpdatedAt.Value);
+        if (ServicePricing.Activation(lease) > 0) lease.ServicePaidAt = lease.UpdatedAt;
+        lease.BillingVersion = Guid.NewGuid();
         lease.History.Add(new LeaseHistory
         {
             LeaseId = lease.Id, ActorId = lease.LandlordId, Action = "ServiceActivated",
@@ -457,6 +481,10 @@ public class LeaseService : ILeaseService
 
         if (lease.TermAcceptances.Any(a => a.AcceptedDocumentHash != dto.AcceptedDocumentHash))
             throw new InvalidOperationException("As confirmações têm de corresponder à mesma versão.");
+        var firstConfirmation = _delivery != null && lease.TermAcceptances.Count == 0;
+        await using var deliveryTx = firstConfirmation && _context.Database.IsNpgsql() && _context.Database.CurrentTransaction == null
+            ? await _context.Database.BeginTransactionAsync() : null;
+        if (firstConfirmation) await _delivery!.RequireBeforeStartAsync(lease.ApplicationId, lease.Id);
         lease.BillingVersion = Guid.NewGuid();
 
         // Resolve role
@@ -489,6 +517,7 @@ public class LeaseService : ILeaseService
             await ActivateLeaseAsync(lease);
 
         await _context.SaveChangesAsync();
+        if (deliveryTx != null) await deliveryTx.CommitAsync();
 
         if (lease.Status != LeaseStatus.AwaitingPayment)
         {
@@ -585,10 +614,10 @@ public class LeaseService : ILeaseService
         if (!IsLeaseParty(lease, userId))
             throw new UnauthorizedAccessException("Sem permissão para aceder a este contrato.");
 
-        if (string.IsNullOrEmpty(lease.ContractFilePath) || !File.Exists(lease.ContractFilePath))
+        if (string.IsNullOrEmpty(lease.ContractFilePath))
             throw new InvalidOperationException("O contrato ainda não foi gerado.");
 
-        var bytes = await _contractGenerationService.GetContractBytesAsync(lease.ContractFilePath);
+        var bytes = await _contractGenerationService.GetContractBytesAsync(lease.Id, lease.ContractFilePath);
         var latest = lease.Signatures.Where(s => s.Signed && s.SignedFilePath != null)
             .OrderByDescending(s => s.SequenceOrder).FirstOrDefault();
         if (latest != null && latest.SignedFilePath != lease.ContractFilePath)
@@ -686,6 +715,12 @@ public class LeaseService : ILeaseService
         using var activity = Telemetry.Source.StartActivity("LeaseStateTransition");
         activity?.SetTag("lease.id", leaseId.ToString());
         activity?.SetTag("lease.new_status", "Cancelled");
+        // Use the same transaction lock as first Documenso issuance.
+        await using var tx = _context.Database.IsNpgsql() && _context.Database.CurrentTransaction == null
+            ? await _context.Database.BeginTransactionAsync() : null;
+        if (_context.Database.IsNpgsql())
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock({BitConverter.ToInt64(leaseId.ToByteArray())})");
         var lease = await _context.Leases
             .Include(l => l.History)
             .Include(l => l.TermAcceptances)
@@ -693,6 +728,12 @@ public class LeaseService : ILeaseService
             ?? throw new KeyNotFoundException("Arrendamento não encontrado.");
 
         LeaseValidator.ValidateCancel(lease, userId);
+        if (lease.ContractSignedAt != null || lease.Status == LeaseStatus.AwaitingPayment ||
+            (lease.TermAcceptances.Count > 0 && lease.TermAcceptances.Count >= lease.RequiredSignaturesCount))
+            throw new InvalidOperationException("O acordo já foi concluído. Contacta o apoio antes de avançar.");
+        if (lease.ExternalSigningRequestId != null && !await _context.Set<LeaseSignature>()
+            .AnyAsync(s => s.LeaseId == lease.Id && (s.VerificationError == "Expired" || s.VerificationError == "Rejected")))
+            throw new InvalidOperationException("Existe um pedido de assinatura em curso. Aguarda o encerramento ou contacta o apoio.");
         if (lease.Status == LeaseStatus.AwaitingServiceActivation && lease.ServiceIntentId != null)
         {
             // Invalidate any checkout already open in another tab before releasing the application.
@@ -704,6 +745,8 @@ public class LeaseService : ILeaseService
                 await intents.CancelAsync(intent.Id);
         }
 
+        await new ActivationLedger(_context).ReleaseAsync(lease, DateTime.UtcNow, userId);
+        lease.BillingVersion = Guid.NewGuid();
         lease.Status = LeaseStatus.Cancelled;
         lease.UpdatedAt = DateTime.UtcNow;
 
@@ -716,6 +759,7 @@ public class LeaseService : ILeaseService
         });
 
         await _context.SaveChangesAsync();
+        if (tx != null) await tx.CommitAsync();
 
         await _catalogAccess.UpdateApplicationStatusAsync(lease.ApplicationId, (int)ApplicationStatus.Rejected, userId,
             "Arrendamento Cancelado", dto.Reason);
@@ -723,6 +767,9 @@ public class LeaseService : ILeaseService
         var recipientId = userId == lease.LandlordId ? lease.TenantId : lease.LandlordId;
         await _notificationService.SendNotificationAsync(recipientId, "lease",
             "O procedimento de arrendamento foi cancelado.", lease.Id);
+        if (lease.ActivationMode != null && lease.ServicePaidAt.HasValue)
+            await _notificationService.SendNotificationAsync(lease.LandlordId, "application",
+                "Consulta o destino da taxa de ativação na candidatura cancelada.", lease.ApplicationId);
 
         return lease.ToDto();
     }

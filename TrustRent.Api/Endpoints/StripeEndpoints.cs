@@ -12,6 +12,7 @@ namespace TrustRent.Api.Endpoints;
 
 public static class StripeEndpoints
 {
+    public record CreditDecision(string? Action);
     public record ServiceConsent(string Version, bool Accepted, bool StartNow, string OfferHash,
         decimal? GuaranteeLimit = null, DateOnly? GuaranteeThrough = null);
 
@@ -186,6 +187,22 @@ public static class StripeEndpoints
 
         #region Payments
 
+        payments.MapPost("/activation-credits/{id:guid}", async (Guid id, CreditDecision decision, ClaimsPrincipal user,
+            IStripePaymentService service, HttpResponse response) =>
+        {
+            response.Headers.CacheControl = "private, no-store";
+            if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
+            if (decision.Action is not ("Credit" or "Refund")) return Results.BadRequest();
+            try
+            {
+                await service.DecideCreditAsync(id, actor, decision.Action == "Refund");
+                return Results.NoContent();
+            }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
+        }).RequireAuthorization();
+
         payments.MapGet("/lease/{leaseId:guid}/service", async (Guid leaseId, ClaimsPrincipal user,
             IStripePaymentService service, HttpResponse response) =>
         {
@@ -321,7 +338,7 @@ public static class StripeEndpoints
                 try
                 {
                     if (!dto.Confirmed) return Results.BadRequest("É necessária a autorização expressa do senhorio para devolver a caução.");
-                    var result = await paymentService.RefundDepositAsync(leaseId, dto.Amount, userId);
+                    var result = await paymentService.RefundDepositAsync(leaseId, dto.Amount, userId, dto.Version, dto.RetryOf);
                     return Results.Ok(result);
                 }
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
@@ -351,7 +368,7 @@ public static class StripeEndpoints
                 try
                 {
                     var pdf = await paymentService.GenerateReceiptAsync(paymentId, userId);
-                    return Results.File(pdf, "application/pdf", $"recibo-{paymentId.ToString()[..8]}.pdf");
+                    return Results.File(pdf, "application/pdf", $"comprovativo-{paymentId.ToString()[..8]}.pdf");
                 }
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }
@@ -439,6 +456,9 @@ public static class StripeEndpoints
         }
 
         entry.PayloadSummary = StripePaymentEvents.Reference(stripeEvent.Data?.Object);
+        if (stripeEvent.Data?.Object is PaymentIntent && stripeEvent.Type == "payment_intent.succeeded"
+            && stripeEvent.Created > DateTime.UnixEpoch && stripeEvent.Created <= entry.CreatedAt)
+            entry.ProviderCreatedAt ??= stripeEvent.Created;
         entry.Status = "processing";
         entry.Error = null;
         try { await adminDb.SaveChangesAsync(); }
@@ -446,7 +466,8 @@ public static class StripeEndpoints
 
         try
         {
-            await StripePaymentEvents.DispatchAsync(entry.EventType, entry.PayloadSummary, paymentService, accountService);
+            await StripePaymentEvents.DispatchAsync(entry.EventType, entry.PayloadSummary, paymentService, accountService,
+                entry.ProviderCreatedAt, entry.CreatedAt);
             entry.Status = "processed";
             entry.ProcessedAt = DateTime.UtcNow;
         }
@@ -548,5 +569,5 @@ public static class StripeEndpoints
 
 // Request DTOs para os endpoints
 public record SavePaymentMethodRequest(string StripePaymentMethodId);
-public record RefundDepositRequest(decimal Amount, bool Confirmed = false);
+public record RefundDepositRequest(decimal Amount, bool Confirmed = false, Guid? Version = null, Guid? RetryOf = null);
 public record RefundMonthlyRentRequest(decimal Amount);

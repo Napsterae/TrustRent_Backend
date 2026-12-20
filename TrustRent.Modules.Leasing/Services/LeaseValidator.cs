@@ -202,6 +202,11 @@ public static class LeaseValidator
 
     public static void ValidateDeclaration(Lease lease, TrustRent.Shared.Contracts.Interfaces.ApplicationContext application)
     {
+        if (application.AuthorityPending || application.AuthorityRevision != lease.AuthorityRevision ||
+            lease.AuthorityRevision != null && (lease.DurationMonths != application.DurationMonths ||
+                lease.IsOpenEnded || lease.DurationMonths is < 1 or > 72 ||
+                lease.AdvanceRentMonths != application.AdvanceRentMonths || lease.Deposit != application.Deposit))
+            throw new InvalidOperationException("As autorizações dos titulares mudaram. Revê o acordo antes de avançar.");
         if (lease.RentDeclarationId == null || lease.RentDeclarationId != application.RentDeclarationId
             || lease.MonthlyRent != application.Price || application.HasOfficialContract != (lease.ContractType == "Official"))
             throw new ArgumentException("A declaração do senhorio mudou ou está em falta. Revê o anúncio e inicia um novo acordo.");
@@ -224,7 +229,7 @@ public static class LeaseValidator
             throw new InvalidOperationException("As confirmações têm de seguir a ordem dos intervenientes.");
     }
 
-    internal static Guid? NextConfirmation(Lease lease) =>
+    public static Guid? NextConfirmation(Lease lease) =>
         new Guid?[] { lease.LandlordId, lease.TenantId, lease.CoTenantId, lease.GuarantorUserId ?? lease.GuarantorRecordId }
             .FirstOrDefault(id => id.HasValue && !lease.TermAcceptances.Any(a => a.UserId == id));
 

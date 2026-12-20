@@ -17,6 +17,7 @@ public class AdminDbContext : DbContext
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<PlatformSetting> PlatformSettings => Set<PlatformSetting>();
     public DbSet<FeatureFlag> FeatureFlags => Set<FeatureFlag>();
+    public DbSet<ListingReportChallenge> ListingReportChallenges => Set<ListingReportChallenge>();
     public DbSet<SupportTicket> SupportTickets => Set<SupportTicket>();
     public DbSet<SupportTicketMessage> SupportTicketMessages => Set<SupportTicketMessage>();
     public DbSet<PaymentOperation> PaymentOperations => Set<PaymentOperation>();
@@ -126,6 +127,14 @@ public class AdminDbContext : DbContext
             b.HasKey(x => x.Key);
             b.Property(x => x.Key).HasMaxLength(120);
             b.Property(x => x.Description).HasMaxLength(500);
+        });
+
+        modelBuilder.Entity<ListingReportChallenge>(b =>
+        {
+            b.HasKey(x => x.MailboxIndex);
+            b.Property(x => x.Id).IsConcurrencyToken();
+            b.Property(x => x.Attempts).IsConcurrencyToken();
+            b.HasIndex(x => x.ExpiresAt);
         });
 
         modelBuilder.Entity<SupportTicket>(b =>

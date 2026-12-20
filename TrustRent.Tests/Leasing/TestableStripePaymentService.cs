@@ -45,9 +45,11 @@ public class TestableStripePaymentService : StripePaymentService
         IEmailService? emailService = null,
         TrustRent.Modules.Identity.Contracts.Interfaces.IUserService? userService = null,
         ICatalogAccessService? catalogAccess = null,
-        ILeaseService? leaseService = null)
+        ILeaseService? leaseService = null,
+        TrustRent.Modules.Leasing.Storage.IDeliveryGate? delivery = null)
         : base(db, leaseAccess, leaseActivation, stripeAccount, notification, config, logger,
-               backgroundJobs, commContent, emailService, userService, catalogAccess, leaseService)
+               backgroundJobs, commContent, emailService, userService, catalogAccess, leaseService, delivery,
+               Moq.Mock.Of<IActivationRefunds>(gateway => gateway.IsFundedAsync(Moq.It.IsAny<TrustRent.Modules.Leasing.Models.Lease>(), Moq.It.IsAny<int>()) == Task.FromResult(true)))
     {
     }
 
@@ -95,6 +97,7 @@ public class TestableStripePaymentService : StripePaymentService
         {
             Id = "pi_test_" + Guid.NewGuid().ToString("N")[..12],
             Amount = options.Amount ?? 0,
+            AmountReceived = options.Amount ?? 0,
             Currency = options.Currency,
             Status = "succeeded",
             ClientSecret = "pi_test_secret_" + Guid.NewGuid().ToString("N")[..12],

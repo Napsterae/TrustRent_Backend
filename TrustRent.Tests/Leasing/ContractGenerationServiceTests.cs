@@ -221,6 +221,83 @@ public class ContractGenerationServiceTests
         }
     }
 
+    [Fact]
+    public void ExtendedReceiptNeedsDistinctOrderedParticipantsAndEverySignature()
+    {
+        var now = DateTime.UtcNow;
+        var lease = new Lease
+        {
+            ContractType = "Official", SignatureProvider = "Documenso", RequiredSignaturesCount = 5,
+            LandlordId = Guid.NewGuid(), TenantId = Guid.NewGuid(), CoTenantId = Guid.NewGuid(),
+            ContractFilePath = "private", ContractSignedAt = now, ProviderSealCheckedAt = now,
+            ProviderSealSha256 = new string('a', 64)
+        };
+        void Add(Guid id, LeaseSignatoryRole role) => lease.Signatures.Add(new LeaseSignature
+        {
+            UserId = id, Role = role, SequenceOrder = lease.Signatures.Count + 1,
+            SignedFileHash = "expected", SignedFilePath = "private", SignedAt = now, Signed = true
+        });
+        Add(lease.LandlordId, LeaseSignatoryRole.Landlord);
+        Add(lease.TenantId, LeaseSignatoryRole.Tenant);
+        Add(lease.CoTenantId.Value, LeaseSignatoryRole.CoTenant);
+        Add(Guid.NewGuid(), LeaseSignatoryRole.CoLandlord);
+        Add(Guid.NewGuid(), LeaseSignatoryRole.ConsentingOwner);
+        Assert.True(SigningReceipt.IsCompleted(lease, "expected"));
+        var last = lease.Signatures.Last();
+        last.Signed = false;
+        Assert.False(SigningReceipt.IsCompleted(lease, "expected"));
+        last.Signed = true;
+        last.SequenceOrder = 4;
+        Assert.False(SigningReceipt.IsCompleted(lease, "expected"));
+        last.SequenceOrder = 5;
+        last.UserId = lease.LandlordId;
+        Assert.False(SigningReceipt.IsCompleted(lease, "expected"));
+    }
+
+    [Fact]
+    public async Task MoreThanFourParticipantsHaveOrderedFieldsAcrossPagesAndSeparateAssent()
+    {
+        var path = Directory.CreateTempSubdirectory("wk-owners-");
+        try
+        {
+            var service = new ContractGenerationService(new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Storage:ContractPath"] = path.FullName }).Build());
+            var start = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var lease = new Lease
+            {
+                Id = Guid.NewGuid(), StartDate = start, EndDate = start.AddYears(1), ContractType = "Official",
+                MonthlyRent = 900, DurationMonths = 12, HandoverDays = 14, AdvanceAtStart = true,
+                CoTenantId = Guid.NewGuid(), GuarantorRecordId = Guid.NewGuid(),
+                GuaranteeThrough = new DateOnly(2027, 12, 31), GuaranteeLimit = 1800
+            };
+            var file = await service.GenerateContractPdfAsync(lease, "Alice", "000000000", "Lisboa", "Bruno", "000000000", "Faro",
+                new ContractPropertyInfo
+                {
+                    CoTenant = new("Carla", "000000000", "Porto"),
+                    Guarantor = new("Diogo", null, "Coimbra"),
+                    Street = "Rua do Exemplo", DoorNumber = "12", PostalCode = "1000-001", Municipality = "Lisboa",
+                    Owners = Enumerable.Range(1, 6).Select(i => new OwnerParticipant(Guid.NewGuid(),
+                        "Titular de teste " + i, i.ToString("D9"), i == 1 ? null : "Braga", i == 1)).ToList()
+                });
+            var bytes = await File.ReadAllBytesAsync(file);
+            using var document = new iText.Kernel.Pdf.PdfDocument(new iText.Kernel.Pdf.PdfReader(new MemoryStream(bytes)));
+            var text = Regex.Replace(string.Join(" ", Enumerable.Range(1, document.GetNumberOfPages())
+                .Select(i => iText.Kernel.Pdf.Canvas.Parser.PdfTextExtractor.GetTextFromPage(document.GetPage(i)))), @"\s+", " ");
+            if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
+                File.WriteAllBytes(Path.Combine(render, "lease-extra-owners.pdf"), bytes);
+            Assert.Contains("assentimento escrito", text);
+            Assert.Contains("dos senhorios", text);
+            Assert.Contains("Intervenho como senhorio", text);
+            var fields = SignaturePlacement.Find(bytes, 10);
+            Assert.Equal(10, fields.Distinct().Count());
+            Assert.True(fields.Last().Page > fields.First().Page);
+            Assert.All(fields, area => Assert.True(area.Y + area.Height <= area.PageHeight));
+            Assert.Throws<InvalidOperationException>(() => SignaturePlacement.Find(bytes, 4));
+            Assert.Throws<InvalidOperationException>(() => SignaturePlacement.Find(bytes, 11));
+        }
+        finally { path.Delete(true); }
+    }
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(false, true)]

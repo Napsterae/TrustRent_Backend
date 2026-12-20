@@ -94,7 +94,9 @@ public enum LeaseSignatoryRole
     Landlord = 0,
     Tenant = 1,
     CoTenant = 2,
-    Guarantor = 3
+    Guarantor = 3,
+    CoLandlord = 4,
+    ConsentingOwner = 5
 }
 
 /// <summary>
@@ -123,5 +125,6 @@ public enum OwnershipVerificationStatus
 {
     Unverified = 0,
     Verified = 1,
-    Mismatch = 2
+    Mismatch = 2,
+    IdentityMatched = 3
 }

@@ -10,19 +10,36 @@ internal record SignaturePlacement(int Page, float X, float Y, float Width, floa
     internal static IReadOnlyList<SignaturePlacement> Find(byte[] pdf, int count)
     {
         using var doc = new PdfDocument(new PdfReader(new MemoryStream(pdf)));
-        var page = doc.GetLastPage();
-        var size = page.GetPageSize();
+        if (count < 1) throw new InvalidOperationException("É necessário um signatário.");
         string[] labels = ["PRIMEIRO", "SEGUNDO", "TERCEIRO", "QUARTO"];
-        var result = new List<SignaturePlacement>();
-        foreach (var label in labels.Take(count))
+        var primary = new Dictionary<int, SignaturePlacement>();
+        var owners = new Dictionary<int, SignaturePlacement>();
+        for (var number = doc.GetNumberOfPages(); number > 0; number--)
         {
-            var strategy = new RegexBasedLocationExtractionStrategy($@"O\s+{label}\s+OUTORGANTE");
+            var page = doc.GetPage(number);
+            var size = page.GetPageSize();
+            var strategy = new RegexBasedLocationExtractionStrategy(
+                count == 1 ? @"O\s*TITULAR\s*AUTORIZANTE" :
+                @"O\s+(?:(?:PRIMEIRO|SEGUNDO|TERCEIRO|QUARTO)\s+OUTORGANTE|TITULAR\s+\d+\s+DO\s+IMÓVEL)");
             new PdfCanvasProcessor(strategy).ProcessPageContent(page);
-            var anchor = strategy.GetResultantLocations().SingleOrDefault()?.GetRectangle()
-                ?? throw new InvalidOperationException("Falta a área de assinatura na última página da minuta.");
-            result.Add(new(doc.GetNumberOfPages(), anchor.GetLeft(), size.GetHeight() - anchor.GetTop() + 30,
-                216, 37, size.GetWidth(), size.GetHeight()));
+            foreach (var item in strategy.GetResultantLocations())
+            {
+                var text = System.Text.RegularExpressions.Regex.Split(item.GetText().Trim(), @"\s+");
+                var extra = count > 1 && text[1] == "TITULAR";
+                var position = count == 1 ? 1 : extra ? int.Parse(text[2]) : Array.IndexOf(labels, text[1]) + 1;
+                var anchor = item.GetRectangle();
+                var area = new SignaturePlacement(number, anchor.GetLeft(), size.GetHeight() - anchor.GetTop() + 30,
+                    216, 37, size.GetWidth(), size.GetHeight());
+                if (position <= 0 || !(extra ? owners : primary).TryAdd(position, area))
+                    throw new InvalidOperationException("Área de assinatura ambígua.");
+            }
+            // The original block stays together, followed only by optional owner signatures.
+            if (primary.Count > 0) break;
+            if (owners.Count == 0) throw new InvalidOperationException("Falta a área de assinatura na última página da minuta.");
         }
-        return result;
+        if (primary.Count < Math.Min(count, 2) || primary.Count + owners.Count != count ||
+            primary.Keys.Max() != primary.Count || owners.Count > 0 && owners.Keys.Max() != owners.Count)
+            throw new InvalidOperationException("O número de áreas de assinatura não corresponde aos intervenientes.");
+        return primary.OrderBy(p => p.Key).Concat(owners.OrderBy(p => p.Key)).Select(p => p.Value).ToList();
     }
 }

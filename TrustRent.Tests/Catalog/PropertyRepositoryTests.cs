@@ -17,6 +17,31 @@ public class PropertyRepositoryTests
         return new CatalogDbContext(options);
     }
 
+    [Fact]
+    public async Task SuspendedListingIsExcludedBeforePagingAndCountWithoutDeletingIt()
+    {
+        await using var catalog = CreateContext();
+        await using var users = new TrustRent.Modules.Identity.Contracts.Database.IdentityDbContext(
+            new DbContextOptionsBuilder<TrustRent.Modules.Identity.Contracts.Database.IdentityDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var hidden = CreateProperty("Paused", 900m, DateTime.UtcNow);
+        var visible = CreateProperty("Active", 850m, DateTime.UtcNow.AddDays(-1));
+        catalog.AddRange(hidden, visible);
+        await catalog.SaveChangesAsync();
+        var owner = new TrustRent.Modules.Identity.Models.User { Id = hidden.LandlordId, IsSuspended = true };
+        users.Add(owner);
+        await users.SaveChangesAsync();
+        using var unit = new CatalogUnitOfWork(catalog, users);
+        var repo = unit.Properties;
+        var found = await repo.SearchAsync(new PropertySearchQuery());
+        Assert.Equal(1, found.TotalCount);
+        Assert.Equal(visible.Id, Assert.Single(found.Items).Id);
+        Assert.True(hidden.IsPublic);
+        owner.IsSuspended = false;
+        await users.SaveChangesAsync();
+        Assert.Equal(2, (await repo.SearchAsync(new PropertySearchQuery())).TotalCount);
+    }
+
     private static Property CreateProperty(
         string title,
         decimal price,
@@ -71,7 +96,12 @@ public class PropertyRepositoryTests
         expired.EnergyCertificateExpiryDate = DateTime.UtcNow.Date.AddDays(-1);
         var missingClass = CreateProperty("Missing class", 900m, DateTime.UtcNow);
         missingClass.EnergyClass = " ";
-        context.Properties.AddRange(olderVisible, newestVisible, hidden, maintenance, blocked, rented, expired, missingClass);
+        var rejected = CreateProperty("Rejected", 770m, DateTime.UtcNow);
+        rejected.ModerationStatus = "rejected";
+        var flagged = CreateProperty("Flagged", 800m, DateTime.UtcNow);
+        flagged.ModerationStatus = "flagged";
+        context.Properties.AddRange(olderVisible, newestVisible, hidden, maintenance, blocked, rented,
+            expired, missingClass, rejected, flagged);
         await context.SaveChangesAsync();
 
         var repository = new PropertyRepository(context);

@@ -2,8 +2,10 @@ namespace TrustRent.Modules.Catalog.Contracts.DTOs;
 
 public class CreatePropertyDto
 {
+    public string? ReviewNote { get; set; }
     public string? AcceptedDeclarationVersion { get; set; }
     public string? DeclarationIp { get; set; }
+    public int AdditionalOwners { get; set; }
     public bool IsPublic { get; set; }
 
     public string Title { get; set; } = string.Empty;
@@ -37,6 +39,10 @@ public class CreatePropertyDto
     // Caderneta
     public string? MatrixArticle { get; set; }
     public string? PropertyFraction { get; set; }
+    public string? OwnershipReadSource { get; set; }
+    public int? OwnershipReadConfidence { get; set; }
+    public TrustRent.Shared.Models.OwnershipRequirement? PublicationRequirement { get; set; }
+    public IReadOnlyList<TrustRent.Shared.Models.DocumentExtraction.RegisteredHolder>? ExtractedHolders { get; set; }
     public string? CadernetaOwnerName { get; set; }
     public string? CadernetaOwnerNif { get; set; }
 

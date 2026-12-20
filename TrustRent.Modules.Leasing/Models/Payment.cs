@@ -22,10 +22,19 @@ public class Payment
     public string? DisputeStatus { get; set; }
     public decimal DisputedAmount { get; set; }
     public decimal DisputeDebits { get; set; }
+    public Guid? ExitOriginalId { get; set; }
+    public DateTime? FailedRefundVerifiedAt { get; set; }
     public bool RequiresReconciliation { get; set; }
 
     // Tipo de pagamento
     public PaymentType Type { get; set; }
+
+    // Immutable rent allocation. RentAmount is the expected current share, not the gross checkout.
+    public DateOnly? BillingMonth { get; set; }
+    public DateOnly? RentDueOn { get; set; }
+    public DateOnly? FirstAdvanceMonth { get; set; }
+    public int? AdvanceMonths { get; set; }
+    public decimal? AmountReceived { get; set; }
 
     // Valores (em euros)
     public decimal Amount { get; set; }          // Total cobrado ao inquilino
@@ -48,11 +57,15 @@ public class Payment
     // Retry tracking — 0 = initial attempt, 1-3 = retry attempts
     public int RetryAttempt { get; set; } = 0;
 
-    // Mora (Art. 1041.º CC): definido quando o período de tolerância (8 dias por defeito)
-    // expira sem pagamento. Mantido pelo DailyMaintenanceJob.
+    // Legacy marker only. A failed attempt cannot establish personal lateness.
     public DateTime? MarkedLateAt { get; set; }
 
-    // Datas
+    // The attempt start (or verified charge creation) is distinct from callback delivery.
+    public DateTime? InitiatedAt { get; set; }
+    public DateTime? ProviderConfirmedAt { get; set; }
+    public DateTime? WebhookReceivedAt { get; set; }
+
+    // First local success recording for rent. Never use callback latency to infer lateness.
     public DateTime? PaidAt { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
@@ -63,7 +76,8 @@ public enum PaymentType
     InitialPayment,    // Pagamento inicial (renda + antecipada + caução)
     MonthlyRent,       // Renda mensal recorrente
     DepositRefund,     // Reembolso de caução
-    MonthlyRentRefund  // Reembolso de renda mensal
+    MonthlyRentRefund, // Reembolso de renda mensal
+    MutualExitRefund
 }
 
 public enum PaymentStatus

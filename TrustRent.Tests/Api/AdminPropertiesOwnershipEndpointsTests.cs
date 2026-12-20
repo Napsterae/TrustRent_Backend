@@ -29,7 +29,7 @@ using TrustRent.Shared.Models;
 
 namespace TrustRent.Tests.Api;
 
-public class AdminPropertiesOwnershipEndpointsTests
+public partial class AdminPropertiesOwnershipEndpointsTests
 {
     [Fact]
     public async Task Moderate_FlaggedListingRequiresMatchingReferenceAndReason()
@@ -37,9 +37,9 @@ public class AdminPropertiesOwnershipEndpointsTests
         await using var harness = await AdminPropertyHarness.CreateAsync();
         var property = new Property
         {
-            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A",
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A", IsUnderMaintenance = false,
             EnergyCertificateNumber = "123", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
-            UsageLicensePre1951Exempt = true, ModerationStatus = "flagged"
+            UsageLicensePre1951Exempt = true, ModerationStatus = "flagged", ReviewRequestedAt = DateTime.UtcNow
         };
         var evidence = TrustRent.Modules.Catalog.Services.DeclarationEvidence.Capture(property, null);
         property.RentDeclarationId = evidence.Id;
@@ -66,12 +66,63 @@ public class AdminPropertiesOwnershipEndpointsTests
     }
 
     [Fact]
+    public async Task HumanRejection_RequiresAnExplicitCurrentReviewBeforeApproval()
+    {
+        await using var harness = await AdminPropertyHarness.CreateAsync();
+        var db = harness.CatalogDb;
+        var property = new Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A", IsUnderMaintenance = false,
+            EnergyCertificateNumber = "123", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
+            UsageLicensePre1951Exempt = true, IsPublic = true
+        };
+        var evidence = TrustRent.Modules.Catalog.Services.DeclarationEvidence.Capture(property, null);
+        property.RentDeclarationId = evidence.Id;
+        db.RentDeclarations.Add(evidence);
+        db.Properties.Add(property);
+        await db.SaveChangesAsync();
+
+        async Task<HttpStatusCode> Decide(string status, Guid? moderationVersion, string? rejectionNotice = null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/properties/{property.Id}/moderate")
+            {
+                Content = JsonContent.Create(new { status, moderationVersion, declarationId = evidence.Id,
+                    reason = "Revisão pela equipa", rejectionNotice })
+            };
+            request.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            request.Headers.Add(TestAuthHandler.UserIdHeader, Guid.NewGuid().ToString());
+            using var response = await harness.Client.SendAsync(request);
+            return response.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, await Decide("rejected", null));
+        Assert.Equal(HttpStatusCode.NoContent, await Decide("rejected", null, "Corrige a descrição."));
+        await db.Entry(property).ReloadAsync();
+        var rejected = property.ModerationVersion;
+        Assert.False(property.IsPublic);
+        Assert.Equal("Corrige a descrição.", property.RejectionNotice);
+        Assert.Equal(HttpStatusCode.Conflict, await Decide("pending", rejected));
+        Assert.Equal(HttpStatusCode.Conflict, await Decide("approved", rejected));
+        property.ReviewRequestedAt = DateTime.UtcNow;
+        property.ReviewNote = "Já corrigi.";
+        property.ModerationVersion = Guid.NewGuid();
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Conflict, await Decide("approved", rejected));
+        Assert.Equal(HttpStatusCode.NoContent, await Decide("approved", property.ModerationVersion));
+        await db.Entry(property).ReloadAsync();
+        Assert.True(property.IsPublic);
+        Assert.Null(property.ReviewNote);
+        Assert.Null(property.ReviewRequestedAt);
+        Assert.Null(property.RejectionNotice);
+    }
+
+    [Fact]
     public async Task Moderate_RequiresCurrentDeclarationEvenWhenDocumentsAreValid()
     {
         await using var harness = await AdminPropertyHarness.CreateAsync();
         var property = new Property
         {
-            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A",
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A", IsUnderMaintenance = false,
             EnergyCertificateNumber = "123", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
             UsageLicensePre1951Exempt = true
         };
@@ -87,6 +138,38 @@ public class AdminPropertiesOwnershipEndpointsTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("declaração", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
         Assert.False((await harness.CatalogDb.Properties.AsNoTracking().SingleAsync()).IsPublic);
+    }
+
+    [Fact]
+    public async Task CorrectionRequiresJustificationAndRetiresPreviousEvidence()
+    {
+        await using var harness = await AdminPropertyHarness.CreateAsync();
+        var property = new Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), AdditionalOwners = 2,
+            ExtractedHolderCount = 3, AuthorityComplete = true, RentDeclarationId = Guid.NewGuid(),
+            AuthorityRevision = Guid.NewGuid(), ExpectedHolderIndexes = "old"
+        };
+        harness.CatalogDb.Properties.Add(property);
+        await harness.CatalogDb.SaveChangesAsync();
+        async Task<HttpStatusCode> Correct(string reason)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/properties/{property.Id}/verify-ownership")
+            {
+                Content = JsonContent.Create(new { additionalOwners = 1, reason })
+            };
+            request.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            request.Headers.Add(TestAuthHandler.UserIdHeader, Guid.NewGuid().ToString());
+            return (await harness.Client.SendAsync(request)).StatusCode;
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, await Correct(""));
+        Assert.Equal(HttpStatusCode.OK, await Correct("Certidão atualizada"));
+        var result = await harness.CatalogDb.Properties.AsNoTracking().SingleAsync();
+        Assert.Equal(1, result.AdditionalOwners);
+        Assert.Null(result.ExpectedHolderIndexes);
+        Assert.Null(result.RentDeclarationId);
+        Assert.False(result.AuthorityComplete);
+        Assert.NotEqual(property.AuthorityRevision, result.AuthorityRevision);
     }
 
     [Fact]
@@ -239,6 +322,8 @@ public class AdminPropertiesOwnershipEndpointsTests
             AdminDb = scope.ServiceProvider.GetRequiredService<AdminDbContext>();
         }
 
+        public Mock<TrustRent.Shared.Contracts.Interfaces.IEmailService> Mail =>
+            Mock.Get(_scope.ServiceProvider.GetRequiredService<TrustRent.Shared.Contracts.Interfaces.IEmailService>());
         public HttpClient Client { get; }
         public CatalogDbContext CatalogDb { get; }
         public IdentityDbContext IdentityDb { get; }
@@ -253,11 +338,17 @@ public class AdminPropertiesOwnershipEndpointsTests
             builder.WebHost.UseTestServer();
 
             var dbSuffix = Guid.NewGuid().ToString();
+            builder.Services.AddDbContext<TrustRent.Modules.Leasing.Contracts.Database.LeasingDbContext>(
+                o => o.UseInMemoryDatabase($"leasing-{dbSuffix}"));
+            builder.Services.AddSingleton(Moq.Mock.Of<TrustRent.Modules.Leasing.Contracts.Interfaces.IStripeAccountService>());
             builder.Services.AddDbContext<CatalogDbContext>(o => o.UseInMemoryDatabase($"catalog-{dbSuffix}"));
             builder.Services.AddDbContext<IdentityDbContext>(o => o.UseInMemoryDatabase($"identity-{dbSuffix}"));
             builder.Services.AddDbContext<AdminDbContext>(o => o.UseInMemoryDatabase($"admin-{dbSuffix}"));
             builder.Services.AddScoped<IAuditLogService, AuditLogService>();
+            builder.Services.AddSingleton(Mock.Of<TrustRent.Shared.Contracts.Interfaces.IEmailService>());
             var permissions = new Mock<IPermissionService>();
+            permissions.Setup(p => p.HasPermissionAsync(It.IsAny<Guid>(), PermissionCodes.PropertiesReject, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+            permissions.Setup(p => p.HasPermissionAsync(It.IsAny<Guid>(), PermissionCodes.PropertiesEdit, It.IsAny<CancellationToken>())).ReturnsAsync(true);
             permissions.Setup(p => p.HasPermissionAsync(It.IsAny<Guid>(), PermissionCodes.PropertiesApprove, It.IsAny<CancellationToken>())).ReturnsAsync(true);
             builder.Services.AddSingleton(permissions.Object);
 
@@ -267,6 +358,7 @@ public class AdminPropertiesOwnershipEndpointsTests
                     options.DefaultAuthenticateScheme = AdminModuleExtensions.AuthScheme;
                     options.DefaultChallengeScheme = AdminModuleExtensions.AuthScheme;
                 })
+                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Bearer", _ => { })
                 .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(AdminModuleExtensions.AuthScheme, _ => { });
 
             builder.Services.AddAuthorization(options =>
@@ -293,6 +385,8 @@ public class AdminPropertiesOwnershipEndpointsTests
             app.UseAuthentication();
             app.UseAuthorization();
             app.MapAdminPropertiesEndpoints();
+            app.MapListingReports();
+            app.MapSupportTicketsEndpoints();
             await app.StartAsync();
 
             var scope = app.Services.CreateScope();

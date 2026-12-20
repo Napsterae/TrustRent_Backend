@@ -113,11 +113,16 @@ public class StripePaymentServiceTests
         db.Add(lease);
         await db.SaveChangesAsync();
         var catalog = new Mock<ICatalogAccessService>();
-        catalog.Setup(x => x.GetApplicationContextAsync(lease.ApplicationId)).ReturnsAsync(new ApplicationContext
+        var selection = new ApplicationContext
         {
+            Id = lease.ApplicationId, PropertyId = lease.PropertyId, TenantId = lease.TenantId,
+            LandlordId = lease.LandlordId, ReservedTenantId = lease.TenantId,
+            Status = (int)TrustRent.Shared.Models.ApplicationStatus.LeaseStartDateConfirmed,
             RentDeclarationId = lease.RentDeclarationId, Price = lease.MonthlyRent, HasOfficialContract = false,
             EnergyClass = "B", EnergyCertificateNumber = "SCE-123456", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1)
-        });
+        };
+        catalog.Setup(x => x.GetApplicationContextAsync(lease.ApplicationId)).ReturnsAsync(selection);
+        var delivery = new Mock<TrustRent.Modules.Leasing.Storage.IDeliveryGate>();
         var activation = new Mock<ILeaseService>();
         var email = new Mock<IEmailService>();
         var users = new Mock<TrustRent.Modules.Identity.Contracts.Interfaces.IUserService>();
@@ -126,7 +131,7 @@ public class StripePaymentServiceTests
         var service = new TestableStripePaymentService(db, _leaseAccessMock.Object, _leaseActivationMock.Object,
             _stripeAccountMock.Object, _notificationMock.Object, new ConfigurationBuilder().Build(),
             Mock.Of<ILogger<StripePaymentService>>(), _backgroundJobMock.Object, emailService: email.Object,
-            userService: users.Object, catalogAccess: catalog.Object, leaseService: activation.Object);
+            userService: users.Object, catalogAccess: catalog.Object, leaseService: activation.Object, delivery: delivery.Object);
         var offer = await service.GetServicePricingAsync(lease.Id, lease.LandlordId);
         var hash = offer.OfferHash!;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -154,6 +159,27 @@ public class StripePaymentServiceTests
         Assert.Equal(0, calls);
         _stripeAccountMock.Setup(x => x.GetAccountForPropertyAsync(lease.PropertyId)).ReturnsAsync(
             new StripeAccountDto(Guid.NewGuid(), lease.LandlordId, lease.PropertyId, "acct_test", true, true, true, true, DateTime.UtcNow));
+        Task Begin() => service.BeginActivationAsync(lease.Id, lease.LandlordId, offer.Version, hash);
+        selection.ReservedTenantId = Guid.NewGuid();
+        await Assert.ThrowsAsync<InvalidOperationException>(Begin);
+        selection.ReservedTenantId = lease.TenantId;
+        selection.Status = (int)TrustRent.Shared.Models.ApplicationStatus.Rejected;
+        await Assert.ThrowsAsync<InvalidOperationException>(Begin);
+        selection.Status = (int)TrustRent.Shared.Models.ApplicationStatus.LeaseStartDateConfirmed;
+        var competing = new Lease { Id = Guid.NewGuid(), PropertyId = lease.PropertyId,
+            ApplicationId = Guid.NewGuid(), Status = TrustRent.Shared.Models.LeaseStatus.AwaitingServiceActivation };
+        db.Leases.Add(competing);
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(Begin);
+        competing.Status = TrustRent.Shared.Models.LeaseStatus.Cancelled;
+        await db.SaveChangesAsync();
+        delivery.Setup(x => x.RequireBeforeActivationAsync(lease.ApplicationId, lease.Id, default))
+            .ThrowsAsync(new InvalidOperationException("Receipt missing"));
+        Assert.Equal("Receipt missing", (await Assert.ThrowsAsync<InvalidOperationException>(Begin)).Message);
+        Assert.Null(lease.ServiceAcceptedAt);
+        Assert.Empty(db.ManagementDocuments);
+        Assert.Equal(0, calls);
+        delivery.Setup(x => x.RequireBeforeActivationAsync(lease.ApplicationId, lease.Id, default)).Returns(Task.CompletedTask);
         if (amount == 0)
         {
             email.SetupSequence(e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
@@ -176,6 +202,10 @@ public class StripePaymentServiceTests
         }
         for (var i = 0; i < 2; i++)
             await service.BeginActivationAsync(lease.Id, lease.LandlordId, ServicePricing.VersionFor(lease), hash);
+        Assert.Equal(1, calls);
+        delivery.Setup(x => x.RequireBeforeActivationAsync(lease.ApplicationId, lease.Id, default))
+            .ThrowsAsync(new InvalidOperationException("Replaced"));
+        Assert.Equal("Replaced", (await Assert.ThrowsAsync<InvalidOperationException>(Begin)).Message);
         Assert.Equal(1, calls);
         Assert.NotNull(lease.ServiceAcceptedAt);
         var pricing = await service.GetServicePricingAsync(lease.Id, lease.LandlordId);
@@ -230,7 +260,8 @@ public class StripePaymentServiceTests
         Payment Entry(int index, PaymentStatus status) => new()
         {
             LeaseId = lease.Id, TenantId = lease.TenantId, StripePaymentIntentId = $"pi_credit_{index}",
-            Type = PaymentType.MonthlyRent, ActivationDiscount = 5, CreatedAt = month.AddMonths(index), Status = status
+            Type = PaymentType.MonthlyRent, BillingMonth = DateOnly.FromDateTime(month.AddMonths(index)),
+            ActivationDiscount = 5, CreatedAt = month.AddMonths(index), Status = status
         };
         var initial = Entry(-1, PaymentStatus.Succeeded);
         initial.Type = PaymentType.InitialPayment;
@@ -297,7 +328,8 @@ public class StripePaymentServiceTests
             Assert.Equal(80000L, options.Amount);
             Assert.Equal(activated ? 2500L : 3000L, options.ApplicationFeeAmount);
             Assert.EndsWith("_voluntary", key.IdempotencyKey);
-            return Task.FromResult(new PaymentIntent { Id = "pi_voluntary", Status = "processing" });
+            return Task.FromResult(new PaymentIntent { Id = "pi_voluntary", Status = "processing",
+                Currency = options.Currency, Amount = options.Amount!.Value, Metadata = options.Metadata });
         });
 
         Assert.Null(await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, due));
@@ -498,6 +530,13 @@ public class StripePaymentServiceTests
             })
             .Build();
 
+        context.Leases.Add(new Lease
+        {
+            Id = leaseId, TenantId = tenantId, LandlordId = landlordId,
+            StartDate = new DateTime(2026, 1, 31, 0, 0, 0, DateTimeKind.Utc),
+            DurationMonths = 12, AdvanceAtStart = true, AdvanceRentMonths = 1
+        });
+        await context.SaveChangesAsync();
         PaymentIntentCreateOptions? captured = null;
         var service = new TestableStripePaymentService(
             context,
@@ -524,6 +563,11 @@ public class StripePaymentServiceTests
 
         var result = await service.CreateInitialPaymentAsync(leaseId, tenantId, paymentMethodId: null);
 
+        var stored = Assert.Single(context.Payments);
+        Assert.Equal(new DateOnly(2026, 1, 1), stored.BillingMonth);
+        Assert.Equal(new DateOnly(2026, 1, 31), stored.RentDueOn);
+        Assert.Equal(new DateOnly(2026, 2, 1), stored.FirstAdvanceMonth);
+        Assert.Equal(1, stored.AdvanceMonths);
         Assert.NotNull(captured);
         // Regression: the hardcoded list ("card","mbway","multibanco","revolut_pay") was
         // serialized by Stripe.net as indexed params, and Stripe rejects "mbway" in that form
@@ -631,6 +675,27 @@ public class StripePaymentServiceTests
             () => service.GetPaymentByIdAsync(payment.Id, Guid.NewGuid()));
 
         context.Dispose();
+    }
+
+    [Fact]
+    public async Task SplitLease_ListKeepsPaymentAttemptsPrivateToPayerAndLandlord()
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var lease = new Lease { Id = Guid.NewGuid(), TenantId = Guid.NewGuid(), CoTenantId = Guid.NewGuid(),
+            LandlordId = Guid.NewGuid(), TenantSharePercentage = 50m };
+        _leaseAccessMock.Setup(l => l.GetLeaseAccessContextAsync(lease.Id)).ReturnsAsync(new LeaseAccessContext
+            { LeaseId = lease.Id, TenantId = lease.TenantId, LandlordId = lease.LandlordId });
+        var paid = new Payment { Id = Guid.NewGuid(), TenantId = lease.TenantId, LeaseId = lease.Id,
+            LandlordId = lease.LandlordId, Type = PaymentType.MonthlyRent, Status = PaymentStatus.Succeeded };
+        var failed = new Payment { Id = Guid.NewGuid(), TenantId = lease.CoTenantId.Value, LeaseId = lease.Id,
+            LandlordId = lease.LandlordId, Type = PaymentType.MonthlyRent, Status = PaymentStatus.Failed };
+        db.AddRange(lease, paid, failed);
+        await db.SaveChangesAsync();
+        Assert.Equal(paid.Id, Assert.Single(await service.GetPaymentsByLeaseAsync(lease.Id, paid.TenantId)).Id);
+        Assert.Equal(failed.Id, Assert.Single(await service.GetPaymentsByLeaseAsync(lease.Id, failed.TenantId)).Id);
+        Assert.Equal(2, (await service.GetPaymentsByLeaseAsync(lease.Id, lease.LandlordId)).Count());
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GetPaymentByIdAsync(failed.Id, paid.TenantId));
     }
 
     // --- GetPaymentsByLeaseAsync ---

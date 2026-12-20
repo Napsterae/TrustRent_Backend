@@ -42,13 +42,22 @@ public class ApplicationService : IApplicationService
         _logger = logger;
     }
 
+    // Serialize the last submission and final selection, including across API instances.
+    private Task LockSelectionAsync(Guid propertyId) =>
+        _context.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(21201, {BitConverter.ToInt32(propertyId.ToByteArray())})");
+
     public async Task<ApplicationDto> SubmitApplicationAsync(Guid propertyId, Guid tenantId, SubmitApplicationDto dto)
     {
+        await using var selection = _context.Database.IsNpgsql() && _context.Database.CurrentTransaction == null
+            ? await _context.Database.BeginTransactionAsync() : null;
+        if (_context.Database.IsNpgsql()) await LockSelectionAsync(propertyId);
         var property = await _context.Properties
             .Include(p => p.AcceptedPeriodicities)
             .FirstOrDefaultAsync(p => p.Id == propertyId);
         if (property == null) throw new Exception("Property not found");
 
+        await _userService.RequireMarketplaceAsync(tenantId, property.LandlordId);
         if (dto.DurationMonths < 0)
             throw new Exception("Indica uma duração válida para o contrato.");
 
@@ -75,7 +84,7 @@ public class ApplicationService : IApplicationService
         if (!NifValidator.IsValid(tenantNif))
             throw new Exception("NIF inválido: o dígito de controlo não corresponde. Verifica os 9 dígitos.");
 
-        if (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance
+        if (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || property.ModerationStatus is "flagged" or "rejected" || property.AdditionalOwners > 0 && !property.AuthorityComplete || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance
             || string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
             || !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date))
             throw new Exception("Este imóvel já não está disponível para novas candidaturas.");
@@ -118,7 +127,7 @@ public class ApplicationService : IApplicationService
             TenantId = tenantId,
             TenantNif = tenantNif,
             Message = dto.Message,
-            ShareProfile = true,
+            ShareProfile = false, // Reciprocal access requires separate application grants.
             WantsVisit = dto.WantsVisit,
             DurationMonths = effectiveDurationMonths,
             TenantProposedDates = JsonSerializer.Serialize(dto.SelectedDates),
@@ -139,6 +148,7 @@ public class ApplicationService : IApplicationService
 
         _context.Applications.Add(application);
         await _context.SaveChangesAsync();
+        if (selection != null) await selection.CommitAsync();
 
         // Preenche o NIF do perfil do inquilino quando ainda está vazio (best effort, após gravação durável).
         try
@@ -336,6 +346,15 @@ public class ApplicationService : IApplicationService
 
     public async Task<ApplicationDto> UpdateVisitStatusAsync(Guid applicationId, Guid userId, UpdateApplicationVisitDto dto)
     {
+        var selecting = dto.Action == "Accepted" && _context.Database.IsNpgsql();
+        await using var selection = selecting && _context.Database.CurrentTransaction == null
+            ? await _context.Database.BeginTransactionAsync() : null;
+        if (selecting)
+        {
+            var propertyId = await _context.Applications.Where(a => a.Id == applicationId)
+                .Select(a => a.PropertyId).SingleOrDefaultAsync();
+            await LockSelectionAsync(propertyId);
+        }
         var autoRejectedEmails = new List<(Application Application, string Message)>();
         var application = await _context.Applications
             .Include(a => a.Property)
@@ -357,6 +376,15 @@ public class ApplicationService : IApplicationService
 
         Guid recipientId = Guid.Empty;
         string notificationMsg = "";
+
+        if (!isLandlord && !isPrincipalTenant) throw new UnauthorizedAccessException();
+        if (dto.Action != "Reject")
+            await _userService.RequireMarketplaceAsync(property.LandlordId, application.TenantId, application.CoTenantUserId);
+        if (application.LeaseId.HasValue || application.Status is not
+            (ApplicationStatus.Pending or ApplicationStatus.VisitCounterProposed or ApplicationStatus.VisitAccepted or
+             ApplicationStatus.InterestConfirmed or ApplicationStatus.IncomeValidationRequested or
+             ApplicationStatus.GuarantorRequested or ApplicationStatus.GuarantorReview or ApplicationStatus.GuarantorRejected))
+            throw new InvalidOperationException("Esta candidatura já não está em fase de seleção. Atualiza a página.");
 
         switch (dto.Action)
         {
@@ -437,7 +465,7 @@ public class ApplicationService : IApplicationService
                     && application.GuarantorRequirementStatus != GuarantorRequirementStatus.Waived)
                     throw new InvalidOperationException("A candidatura requer um fiador aprovado ou dispensado antes de ser aprovada.");
 
-                if (!property.IsPublic || property.TenantId.HasValue || property.IsUnderMaintenance ||
+                if (!property.IsPublic || property.AdditionalOwners > 0 && !property.AuthorityComplete || property.TenantId.HasValue || property.IsUnderMaintenance ||
                     string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber) ||
                     !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date))
                     throw new InvalidOperationException("O imóvel deixou de estar disponível ou o certificado energético caducou.");
@@ -494,7 +522,12 @@ public class ApplicationService : IApplicationService
             property.IsPublic = false;
         }
 
-        await _context.SaveChangesAsync();
+        try { await _context.SaveChangesAsync(); }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new InvalidOperationException("A candidatura ou a disponibilidade do imóvel mudou. Atualiza a página.");
+        }
+        if (selection != null) await selection.CommitAsync();
 
         // Enviar notificação de mudança de estado (se aplicável)
         if (recipientId != Guid.Empty)

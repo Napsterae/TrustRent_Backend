@@ -2,6 +2,8 @@ using Stripe;
 
 namespace TrustRent.Modules.Leasing.Contracts.Interfaces;
 
+public sealed record StripeSuccessTiming(DateTime ConfirmedAt, DateTime ReceivedAt);
+
 public static class StripePaymentEvents
 {
     // Store the provider key needed for reconciliation, never payment credentials or raw payloads.
@@ -18,13 +20,17 @@ public static class StripePaymentEvents
     };
 
     public static async Task<bool> DispatchAsync(string type, string? id, IStripePaymentService payments,
-        IStripeAccountService accounts)
+        IStripeAccountService accounts, DateTime? providerCreatedAt = null, DateTime? receivedAt = null)
     {
         switch (type)
         {
             case "payment_intent.succeeded" or "payment_intent.payment_failed" or "payment_intent.processing"
                 or "payment_intent.canceled" or "payment_intent.requires_action":
-                await payments.ReconcileIntentAsync(Required(id));
+                StripeSuccessTiming? timing = type == "payment_intent.succeeded" &&
+                    providerCreatedAt is DateTime confirmed && receivedAt is DateTime received &&
+                    confirmed > DateTime.UnixEpoch && confirmed <= received
+                        ? new(confirmed, received) : null;
+                await payments.ReconcileIntentAsync(Required(id), timing);
                 return true;
             case "charge.refunded" or "charge.refund.updated" or "refund.created" or "refund.updated"
                 or "refund.failed" or "charge.dispute.created" or "charge.dispute.updated" or "charge.dispute.closed"

@@ -32,7 +32,9 @@ using TrustRent.Api.Jobs;
 using TrustRent.Modules.Identity.Seeds;
 using TrustRent.Modules.Catalog.Seeds;
 using TrustRent.Modules.Leasing.Contracts.Database;
+using TrustRent.Modules.Leasing.Storage;
 using TrustRent.Modules.Leasing.Seeds;
+using TrustScoreService = TrustRent.Modules.Leasing.Services.TrustScoreService;
 using TrustRent.Modules.Communications.Seeds;
 using TrustRent.Shared.Security;
 using TrustRent.Shared.Infrastructure;
@@ -65,6 +67,42 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
+    if (args.Any(arg => arg.StartsWith("--storage-", StringComparison.Ordinal)))
+    {
+        Environment.ExitCode = 1;
+        if (args.Length != 1) throw new ArgumentException("Run one storage operation at a time.");
+        var storageConfig = WebApplication.CreateBuilder().Configuration;
+        try
+        {
+            Environment.ExitCode = await TrustRent.Api.Services.StorageCommand.ExecuteAsync(args[0], storageConfig, CancellationToken.None);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Storage operation failed ({error.GetType().Name}). Check the deployment report.");
+        }
+        return;
+    }
+    if (args.Contains("--compare-trust-scores"))
+    {
+        if (args.Length != 1) throw new ArgumentException("Run the trust comparison separately.");
+        // Exit before startup, migrations, seeders, Hangfire or any other writer.
+        var settings = WebApplication.CreateBuilder().Configuration;
+        var connection = settings.GetConnectionString("PostgresConnection");
+        ValidatePostgresConnectionString(connection);
+        await using var db = new Npgsql.NpgsqlConnection(connection);
+        await db.OpenAsync();
+        await using var snapshot = await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+        await using var users = new IdentityDbContext(new DbContextOptionsBuilder<IdentityDbContext>()
+            .UseNpgsql(db).Options);
+        await using var reviews = new LeasingDbContext(new DbContextOptionsBuilder<LeasingDbContext>()
+            .UseNpgsql(db).Options);
+        await users.Database.UseTransactionAsync(snapshot);
+        await reviews.Database.UseTransactionAsync(snapshot);
+        await users.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY");
+        var comparison = await new TrustScoreService(users, reviews).CompareAsync();
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(comparison));
+        return;
+    }
     Log.Information("Starting WeKaza API");
     var builder = WebApplication.CreateBuilder(args);
     builder.Services.AddSerilog();
@@ -175,6 +213,10 @@ builder.Services.AddScoped<ILoginCodeService, LoginCodeService>();
 builder.Services.AddScoped<IWhatsAppCodeService, WhatsAppCodeService>();
 builder.Services.AddScoped<IPhoneLoginCodeService, PhoneLoginCodeService>();
 builder.Services.AddScoped<IUserService, UserService>();
+builder.Services.AddScoped<TrustScoreService>();
+builder.Services.AddScoped<TrustRent.Api.Services.TrustProfileService>();
+builder.Services.AddScoped<TrustRent.Api.Services.TrustExchangeService>();
+builder.Services.AddScoped<ITrustScoreService>(sp => sp.GetRequiredService<TrustScoreService>());
 builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.SectionName));
 builder.Services.AddSingleton<IModelStateStore, FileModelStateStore>();
 builder.Services.AddSingleton<IGeminiModelSelector, GeminiModelSelector>();
@@ -214,6 +256,7 @@ builder.Services.AddScoped<ILeasingAccessService, LeasingAccessService>();
 /* CATALOG*/
 builder.Services.AddScoped<IPropertyService, PropertyService>();
 builder.Services.AddScoped<IPropertyUploadJob, PropertyUploadJob>();
+builder.Services.AddScoped<TrustRent.Api.Services.OwnershipReceipts>();
 builder.Services.AddScoped<IDocumentExtractionService, DocumentExtractionService>();
 builder.Services.AddScoped<IPropertyRepository, PropertyRepository>();
 builder.Services.AddScoped<ICatalogUnitOfWork, CatalogUnitOfWork>();
@@ -228,6 +271,21 @@ builder.Services.AddScoped<ISystemAuditLogService, TrustRent.Modules.Admin.Servi
 
 /* LEASING */
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ILeaseService, TrustRent.Modules.Leasing.Services.LeaseService>();
+builder.Services.AddScoped<IDeliveryGate, TrustRent.Api.Services.ApplicationDeliveryGate>();
+builder.Services.AddScoped<TrustRent.Api.Services.IApplicationPdfScanner, TrustRent.Api.Services.ApplicationPdfScanner>();
+var documentProvider = builder.Configuration["Storage:Provider"] ?? "Local";
+if (documentProvider == "S3")
+{
+    builder.Services.AddSingleton<IPrivateObjects, S3PrivateObjects>();
+    builder.Services.AddSingleton<DocumentKeys>();
+    builder.Services.AddScoped<DocumentArchive>();
+    builder.Services.AddScoped<TemporaryFiles>();
+    builder.Services.AddScoped<StorageMaintenance>();
+    builder.Services.AddScoped<TrustRent.Api.Services.ApplicationDocuments>();
+}
+else if (documentProvider != "Local")
+    throw new InvalidOperationException("Storage:Provider must be S3 or Local.");
+
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IContractGenerationService, TrustRent.Modules.Leasing.Services.ContractGenerationService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.ISignedPdfVerificationService, TrustRent.Modules.Leasing.Services.SignedPdfVerificationService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Repositories.ILeasingUnitOfWork, TrustRent.Modules.Leasing.Repositories.LeasingUnitOfWork>();
@@ -241,6 +299,7 @@ builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.IMonthlyRentCollection
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IArrearsService, TrustRent.Modules.Leasing.Services.ArrearsService>();
 builder.Services.AddScoped<DataRetentionJob>();
 builder.Services.AddScoped<GuarantorTokenCleanupJob>();
+builder.Services.AddScoped<ListingReportCleanup>();
 builder.Services.AddScoped<TrustRent.Api.Jobs.KeyRotationJob>();
 
 /* ELECTRONIC SIGNATURE PROVIDER */
@@ -260,10 +319,16 @@ builder.Services.AddSingleton<TrustRent.Modules.Leasing.Contracts.Interfaces.ISi
 });
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.ISigningProviderService, TrustRent.Modules.Leasing.Services.SigningProviderService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.DocumentSigningPinService>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.MutualExitWorkflow>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.ExitSigning>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.OwnerSigning>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.IOwnerSigningEvents, OwnerSigningEvents>();
 
 /* STRIPE / PAYMENTS */
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IStripeAccountService, TrustRent.Modules.Leasing.Services.StripeAccountService>();
 builder.Services.AddScoped<TrustRent.Api.Services.ActivationRecoveryJob>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.ActivationRefundJob>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.IActivationRefunds, TrustRent.Modules.Leasing.Services.ActivationRefunds>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.ManagementEmailJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.SigningDeliveryJob>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IStripePaymentService, TrustRent.Modules.Leasing.Services.StripePaymentService>();
@@ -293,6 +358,14 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         
         options.Events = new JwtBearerEvents
         {
+            OnTokenValidated = async context =>
+            {
+                var claim = context.Principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+                var identity = context.HttpContext.RequestServices.GetRequiredService<IdentityDbContext>();
+                if (!Guid.TryParse(claim, out var userId) || !await identity.Users.AsNoTracking()
+                    .AnyAsync(u => u.Id == userId && u.AnonymizedAt == null, context.HttpContext.RequestAborted))
+                    context.Fail("Conta indisponível.");
+            },
             OnMessageReceived = context =>
             {
                 var path = context.HttpContext.Request.Path;
@@ -441,6 +514,10 @@ builder.Services.AddRateLimiter(options =>
             });
     });
 
+    options.AddPolicy("listing-reports", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(10), QueueLimit = 0 }));
+
     options.AddPolicy("verify-document", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
@@ -455,7 +532,10 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0
             }));
 
-    // Validação de rendimentos por IA: limita abusos por utilizador autenticado.
+    options.AddPolicy("application-documents", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "anon",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(10), QueueLimit = 0 }));
+    // Limit income extraction requests per authenticated user.
     options.AddPolicy("incomeValidation", httpContext =>
     {
         var userKey = httpContext.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
@@ -576,12 +656,16 @@ IpHashHelper.Initialize(builder.Configuration);
 // Without this, QuestPDF calls Environment.Exit(1) and kills the process silently.
 QuestPDF.Settings.License = QuestPDF.Infrastructure.LicenseType.Community;
 
+if (!migrateOnly && documentProvider == "Local")
+    RailwayStorage.RequireMountedDirectory(builder.Configuration);
+if (!migrateOnly && documentProvider == "S3")
+{
+    app.Services.GetRequiredService<DocumentKeys>().Check();
+    _ = app.Services.GetRequiredService<IPrivateObjects>();
+}
 startupLogger.LogInformation(
-    "Starting TrustRent API in {Environment}. MigrateOnly={MigrateOnly}. RailwayPort={RailwayPort}. StoragePath={StoragePath}",
-    app.Environment.EnvironmentName,
-    migrateOnly,
-    railwayPort ?? "not-set",
-    app.Configuration["Storage:ContractPath"] ?? "./storage/leases");
+    "Starting TrustRent API in {Environment}. MigrateOnly={MigrateOnly}. RailwayPort={RailwayPort}. Storage={Storage}",
+    app.Environment.EnvironmentName, migrateOnly, railwayPort ?? "not-set", documentProvider);
 
 app.UseForwardedHeaders();
 app.UseSerilogRequestLogging();
@@ -798,7 +882,10 @@ app.MapInfrastructureEndpoints();
 app.MapAuthEndpoints();
 app.MapStagingAccessEndpoints();
 app.MapAuthUserEndpoints();
+app.MapTrustProfiles();
+app.MapApplicationDocuments();
 app.MapPropertyEndpoints();
+app.MapOwnerMandates();
 app.MapApplicationEndpoints();
 app.MapCoTenantInviteEndpoints();
 app.MapGuarantorEndpoints();
@@ -815,6 +902,7 @@ app.MapAdminAuthEndpoints();
 app.MapAdminUsersEndpoints();
 app.MapAdminReferenceDataEndpoints();
 app.MapAdminSettingsEndpoints();
+app.MapAdminStorageEndpoints();
 app.MapAdminStagingAccessEndpoints();
 app.MapAdminAuditEndpoints();
 app.MapAdminUsersPublicEndpoints();
@@ -823,6 +911,7 @@ app.MapAdminLeasingEndpoints();
 app.MapAdminDac7Endpoints();
 app.MapAdminTicketsReviewsEndpoints();
 app.MapSupportTicketsEndpoints();
+app.MapListingReports();
 app.MapConsentEndpoints();
 app.MapAgentReportsEndpoints();
 app.MapAdminCommunicationsEndpoints();
@@ -843,12 +932,25 @@ if (migrateOnly)
 }
 
 // Register Hangfire recurring jobs
+if (documentProvider == "S3")
+{
+    var jobs = app.Services.GetRequiredService<IRecurringJobManager>();
+    jobs.AddOrUpdate<TrustRent.Api.Services.ApplicationDocuments>("storage-temporary",
+        job => job.SweepAsync(CancellationToken.None), "*/15 * * * *");
+    jobs.AddOrUpdate<StorageMaintenance>("storage-integrity",
+        job => job.ScheduledVerificationAsync(CancellationToken.None), "20 2 * * 0");
+}
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Api.Services.ActivationRecoveryJob>(
     "recover-management-activation", job => job.ExecuteAsync(), "*/5 * * * *");
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.ActivationRefundJob>(
+    "activation-credit-refunds", job => job.ExecuteAsync(), "*/5 * * * *");
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.ManagementEmailJob>(
     "management-receipts", job => job.RetryAsync(), Cron.Minutely());
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.SigningDeliveryJob>(
     "signing-deliveries", job => job.RetryAsync(), Cron.Minutely());
+
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustScoreService>(
+    "trust-score-expiry", job => job.RefreshExpiredAsync(null), Cron.Daily(0, 5));
 
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.IDailyMaintenanceJob>(
     "daily-maintenance",
@@ -859,6 +961,9 @@ app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<DataRetentio
     "data-retention-cleanup",
     job => job.RunCleanupAsync(),
     "0 3 * * *");  // Daily at 3 AM UTC
+
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<ListingReportCleanup>(
+    "listing-report-cleanup", job => job.RunAsync(), "*/15 * * * *");
 
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<GuarantorTokenCleanupJob>(
     "guarantor-token-cleanup",
@@ -874,6 +979,7 @@ app.Run();
 }
 catch (Exception ex)
 {
+    Environment.ExitCode = 1;
     Log.Fatal(ex, "Application terminated unexpectedly");
 }
 finally
@@ -931,7 +1037,7 @@ static async Task InitializeDatabasesAsync(WebApplication app)
     initLogger.LogInformation("Running demo seeders for environment {Environment}.", app.Environment.EnvironmentName);
     await IdentitySeeder.SeedAsync(identityDb);
     await CatalogSeeder.SeedAsync(catalogDb);
-    await LeasingSeeder.SeedAsync(leasingDb);
+    await LeasingSeeder.SeedAsync(leasingDb, scope.ServiceProvider.GetRequiredService<ITrustScoreService>());
     await CommunicationsSeeder.SeedAsync(communicationsDb);
     initLogger.LogInformation("Demo seeders completed successfully.");
 }

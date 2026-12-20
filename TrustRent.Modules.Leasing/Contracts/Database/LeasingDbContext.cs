@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Leasing.Models;
+using TrustRent.Modules.Leasing.Storage;
 
 namespace TrustRent.Modules.Leasing.Contracts.Database;
 
@@ -7,17 +8,23 @@ public class LeasingDbContext : DbContext
 {
     public LeasingDbContext(DbContextOptions<LeasingDbContext> options) : base(options) { }
 
+    public DbSet<DocumentDelivery> Deliveries => Set<DocumentDelivery>();
+    public DbSet<DocumentReceipt> DocumentReceipts => Set<DocumentReceipt>();
+    public DbSet<DocumentRecord> Documents => Set<DocumentRecord>();
     public DbSet<Ticket> Tickets { get; set; }
     public DbSet<TicketComment> TicketComments { get; set; }
     public DbSet<TicketAttachment> TicketAttachments { get; set; }
     public DbSet<Payment> Payments { get; set; }
     public DbSet<StripeAccount> StripeAccounts { get; set; }
     public DbSet<TenantPaymentMethod> TenantPaymentMethods { get; set; }
+    public DbSet<ActivationCredit> ActivationCredits => Set<ActivationCredit>();
     public DbSet<AdvanceRentPolicy> AdvanceRentPolicies => Set<AdvanceRentPolicy>();
     public DbSet<ManagementDocument> ManagementDocuments => Set<ManagementDocument>();
     public DbSet<Lease> Leases { get; set; }
     public DbSet<LeaseDispute> LeaseDisputes { get; set; }
     public DbSet<LeaseHistory> LeaseHistories { get; set; }
+    public DbSet<MutualExit> MutualExits => Set<MutualExit>();
+    public DbSet<DepositSettlement> DepositSettlements => Set<DepositSettlement>();
     public DbSet<Review> Reviews { get; set; }
     public DbSet<LeaseRenewalNotification> LeaseRenewalNotifications { get; set; }
     public DbSet<NoticeDelivery> NoticeDeliveries { get; set; }
@@ -31,7 +38,56 @@ public class LeasingDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("leasing");
+        modelBuilder.Entity<MutualExit>(b =>
+        {
+            b.HasIndex(x => x.EnvelopeId).IsUnique();
+            b.HasIndex(x => x.LeaseId).IsUnique().HasFilter("\"ClosedAt\" IS NULL");
+            b.HasOne<Lease>().WithMany().HasForeignKey(x => x.LeaseId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<Payment>().HasIndex(p => p.ExitOriginalId).IsUnique()
+            .HasFilter("\"FailedRefundVerifiedAt\" IS NULL");
+        modelBuilder.Entity<Lease>().Property(l => l.FinalRent).HasPrecision(12, 2);
+        modelBuilder.Entity<DepositSettlement>(b =>
+        {
+            b.HasIndex(x => x.LeaseId).IsUnique().HasFilter("\"SupersededAt\" IS NULL");
+            b.Property(x => x.Deductions).HasPrecision(12, 2);
+            b.Property(x => x.Opening).HasPrecision(12, 2);
+            b.Property(x => x.Inspection).HasMaxLength(2000);
+            b.HasOne<Lease>().WithMany().HasForeignKey(x => x.LeaseId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<Payment>().WithMany().HasForeignKey(x => x.PaymentId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<DocumentDelivery>(b =>
+        {
+            b.HasOne(d => d.File).WithOne().HasForeignKey<DocumentDelivery>(d => d.Id).OnDelete(DeleteBehavior.Restrict);
+            b.HasMany(d => d.Receipts).WithOne().HasForeignKey(r => r.DeliveryId);
+            b.Property(d => d.Purpose).HasConversion<string>().HasMaxLength(30);
+            b.Property(d => d.SupersededAt).IsConcurrencyToken();
+            b.Property(d => d.LockedAt).IsConcurrencyToken();
+            b.HasIndex(d => new { d.ApplicationId, d.Purpose }).IsUnique().HasFilter("\"SupersededAt\" IS NULL");
+        });
+        modelBuilder.Entity<DocumentRecord>(b =>
+        {
+            b.Property(d => d.State).HasConversion<string>().HasMaxLength(20);
+            b.Property(d => d.Purpose).HasConversion<string>().HasMaxLength(30);
+            b.Property(d => d.KeyId).HasMaxLength(48);
+            b.Property(d => d.Digest).HasMaxLength(64);
+            b.HasIndex(d => d.RelatedId);
+            b.Property(d => d.Audience).HasMaxLength(64);
+            b.HasIndex(d => new { d.ScopeId, d.Slot }).IsUnique();
+        });
+        modelBuilder.Entity<ActivationCredit>(b =>
+        {
+            b.Property(c => c.State).HasConversion<string>().HasMaxLength(30);
+            b.HasOne<Lease>().WithMany().HasForeignKey(c => c.SourceLeaseId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<Lease>().WithMany().HasForeignKey(c => c.LeaseId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<Lease>().WithMany().HasForeignKey(c => c.ReservedFor).OnDelete(DeleteBehavior.Restrict);
+        });
         modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.Id).ValueGeneratedNever();
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.MutualExitMode).HasMaxLength(20).HasDefaultValue("Prorate");
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.PermanentOwnershipStage).HasMaxLength(16).HasDefaultValue("Optional");
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.TemporaryOwnershipStage).HasMaxLength(16).HasDefaultValue("Optional");
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.OwnershipEvidence).HasMaxLength(16).HasDefaultValue("Either");
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.OwnershipValidityDays).HasDefaultValue(180);
         modelBuilder.Entity<AdvanceRentPolicy>().HasData(new AdvanceRentPolicy());
 
         modelBuilder.Entity<ManagementDocument>(b =>
@@ -153,6 +209,8 @@ public class LeasingDbContext : DbContext
             builder.Property(p => p.PlatformFee).HasPrecision(18, 2);
             builder.Property(p => p.LandlordAmount).HasPrecision(18, 2);
             builder.Property(p => p.RentAmount).HasPrecision(18, 2);
+            builder.Property(p => p.AmountReceived).HasPrecision(18, 2);
+            builder.HasIndex(p => new { p.LeaseId, p.TenantId, p.BillingMonth });
             builder.Property(p => p.DepositAmount).HasPrecision(18, 2);
             builder.Property(p => p.AdvanceRentAmount).HasPrecision(18, 2);
             builder.Property(p => p.FailureReason).HasMaxLength(500);
@@ -190,6 +248,10 @@ public class LeasingDbContext : DbContext
         modelBuilder.Entity<Lease>(builder =>
         {
             builder.HasKey(l => l.Id);
+            // The legacy column recorded document submissions, never direct AT verification.
+            builder.Property(l => l.TaxDocumentSubmitted).HasColumnName("IsRegisteredWithTaxAuthority").IsConcurrencyToken();
+            builder.Property(l => l.TaxDeclaredAt).IsConcurrencyToken();
+            builder.Property(l => l.InitialMonthlyRent).HasPrecision(12, 2);
 
             builder.HasMany(l => l.History)
                    .WithOne(h => h.Lease)
@@ -227,6 +289,13 @@ public class LeasingDbContext : DbContext
             builder.Property(h => h.Action).IsRequired().HasMaxLength(100);
         });
 
+        modelBuilder.Entity<ReviewAction>(builder =>
+        {
+            builder.HasKey(a => new { a.ReviewId, a.Sequence });
+            builder.Property(a => a.Kind).HasMaxLength(24);
+            builder.Property(a => a.Text).HasMaxLength(1000);
+        });
+
         // Review entity configuration
         modelBuilder.Entity<Review>(builder =>
         {
@@ -241,6 +310,9 @@ public class LeasingDbContext : DbContext
             builder.HasIndex(r => r.ReviewedUserId);
             builder.HasIndex(r => r.LeaseId);
             builder.HasIndex(r => r.TicketId);
+            builder.Property(r => r.Reply).HasMaxLength(1000);
+            builder.HasIndex(r => r.NeedsModeration);
+            builder.HasMany(r => r.Actions).WithOne().HasForeignKey(a => a.ReviewId).OnDelete(DeleteBehavior.Restrict);
             builder.HasIndex(r => r.PairId);
             builder.HasIndex(r => r.Status);
         });

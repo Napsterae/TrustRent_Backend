@@ -70,6 +70,23 @@ public class ApplicationServiceTests
 
     // --- SubmitApplicationAsync ---
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SuspendedParticipantCannotStartANewApplication(bool owner)
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        var tenant = Guid.NewGuid();
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+        _userServiceMock.Setup(s => s.GetProfileAsync(owner ? property.LandlordId : tenant))
+            .ReturnsAsync(new TrustRent.Modules.Identity.Models.User { IsSuspended = true });
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.SubmitApplicationAsync(property.Id, tenant, new SubmitApplicationDto { DurationMonths = 12 }));
+        Assert.Empty(context.Applications);
+    }
+
     [Fact]
     public async Task SubmitApplicationAsync_ValidData_CreatesApplication()
     {
@@ -81,6 +98,7 @@ public class ApplicationServiceTests
         var tenantId = Guid.NewGuid();
         var dto = new SubmitApplicationDto
         {
+            ShareProfile = true, // Legacy clients cannot consent to profile access during submission.
             Message = "I'm interested in this property",
             TenantNif = "234567899",
             WantsVisit = true,
@@ -91,6 +109,7 @@ public class ApplicationServiceTests
         var result = await service.SubmitApplicationAsync(property.Id, tenantId, dto);
 
         Assert.NotNull(result);
+        Assert.False((await context.Applications.SingleAsync()).ShareProfile);
         Assert.Equal("Pending", result.Status);
         Assert.Equal(property.Id, result.PropertyId);
 
@@ -719,6 +738,15 @@ public class ApplicationServiceTests
         Assert.Equal(chosen.TenantId, property.TenantId);
         Assert.Equal(ApplicationStatus.Rejected, other.Status);
         Assert.Equal(ApplicationStatus.LeaseActive, historical.Status);
+        foreach (var action in new[] { "CounterPropose", "Accepted", "Reject" })
+        {
+            foreach (var candidate in new[] { chosen, other })
+                await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateVisitStatusAsync(
+                    candidate.Id, property.LandlordId, new UpdateApplicationVisitDto { Action = action }));
+        }
+        Assert.Equal(ApplicationStatus.Accepted, chosen.Status);
+        Assert.Equal(ApplicationStatus.Rejected, other.Status);
+        Assert.Equal(chosen.TenantId, property.TenantId);
     }
 
     [Fact]
@@ -807,6 +835,27 @@ public class ApplicationServiceTests
     }
 
     // --- B4: Duração padrão (5 anos), teto 30 anos e contratos sem prazo ---
+
+    [Theory]
+    [InlineData("rejected")]
+    [InlineData("flagged")]
+    public async Task NewApplication_DeniedWhenVisibilityConflictsWithModeration(string status)
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        property.IsPublic = true;
+        property.ModerationStatus = status;
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+        var error = await Assert.ThrowsAsync<Exception>(() => service.SubmitApplicationAsync(
+            property.Id, Guid.NewGuid(), new SubmitApplicationDto
+            {
+                TenantNif = "234567899", DurationMonths = 12, Message = "Candidatura de teste"
+            }));
+        Assert.Contains("não está disponível", error.Message);
+        Assert.Empty(context.Applications);
+        context.Dispose();
+    }
 
     [Fact]
     public async Task SubmitApplicationAsync_ZeroDuration_DefaultsTo60Months()

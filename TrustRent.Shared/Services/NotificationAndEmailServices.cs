@@ -92,11 +92,7 @@ public class EmailService : IEmailService
             }
         }
 
-        _logger.LogInformation(
-            "Email enviado para {Recipient} com assunto {Subject} via {Provider}",
-            to,
-            subject,
-            provider);
+        _logger.LogInformation("Email enviado via {Provider}", provider);
     }
 
     private async Task SendViaSmtpAsync(EmailProviderMessage emailMessage, int sendTimeoutSeconds)
@@ -148,10 +144,7 @@ public class EmailService : IEmailService
         catch (TimeoutException ex)
         {
             _logger.LogError(
-                ex,
-                "Timeout SMTP ao enviar email para {Recipient} com assunto {Subject} apos {TimeoutSeconds}s.",
-                emailMessage.To,
-                emailMessage.Subject,
+                "Timeout SMTP ao enviar email apos {TimeoutSeconds}s.",
                 sendTimeoutSeconds);
 
             throw new InvalidOperationException("O serviço de email não respondeu a tempo. Tenta novamente.", ex);
@@ -395,10 +388,7 @@ public sealed class ResendEmailSender : IResendEmailSender
         catch (TimeoutException ex)
         {
             _logger.LogError(
-                ex,
-                "Timeout Resend API ao enviar email para {Recipient} com assunto {Subject} apos {TimeoutSeconds}s.",
-                emailMessage.To,
-                emailMessage.Subject,
+                "Timeout Resend API ao enviar email apos {TimeoutSeconds}s.",
                 sendTimeoutSeconds);
 
             throw new InvalidOperationException("O serviço de email não respondeu a tempo. Tenta novamente.", ex);
@@ -406,10 +396,7 @@ public sealed class ResendEmailSender : IResendEmailSender
         catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(
-                ex,
-                "Pedido Resend cancelado por timeout ao enviar email para {Recipient} com assunto {Subject}.",
-                emailMessage.To,
-                emailMessage.Subject);
+                "Pedido Resend cancelado por timeout ao enviar email.");
 
             throw new InvalidOperationException("O serviço de email não respondeu a tempo. Tenta novamente.", ex);
         }
@@ -420,19 +407,15 @@ public sealed class ResendEmailSender : IResendEmailSender
 
         var apiError = TryParseError(responseBody);
         var errorCode = apiError?.Name ?? "unknown_error";
-        var errorMessage = apiError?.Message ?? response.ReasonPhrase ?? "Erro desconhecido.";
 
         _logger.LogError(
-            "Falha Resend API ao enviar email para {Recipient} com assunto {Subject}. Status {StatusCode}. Codigo {ErrorCode}. Mensagem {ErrorMessage}",
-            emailMessage.To,
-            emailMessage.Subject,
+            "Falha Resend API ao enviar email. Status {StatusCode}. Codigo {ErrorCode}.",
             (int)response.StatusCode,
-            errorCode,
-            errorMessage);
+            errorCode);
 
         throw new InvalidOperationException(
             GetUserFacingErrorMessage(response.StatusCode),
-            new HttpRequestException($"Resend API devolveu {(int)response.StatusCode} ({errorCode}): {errorMessage}", null, response.StatusCode));
+            new HttpRequestException($"Resend API devolveu {(int)response.StatusCode} ({errorCode})", null, response.StatusCode));
     }
 
     private static string EnsureTrailingSlash(string baseUrl)
@@ -549,10 +532,7 @@ public sealed class AmazonSesEmailSender : IAmazonSesEmailSender
         catch (TimeoutException ex)
         {
             _logger.LogError(
-                ex,
-                "Timeout SES API ao enviar email para {Recipient} com assunto {Subject} apos {TimeoutSeconds}s.",
-                emailMessage.To,
-                emailMessage.Subject,
+                "Timeout SES API ao enviar email apos {TimeoutSeconds}s.",
                 sendTimeoutSeconds);
 
             throw new InvalidOperationException("O serviço de email não respondeu a tempo. Tenta novamente.", ex);
@@ -560,10 +540,7 @@ public sealed class AmazonSesEmailSender : IAmazonSesEmailSender
         catch (AmazonSimpleEmailServiceV2Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Falha SES API ao enviar email para {Recipient} com assunto {Subject}. Codigo AWS: {ErrorCode}.",
-                emailMessage.To,
-                emailMessage.Subject,
+                "Falha SES API ao enviar email. Codigo AWS: {ErrorCode}.",
                 ex.ErrorCode);
 
             throw new InvalidOperationException("O serviço de email não está configurado corretamente.", ex);
@@ -571,10 +548,7 @@ public sealed class AmazonSesEmailSender : IAmazonSesEmailSender
         catch (AmazonClientException ex)
         {
             _logger.LogError(
-                ex,
-                "Falha de cliente AWS ao enviar email para {Recipient} com assunto {Subject}.",
-                emailMessage.To,
-                emailMessage.Subject);
+                "Falha de cliente AWS ao enviar email.");
 
             throw new InvalidOperationException("Não foi possível contactar o serviço de email.", ex);
         }

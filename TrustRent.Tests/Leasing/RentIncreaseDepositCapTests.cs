@@ -48,7 +48,7 @@ public class RentIncreaseDepositCapTests
             StartDate = Today.AddYears(-2),
             EndDate = Today.AddYears(1),
             AllowsRenewal = false,
-            IsRegisteredWithTaxAuthority = true,
+            TaxDocumentSubmitted = true,
             ContractType = "Informal"
         };
 

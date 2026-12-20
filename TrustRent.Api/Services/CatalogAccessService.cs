@@ -41,7 +41,17 @@ public class CatalogAccessService : ICatalogAccessService
                 TenantNif = a.TenantNif,
                 DurationMonths = a.DurationMonths,
                 Status = (int)a.Status,
+                ReservedTenantId = a.Property!.TenantId,
+                SelectedLeaseId = a.LeaseId,
                 LandlordId = a.Property!.LandlordId,
+                AuthorityRevision = a.Property.AdditionalOwners > 0 ? a.Property.AuthorityRevision : null,
+                AuthorityPending = a.Property.AdditionalOwners > 0 && (!a.Property.AuthorityComplete ||
+                    !a.Property.AcceptedPeriodicities.Any(period => period.DurationMonths == a.DurationMonths)),
+                OwnershipStatus = a.Property.OwnershipVerificationStatus,
+                OwnershipReviewedAt = a.Property.OwnershipVerifiedByAdminId != null ? a.Property.OwnershipVerifiedAt : null,
+                OwnershipReadAt = a.Property.OwnershipReadAt,
+                OwnershipReadSource = a.Property.OwnershipReadSource,
+                OwnershipReadConfidence = a.Property.OwnershipReadConfidence,
                 RentDeclarationId = a.Property.IsBlocked || a.Property.ModerationStatus == "flagged" || a.Property.ModerationStatus == "rejected"
                     ? null : a.Property.RentDeclarationId,
                 Price = a.Property.Price,
@@ -131,6 +141,7 @@ public class CatalogAccessService : ICatalogAccessService
         if (application == null) return;
 
         // A redelivery can repair a missed transition, but must never rewind a terminal application.
+        if (application.Status == ApplicationStatus.Rejected) return;
         if (newStatus == (int)ApplicationStatus.AwaitingPayment &&
             application.Status != ApplicationStatus.ContractPendingSignature)
             return;
@@ -168,6 +179,8 @@ public class CatalogAccessService : ICatalogAccessService
 
                 try
                 {
+                    if (property.AdditionalOwners > 0 && !property.AuthorityComplete)
+                        throw new InvalidOperationException("Recolhe as autorizações em falta antes de republicar.");
                     PropertyPublicationValidator.ValidatePublication(property);
                     var declaration = await DeclarationEvidence.CurrentAsync(_catalogDb, property.Id, property.RentDeclarationId);
                     if (property.IsBlocked || property.ModerationStatus is "flagged" or "rejected"
