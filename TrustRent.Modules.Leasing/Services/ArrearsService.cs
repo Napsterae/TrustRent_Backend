@@ -113,7 +113,7 @@ public class ArrearsService : IArrearsService
 
             if (attempts[null].Any(p => RentSchedule.UnassignedReceipt(p) && p.CreatedAt.Date >= periodStart))
             {
-                ledger.RequiresPaymentReview = true;
+                ledger.Unassigned = ledger.RequiresPaymentReview = true;
                 continue;
             }
 
@@ -122,6 +122,10 @@ public class ArrearsService : IArrearsService
             var graceDeadline = dueDate.AddDays(_graceDays);
             var shares = RentEvidence.Evaluate(lease, dueDate, rent, attempts[periodStart], asOf, graceDeadline);
             var open = shares.Where(s => s.State == RentShareState.Outstanding).ToList();
+            foreach (var share in open)
+                ledger.OpenByPayer[share.TenantId] = ledger.OpenByPayer.GetValueOrDefault(share.TenantId) + share.Amount;
+            foreach (var share in shares.Where(s => s.State == RentShareState.Review))
+                ledger.Reviewing.Add(share.TenantId);
             var outstanding = open.Sum(s => s.Amount);
             if (shares.Any(s => s.State == RentShareState.Review))
             {

@@ -224,7 +224,7 @@ public static class LeaseValidator
             throw new InvalidOperationException("As confirmações têm de seguir a ordem dos intervenientes.");
     }
 
-    internal static Guid? NextConfirmation(Lease lease) =>
+    public static Guid? NextConfirmation(Lease lease) =>
         new Guid?[] { lease.LandlordId, lease.TenantId, lease.CoTenantId, lease.GuarantorUserId ?? lease.GuarantorRecordId }
             .FirstOrDefault(id => id.HasValue && !lease.TermAcceptances.Any(a => a.UserId == id));
 

@@ -53,6 +53,7 @@ public static partial class LeaseEndpoints
 
         group.MapPost("/{leaseId:guid}/notice-decisions/{kind}/{id:guid}/dispute", DisputeDecisionAsync).RequireAuthorization();
         MapMutualExits(group);
+        group.MapGet("/dashboard/{role}", DashboardAsync).RequireAuthorization();
         group.MapPost("/{leaseId:guid}/mutual-exit/preview", PreviewMutualExitAsync).RequireAuthorization();
         group.MapGet("/ended/{role}", EndedLeasesAsync).RequireAuthorization();
         group.MapGet("/{leaseId:guid}/lifecycle", GetLifecycleAsync).RequireAuthorization();

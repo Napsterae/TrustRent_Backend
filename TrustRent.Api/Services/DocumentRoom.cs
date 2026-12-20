@@ -185,6 +185,25 @@ public sealed partial class ApplicationDocuments
         if (tx != null) await tx.CommitAsync(ct);
     }
 
+    private static bool ValidCertificate(Scope scope, DocumentDelivery? delivery) =>
+        delivery != null && delivery.File.Audience == scope.Audience && CurrentCertificate(scope) &&
+        delivery.CertificateBinding == scope.EnergyBinding && TemporaryFiles.Available(delivery.File, DateTime.UtcNow);
+
+    private static bool ConfirmedBy(DocumentDelivery delivery, Guid user) =>
+        delivery.Receipts.Any(r => r.UserId == user && r.ConfirmedAt.HasValue &&
+            r.StatementVersion == StatementVersion && r.OpenedAt.HasValue);
+
+    internal async Task<string?> DashboardRequirementAsync(Guid id, Guid leaseId, Guid actor, CancellationToken ct)
+    {
+        var scope = await ResolveAsync(id, ct);
+        if (scope == null || scope.LeaseId != leaseId || !scope.Parties.Contains(actor)) return "Review";
+        if (!scope.Accepting) return null;
+        var delivery = await Current(id).AsNoTracking().SingleOrDefaultAsync(d => d.Purpose == Purpose.Energy, ct);
+        if (delivery == null || !ValidCertificate(scope, delivery)) return "Share";
+        var missing = scope.Parties.Skip(1).Where(user => !ConfirmedBy(delivery, user)).ToArray();
+        return missing.Length == 0 ? null : missing.Contains(actor) ? "Confirm" : "Wait";
+    }
+
     internal async Task RequireAsync(Guid id, Guid leaseId, bool freeze, CancellationToken ct)
     {
         if (leases.Database.CurrentTransaction != null) await LockAsync(id, ct);
@@ -194,10 +213,7 @@ public sealed partial class ApplicationDocuments
         if (!freeze) current = current.AsNoTracking();
         var delivery = await current.SingleOrDefaultAsync(d => d.Purpose == Purpose.Energy, ct);
         if (scope == null || scope.LeaseId != leaseId || !scope.Accepting || delivery == null ||
-            delivery.File.Audience != scope.Audience || !CurrentCertificate(scope) ||
-            delivery.CertificateBinding != scope.EnergyBinding || !TemporaryFiles.Available(delivery.File, DateTime.UtcNow) ||
-            !scope.Parties.Skip(1).All(actor => delivery.Receipts.Any(r => r.UserId == actor && r.ConfirmedAt.HasValue &&
-                r.StatementVersion == StatementVersion && r.OpenedAt.HasValue)))
+            !ValidCertificate(scope, delivery) || !scope.Parties.Skip(1).All(actor => ConfirmedBy(delivery, actor)))
             throw new RoomConflictException(Missing);
         // Verify that the exact original is still retrievable before issuing the envelope.
         _ = await temporary.ReadAsync(delivery.File, scope.Audience, DateTime.UtcNow, ct);

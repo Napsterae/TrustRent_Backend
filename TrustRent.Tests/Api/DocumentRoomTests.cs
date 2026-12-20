@@ -88,6 +88,8 @@ public class DocumentRoomTests
         Task<Guid> Publish(Guid? old) => room.PublishAsync(app.Id, owner, Purpose.Energy, bytes, old, scanner, default);
         Task Confirm(Guid file, Guid actor) => room.ConfirmAsync(app.Id, file, actor, ApplicationDocuments.StatementVersion, default);
         Task Preflight() => gate.RequireBeforeActivationAsync(app.Id, lease.Id);
+        Task<string?> Dashboard(Guid user) => gate.DashboardRequirementAsync(app.Id, lease.Id, user, default);
+        Assert.Null(await Dashboard(owner));
         await Preflight();
         await Require();
         Assert.Null(await room.DescribeAsync(app.Id, owner, default));
@@ -95,6 +97,7 @@ public class DocumentRoomTests
             Value = JsonSerializer.Serialize(new TrustPolicy { ApplicationDocuments = true, MaxDocuments = 1 }) };
         admin.PlatformSettings.Add(policy);
         await admin.SaveChangesAsync();
+        Assert.Equal("Share", await Dashboard(owner));
         await Assert.ThrowsAsync<RoomConflictException>(Preflight);
         await Assert.ThrowsAsync<RoomConflictException>(Require);
         Assert.Null(await room.DescribeAsync(app.Id, Guid.NewGuid(), default));
@@ -131,6 +134,8 @@ public class DocumentRoomTests
         Assert.Equal(HttpStatusCode.NoContent, (await client.GetAsync(path)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(path + "/" + first)).StatusCode);
         actor = tenant;
+        Assert.Equal("Confirm", await Dashboard(tenant));
+        Assert.Equal("Wait", await Dashboard(owner));
         var description = await client.GetAsync(path);
         description.EnsureSuccessStatusCode();
         Assert.True(description.Headers.CacheControl?.NoStore);
@@ -148,6 +153,8 @@ public class DocumentRoomTests
             new { version = ApplicationDocuments.StatementVersion, confirm = true })).StatusCode);
         await Assert.ThrowsAsync<RoomConflictException>(Preflight);
         await Assert.ThrowsAsync<RoomConflictException>(Require);
+        Assert.Equal("Wait", await Dashboard(tenant));
+        Assert.Equal("Confirm", await Dashboard(second));
         var replacement = await Publish(first);
         await Assert.ThrowsAsync<FileNotFoundException>(() => room.OpenAsync(app.Id, first, tenant, false, default));
         await Assert.ThrowsAsync<FileNotFoundException>(() => Confirm(first, second));
@@ -163,6 +170,7 @@ public class DocumentRoomTests
         await Confirm(replacement, tenant);
         await Confirm(replacement, tenant);
         await Preflight();
+        Assert.Null(await Dashboard(owner));
         Assert.Null((await db.Deliveries.SingleAsync(d => d.Id == replacement)).LockedAt);
         property.EnergyClass = "C";
         await catalog.SaveChangesAsync();
