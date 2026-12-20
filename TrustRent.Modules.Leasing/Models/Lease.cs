@@ -36,7 +36,7 @@ public class Lease
     public decimal? GuaranteeLimit { get; set; }
     public DateOnly? GuaranteeThrough { get; set; }
     public Guid? GuarantorRecordId { get; set; } // FK lógica para catalog.Guarantors
-    public int RequiredSignaturesCount { get; set; } = 2; // 2..4
+    public int RequiredSignaturesCount { get; set; } = 2; // Expected roster size
 
     // Datas e duração
     public DateTime StartDate { get; set; }

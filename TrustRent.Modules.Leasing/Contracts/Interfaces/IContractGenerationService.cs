@@ -16,6 +16,7 @@ public interface IContractGenerationService
 /// </summary>
 public class ContractPropertyInfo
 {
+    public IReadOnlyList<OwnerParticipant> Owners { get; init; } = [];
     public AdditionalParty? CoTenant { get; init; }
     public AdditionalParty? Guarantor { get; init; }
     public string? Street { get; set; }
@@ -37,3 +38,6 @@ public class ContractPropertyInfo
 }
 
 public record AdditionalParty(string Name, string? Nif, string Address);
+
+// Only explicit participants in this agreement belong here. Never infer a signer from a tax record.
+public sealed record OwnerParticipant(Guid ParticipantId, string Name, string Nif, string? Address, bool ConsentOnly);

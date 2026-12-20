@@ -33,9 +33,27 @@ public static class SigningReceipt
     internal static bool IsCompleted(Lease lease, string hash) =>
         lease.ContractType == "Official" && lease.SignatureProvider == "Documenso" &&
         lease.ContractSignedAt.HasValue && lease.ProviderSealCheckedAt.HasValue && lease.ProviderSealSha256?.Length == 64 &&
-        lease.RequiredSignaturesCount is >= 2 and <= 4 && lease.Signatures.Count == lease.RequiredSignaturesCount &&
+        lease.RequiredSignaturesCount >= 2 && lease.Signatures.Count == lease.RequiredSignaturesCount &&
+        (lease.RequiredSignaturesCount <= 4 || ValidExtendedRoster(lease)) &&
         lease.Signatures.All(s => s.Signed && s.SignedAt.HasValue && s.VerificationError == null &&
             s.SignedFileHash == hash && s.SignedFilePath != null && s.SignedFilePath == lease.ContractFilePath);
+
+    private static bool ValidExtendedRoster(Lease lease)
+    {
+        var signers = lease.Signatures.OrderBy(s => s.SequenceOrder).ToArray();
+        if (signers.Any(s => s.UserId == Guid.Empty) ||
+            signers.Select(s => s.UserId).Distinct().Count() != signers.Length ||
+            !signers.Select(s => s.SequenceOrder).SequenceEqual(Enumerable.Range(1, signers.Length))) return false;
+        var expected = new List<(LeaseSignatoryRole, Guid)>
+        {
+            (LeaseSignatoryRole.Landlord, lease.LandlordId), (LeaseSignatoryRole.Tenant, lease.TenantId)
+        };
+        if (lease.CoTenantId is Guid co) expected.Add((LeaseSignatoryRole.CoTenant, co));
+        if ((lease.GuarantorUserId ?? lease.GuarantorRecordId) is Guid guarantor)
+            expected.Add((LeaseSignatoryRole.Guarantor, guarantor));
+        return signers.Take(expected.Count).Select(s => (s.Role, s.UserId)).SequenceEqual(expected) &&
+            signers.Skip(expected.Count).All(s => s.Role is LeaseSignatoryRole.CoLandlord or LeaseSignatoryRole.ConsentingOwner);
+    }
 
     public static async Task<byte[]> CreateAsync(LeasingDbContext db, Guid id, Guid actor, Guid? guestApplication = null,
         TrustRent.Modules.Leasing.Contracts.Interfaces.IContractGenerationService? documents = null)
@@ -96,6 +114,8 @@ public static class SigningReceipt
                     {
                         LeaseSignatoryRole.Landlord => "Senhorio", LeaseSignatoryRole.Tenant => "Arrendatário",
                         LeaseSignatoryRole.CoTenant => "Coarrendatário", LeaseSignatoryRole.Guarantor => "Fiador",
+                        LeaseSignatoryRole.CoLandlord => "Senhorio adicional",
+                        LeaseSignatoryRole.ConsentingOwner => "Comproprietário · assentimento",
                         _ => "Outorgante"
                     };
                     c.Item().PaddingTop(7).Text($"{s.SequenceOrder}. {role}   ·   Assinatura em {Utc(s.SignedAt)}").SemiBold();

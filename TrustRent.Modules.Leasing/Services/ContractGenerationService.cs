@@ -115,6 +115,15 @@ public class ContractGenerationService : IContractGenerationService
         if (lease.CoTenantId.HasValue != (propertyInfo.CoTenant != null) ||
             ContractParticipants.NeedsGuarantee(lease) != (propertyInfo.Guarantor != null))
             throw new InvalidOperationException("Identificação incompleta dos outorgantes.");
+        var owners = propertyInfo.Owners;
+        if (owners.Count > 0 && (lease.ContractType != "Official" ||
+            owners.Any(p => p.ParticipantId == Guid.Empty || string.IsNullOrWhiteSpace(p.Name) ||
+                string.IsNullOrWhiteSpace(p.Nif) || !p.ConsentOnly && string.IsNullOrWhiteSpace(p.Address)) ||
+            owners.Select(p => p.ParticipantId).Distinct().Count() != owners.Count ||
+            owners.Select(p => p.Nif.Trim()).Append(landlordNif.Trim()).Distinct().Count() != owners.Count + 1 ||
+            owners.Any(p => p.ParticipantId == lease.TenantId || p.ParticipantId == lease.CoTenantId ||
+                p.ParticipantId == lease.GuarantorUserId || p.ParticipantId == lease.LandlordId)))
+            throw new InvalidOperationException("Confirma a identificação e a qualidade de cada titular.");
         var additional = new List<Party>();
         if (propertyInfo.CoTenant is { } co)
             additional.Add(new("TERCEIRO OUTORGANTE", "Coarrendatário", co.Name, co.Nif!, co.Address, null, null));
@@ -139,9 +148,29 @@ public class ContractGenerationService : IContractGenerationService
                 page.Content().PaddingTop(14).PaddingBottom(10).Column(col =>
                 {
                     Particulars(col, lease, propertyInfo, owner, tenant);
+                    if (owners.Count > 0)
+                    {
+                        col.Item().PageBreak();
+                        col.Item().Text("IV-A    Titularidade e intervenção no arrendamento").FontFamily(Serif).FontSize(18);
+                        col.Item().PaddingVertical(8).Text(
+                            "As referências ao senhorio abrangem os titulares identificados como senhorios. O assentimento de um comproprietário não confere, por si só, poderes de representação ou de recebimento de rendas.");
+                        foreach (var (person, index) in owners.Select((value, i) => (value, i + 1)))
+                        {
+                            col.Item().ShowEntire().PaddingVertical(8).Column(item =>
+                            {
+                                Label(item.Item(), $"Titular {index} · " + (person.ConsentOnly ? "Assentimento" : "Senhorio"), Teal);
+                                item.Item().PaddingTop(4).Text(person.Name).SemiBold();
+                                item.Item().Text("NIF " + person.Nif);
+                                if (!person.ConsentOnly) item.Item().Text(person.Address!);
+                                item.Item().PaddingTop(6).Text(person.ConsentOnly
+                                    ? "Na qualidade de comproprietário, dou o meu assentimento escrito ao arrendamento do imóvel identificado neste contrato, nas condições aqui descritas. Intervenho exclusivamente para esse efeito."
+                                    : "Intervenho como senhorio e aceito os direitos e obrigações definidos neste contrato.");
+                            });
+                        }
+                    }
                     col.Item().PageBreak();
                     Heading(col, "V", "Cláusulas gerais", first: true);
-                    Obligations(col, lease);
+                    Obligations(col, lease, owners.Any(p => !p.ConsentOnly));
                     col.Item().PageBreak();
                     Heading(col, "V", "Cláusulas gerais", first: true, continued: true);
                     RemainingTerms(col, lease);
@@ -184,6 +213,26 @@ public class ContractGenerationService : IContractGenerationService
                                 if (additional.Count == 2) Signature(c, additional[1]);
                             });
                     });
+                    var extra = owners.Select((person, i) => new Party($"TITULAR {i + 1} DO IMÓVEL",
+                        person.ConsentOnly ? "Assentimento do comproprietário" : "Senhorio",
+                        person.Name, "", "", null, null)).ToList();
+                    if (extra.Count > 0) col.Item().PageBreak();
+                    foreach (var pair in extra.Chunk(2))
+                    {
+                        col.Item().ShowEntire().PaddingTop(12).Column(item =>
+                        {
+                            if (pair[0] == extra[0])
+                            {
+                                item.Item().Text("Assinaturas dos demais titulares").FontFamily(Serif).FontSize(18);
+                                item.Item().PaddingVertical(8).Text(
+                                    "Cada titular assina este contrato na qualidade indicada na secção de titularidade, nos termos da convenção sobre assinatura eletrónica.");
+                            }
+                            TwoColumns(item.Item(), c => Signature(c, pair[0]), c =>
+                            {
+                                if (pair.Length > 1) Signature(c, pair[1]);
+                            });
+                        });
+                    }
                 });
             });
         }).WithMetadata(new DocumentMetadata { Title = Title, Author = "WeKaza", Subject = $"Arrendamento · {lease.Id}" });
@@ -322,7 +371,9 @@ public class ContractGenerationService : IContractGenerationService
         col.Item().Text(Title).FontFamily(Serif).FontSize(24).LineHeight(1.1f);
         col.Item().PaddingTop(5).Text(lease.IsOpenEnded ? term : Join("    /    ", term, regime)).FontSize(11).FontColor(Teal).SemiBold();
         if (lease.ContractType == "Official")
-            col.Item().PaddingTop(10).Text(property.CoTenant == null && property.Guarantor == null
+            col.Item().PaddingTop(10).Text(property.Owners.Count > 0
+                ? "As partes e os demais titulares intervêm nas qualidades indicadas neste contrato, incluindo na secção IV-A."
+                : property.CoTenant == null && property.Guarantor == null
                 ? "Os outorgantes abaixo identificados celebram o presente contrato nos termos seguintes."
                 : "Os outorgantes identificados nas secções I e VII celebram o presente contrato nos termos seguintes.");
         Heading(col, "I", "Outorgantes");
@@ -429,10 +480,10 @@ public class ContractGenerationService : IContractGenerationService
         });
     }
 
-    private static void Obligations(ColumnDescriptor clauses, Lease lease)
+    private static void Obligations(ColumnDescriptor clauses, Lease lease, bool jointOwners)
     {
         var occupants = lease.CoTenantId.HasValue ? "dos dois arrendatários" : "do Segundo Outorgante";
-        DrawClause(clauses, "1. Finalidade", $"O local arrendado destina-se exclusivamente a habitação {occupants}, não lhe podendo ser dado outro fim, nem subarrendar, ceder ou emprestar, no todo ou em parte, sem consentimento expresso e escrito do Primeiro Outorgante.");
+        DrawClause(clauses, "1. Finalidade", $"O local arrendado destina-se exclusivamente a habitação {occupants}, não lhe podendo ser dado outro fim, nem subarrendar, ceder ou emprestar, no todo ou em parte, sem consentimento expresso e escrito {(jointOwners ? "dos senhorios" : "do Primeiro Outorgante")}.");
         DrawClause(clauses, "2. Pagamento da renda",
             $"A primeira renda integra o pagamento inicial. As seguintes vencem-se no dia {lease.StartDate.Day} do mês a que respeitam. Se o mês não tiver esse dia, vencem-se no último dia do mês. " +
             "Durante a gestão na WeKaza, o arrendatário paga a renda pelos meios disponibilizados na plataforma." +

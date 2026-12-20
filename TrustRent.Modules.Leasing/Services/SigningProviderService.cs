@@ -128,7 +128,7 @@ public class SigningProviderService : ISigningProviderService
             // IdentityDbContext (UnitOfWork -> UserRepository), and EF Core DbContext is
             // not thread-safe — concurrent GetProfileDtoAsync calls throw "A second operation
             // was started on this context instance before a previous operation completed".
-            // Signer count is tiny (1-4), so resolving profiles one at a time is negligible
+            // Resolve the ordered roster sequentially
             // and keeps the exact recipient order.
             var orderedSignatures = lease.Signatures
                 .OrderBy(s => s.SequenceOrder)
