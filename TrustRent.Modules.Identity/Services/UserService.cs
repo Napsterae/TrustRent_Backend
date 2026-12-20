@@ -120,7 +120,8 @@ public class UserService : IUserService
             user.TrustScore,
             user.PendingPhoneCountryCode,
             user.PendingPhoneNumber,
-            normalizedPendingPhoneContactPlatform
+            normalizedPendingPhoneContactPlatform,
+            user.IsSuspended
         );
     }
 

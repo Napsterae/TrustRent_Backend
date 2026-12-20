@@ -50,6 +50,11 @@ public sealed class TrustExchangeService(CatalogDbContext db, AdminDbContext adm
             await CloseAsync("withdraw");
             return closed;
         }
+        if (await profiles.SharingRestrictedAsync(owner, applicant))
+        {
+            if (exchange != null) await CloseAsync("changed");
+            return closed;
+        }
         if (!policy.Exchange || !policy.PrivateProfiles)
             return exchange != null && command == null
                 ? new("paused", null, null, null, exchange.ExpiresAt, 0) : null;

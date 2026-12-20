@@ -71,6 +71,8 @@ public class LeaseService : ILeaseService
         if (userId != appContext.TenantId && userId != appContext.LandlordId)
             throw new UnauthorizedAccessException("Apenas o proprietário ou o inquilino podem iniciar o procedimento de arrendamento.");
 
+        await _userService.RequireMarketplaceAsync(appContext.LandlordId, appContext.TenantId, appContext.CoTenantUserId,
+            appContext.GuarantorUserId);
         var isOpenEnded = dto.IsOpenEnded
             || appContext.LeaseRegime == LeaseRegime.OpenEnded;
 

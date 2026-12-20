@@ -408,6 +408,67 @@ public class AdminRgpdExportEndpointsTests
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("Active")]
+    [InlineData("CoTenant")]
+    [InlineData("Guarantor")]
+    [InlineData("Dispute")]
+    [InlineData("Refund")]
+    [InlineData("Deposit")]
+    [InlineData("Credit")]
+    [InlineData("Exit")]
+    public async Task AccountRemovalRoutesOpenObligationsToOneInternalCase(string reason)
+    {
+        await using var harness = await RgpdHarness.CreateAsync();
+        var id = Guid.NewGuid();
+        var admin = Guid.NewGuid();
+        var lease = new Lease
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), TenantId = Guid.NewGuid(),
+            Status = reason is "Active" or "CoTenant" or "Guarantor" ? LeaseStatus.Active : LeaseStatus.Expired
+        };
+        if (reason == "Guarantor") lease.GuarantorUserId = id;
+        else if (reason == "CoTenant") lease.CoTenantId = id;
+        else lease.LandlordId = id;
+        harness.IdentityDb.Users.Add(new User { Id = id, Email = "person@example.test", Name = "Private name" });
+        await harness.IdentityDb.SaveChangesAsync();
+        var db = harness.LeasingDb;
+        db.Add(lease);
+        if (reason == "Dispute") db.Add(new LeaseDispute { LeaseId = lease.Id, Kind = "Deposit" });
+        if (reason is "Refund" or "Deposit") db.Add(new Payment
+        {
+            LeaseId = lease.Id, LandlordId = id, TenantId = lease.TenantId,
+            Type = reason == "Refund" ? PaymentType.DepositRefund : PaymentType.InitialPayment,
+            Status = reason == "Refund" ? PaymentStatus.Processing : PaymentStatus.Succeeded, DepositAmount = 100
+        });
+        if (reason == "Credit") db.Add(new ActivationCredit { LandlordId = id, State = CreditState.RefundPending });
+        if (reason == "Exit") db.Add(new MutualExit { LeaseId = lease.Id, State = "Completed",
+            ReturnsJson = JsonSerializer.Serialize(new[] { new ExitReturn(Guid.NewGuid(), lease.TenantId, 20, true) }) });
+        await db.SaveChangesAsync();
+
+        for (var i = 0; i < 2; i++)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/users/{id}/anonymize")
+            {
+                Content = JsonContent.Create(new { reason = "case" })
+            };
+            req.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            req.Headers.Add(TestAuthHandler.UserIdHeader, admin.ToString());
+            req.Headers.Add(TestAuthHandler.PermsHeader, PermissionCodes.UsersAnonymize);
+            var response = await harness.Client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+            Assert.Contains("review_required", await response.Content.ReadAsStringAsync());
+        }
+        var original = await harness.IdentityDb.Users.AsNoTracking().SingleAsync();
+        Assert.Null(original.AnonymizedAt);
+        Assert.False(original.IsSuspended);
+        Assert.Equal("person@example.test", original.Email);
+        var ticket = await harness.AdminDb.SupportTickets.Include(x => x.Messages).SingleAsync();
+        Assert.Null(ticket.OpenedByUserId);
+        Assert.True(Assert.Single(ticket.Messages).IsInternalNote);
+        Assert.Equal("user.removal_review", (await harness.AdminDb.AuditLogs.SingleAsync()).Action);
+    }
+
     [Fact]
     public async Task ProfileRemovalRequiresPermissionAndDoesNotCopyIdentityIntoAudit()
     {

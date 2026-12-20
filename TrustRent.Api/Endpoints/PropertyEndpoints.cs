@@ -610,6 +610,10 @@ public static class PropertyEndpoints
 
             // 4. Ir buscar o senhorio ao Identity
             var landlord = await userService.GetProfileAsync(property.LandlordId);
+            if (MarketplaceAccess.Restricted(landlord) && currentUserId != property.LandlordId &&
+                !(currentUserId.HasValue && currentUserId == property.TenantId) &&
+                (existingApplication == null || !IsActiveApplicationStatus(existingApplication.Status)))
+                return Results.NotFound();
 
             // 5. Verificar se o utilizador pode ver dados sensíveis de documentos
             // Proprietário vê sempre; inquilino vê se tiver candidatura aceite ou arrendamento activo

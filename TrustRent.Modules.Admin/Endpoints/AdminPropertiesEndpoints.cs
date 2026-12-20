@@ -407,7 +407,7 @@ public static class AdminPropertiesEndpoints
             });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.PropertiesRead));
 
-        g.MapPost("/{id:guid}/moderate", async (Guid id, [FromBody] ModerateRequest req, CatalogDbContext db, IAuditLogService audit, IPermissionService permissions, HttpContext ctx) =>
+        g.MapPost("/{id:guid}/moderate", async (Guid id, [FromBody] ModerateRequest req, CatalogDbContext db, IdentityDbContext identityDb, IAuditLogService audit, IPermissionService permissions, HttpContext ctx) =>
         {
             var p = await db.Properties.FirstOrDefaultAsync(x => x.Id == id);
             if (p is null) return Results.NotFound();
@@ -419,6 +419,9 @@ public static class AdminPropertiesEndpoints
                      : PermissionCodes.PropertiesEdit;
             var adminId = GetAdminId(ctx);
             if (!await permissions.HasPermissionAsync(adminId, perm)) return Results.Forbid();
+            if (status == "approved" && await identityDb.Users.AsNoTracking().AnyAsync(u =>
+                u.Id == p.LandlordId && (u.IsSuspended || u.AnonymizedAt != null)))
+                return Results.Conflict(new { error = "A conta do senhorio não permite publicar anúncios." });
             var flagged = p.ModerationStatus == "flagged";
             var before = JsonSerializer.Serialize(new { p.ModerationStatus, p.ModerationReason, p.IsPublic, p.RentDeclarationId });
             p.ModerationStatus = status;

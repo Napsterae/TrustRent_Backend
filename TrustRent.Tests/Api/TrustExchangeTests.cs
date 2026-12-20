@@ -25,6 +25,7 @@ public class TrustExchangeTests
     [InlineData("decline")]
     [InlineData("finish")]
     [InlineData("pause")]
+    [InlineData("suspension")]
     [InlineData("policy")]
     public async Task GrantsAreMutualAndBoundToOneApplicantAndPreview(string ending)
     {
@@ -91,6 +92,12 @@ public class TrustExchangeTests
             case "policy":
                 settings.Value = JsonSerializer.Serialize(new TrustPolicy { Exchange = true, ShowAddress = false });
                 await admin.SaveChangesAsync();
+                break;
+            case "suspension":
+                users.Users.Single(u => u.Id == owner).IsSuspended = true;
+                await users.SaveChangesAsync();
+                Assert.Equal("closed", (await Act(tenant))!.State);
+                Assert.Null((await catalog.TrustExchanges.SingleAsync()).OwnerGrant);
                 break;
             case "pause":
                 settings.Value = null;

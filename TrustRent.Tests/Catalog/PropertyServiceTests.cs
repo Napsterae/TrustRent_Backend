@@ -48,6 +48,18 @@ public class PropertyServiceTests
 
     private PropertyService CreateService() => CreateServiceWithContext().Service;
 
+    [Fact]
+    public async Task SuspendedOwnerCannotCreateAListing()
+    {
+        var (service, db) = CreateServiceWithContext();
+        var id = Guid.NewGuid();
+        _userServiceMock.Setup(s => s.GetProfileAsync(id))
+            .ReturnsAsync(new TrustRent.Modules.Identity.Models.User { IsSuspended = true });
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.CreatePropertyAsync(id, CreateValidPropertyDto(), [], [], 0, []));
+        Assert.Empty(db.Properties);
+    }
+
     private static CreatePropertyDto CreateValidPropertyDto() => new()
     {
         Title = "Test",

@@ -71,6 +71,7 @@ public class AuthService : IAuthService
 
     private string GenerateJwtToken(User user)
     {
+        if (user.AnonymizedAt.HasValue) throw new UnauthorizedAccessException("Conta indisponível.");
         // Esta chave secreta vai estar no teu appsettings.json da API
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_config["JwtSettings:SecretKey"]!));
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);

@@ -69,6 +69,8 @@ public class CoTenantInviteService : ICoTenantInviteService
         if (landlord != null && string.Equals(landlord.Email, email, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Não podes convidar o proprietário do imóvel.");
 
+        if (MarketplaceAccess.Restricted(inviter) || MarketplaceAccess.Restricted(landlord))
+            throw new InvalidOperationException(MarketplaceAccess.Unavailable);
         var invitee = await _userRepository.GetByEmailAsync(email);
 
         var activeInvite = application.CoTenantInvites
@@ -162,6 +164,7 @@ public class CoTenantInviteService : ICoTenantInviteService
         EnsurePending(invite);
 
         var app = invite.Application!;
+        await _userService.RequireMarketplaceAsync(acceptingUserId, app.TenantId, app.Property?.LandlordId);
         if (app.TenantId == acceptingUserId)
             throw new InvalidOperationException("Já és o candidato principal desta candidatura.");
         if (app.CoTenantUserId.HasValue)

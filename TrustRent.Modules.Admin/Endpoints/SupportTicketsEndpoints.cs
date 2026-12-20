@@ -229,6 +229,8 @@ public static class SupportTicketsEndpoints
             if (string.IsNullOrWhiteSpace(req.Body)) return Results.BadRequest(new { error = "Mensagem vazia." });
             var t = await db.SupportTickets.FirstOrDefaultAsync(x => x.Id == id && x.Kind == SupportTicketKind.Support);
             if (t is null) return Results.NotFound();
+            if (t.SourceChannel == "backoffice" && t.Category == "privacy" && !req.IsInternalNote)
+                return Results.BadRequest(new { error = "Este pedido admite apenas notas internas." });
             var adminId = GetUserId(ctx);
             db.SupportTicketMessages.Add(new SupportTicketMessage
             {

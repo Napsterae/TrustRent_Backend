@@ -36,6 +36,10 @@ public sealed record PropertyChecks(bool Ownership, bool TaxRecordSupplied, bool
 // Aggregate only. Never return counterparty, property, payment or review identifiers.
 public sealed class TrustProfileService(IdentityDbContext identity, LeasingDbContext db, IConfiguration configuration)
 {
+    internal Task<bool> SharingRestrictedAsync(Guid owner, Guid applicant) =>
+        identity.Users.AsNoTracking().AnyAsync(u => (u.Id == owner || u.Id == applicant) &&
+            (u.IsSuspended || u.AnonymizedAt != null));
+
     // Never pass these account-only details to an exchange or its consent digest.
     public async Task<PrivateEvidence?> EvidenceAsync(Guid subject, TrustPolicy policy, DateTime now)
     {

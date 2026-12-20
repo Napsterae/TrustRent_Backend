@@ -107,6 +107,7 @@ public static partial class AdminUsersPublicEndpoints
         {
             var u = await db.Users.FirstOrDefaultAsync(x => x.Id == id);
             if (u is null) return Results.NotFound();
+            if (u.AnonymizedAt.HasValue) return Results.Conflict(new { error = "Não é possível reativar um perfil removido." });
             if (!u.IsSuspended) return Results.BadRequest(new { error = "Não está suspenso." });
             var before = JsonSerializer.Serialize(new { u.IsSuspended });
             u.IsSuspended = false;
@@ -118,16 +119,22 @@ public static partial class AdminUsersPublicEndpoints
             return Results.NoContent();
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.UsersUnsuspend));
 
-        g.MapPost("/{id:guid}/anonymize", async (Guid id, [FromBody] AnonymizeRequest req, IdentityDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        g.MapPost("/{id:guid}/anonymize", async (Guid id, [FromBody] AnonymizeRequest req, IdentityDbContext db,
+            AdminDbContext admin, LeasingDbContext leasing, IAuditLogService audit, HttpContext ctx) =>
         {
+            await using var tx = db.Database.IsNpgsql() ? await db.Database.BeginTransactionAsync(ctx.RequestAborted) : null;
+            if (tx != null)
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""SELECT 1 FROM identity."Users" WHERE "Id" = {id} FOR UPDATE""", ctx.RequestAborted);
             var u = await db.Users.FirstOrDefaultAsync(x => x.Id == id);
             if (u is null) return Results.NotFound();
             if (u.AnonymizedAt.HasValue) return Results.BadRequest(new { error = "Já anonimizado." });
             if (string.IsNullOrWhiteSpace(req.Reason)) return Results.BadRequest(new { error = "Indica o motivo." });
+            if (await ReviewBeforeRemovalAsync(id, admin, leasing, audit, ctx) is { } review) return review;
             var before = JsonSerializer.Serialize(new { u.IsSuspended, u.IsIdentityVerified, u.IsPhoneNumberVerified });
             var anonId = $"deleted-{id:N}";
             u.Name = "Utilizador Anónimo";
-            u.Email = $"{anonId}@trustrent.pt";
+            u.Email = $"{anonId}@removed.invalid";
             u.EmailBlindIndex = EncryptionHelperV2.ComputeBlindIndex(EncryptionHelperV2.NormalizeEmail(u.Email));
             u.Nif = null;
             u.NifBlindIndex = null;
@@ -150,16 +157,23 @@ public static partial class AdminUsersPublicEndpoints
             u.TelegramPendingExpectedPhoneNumber = null;
             u.TelegramPendingVerificationError = null;
             u.TelegramPendingVerificationExpiresAt = null;
+            u.TelegramLinkedAt = null;
+            u.EmailNotificationsEnabled = u.WhatsAppNotificationsEnabled = false;
+            u.PasswordHash = string.Empty;
+            u.IsIdentityVerified = u.IsAddressVerified = u.IsNoDebtVerified = false;
+            u.AddressVerifiedAt = u.IdentityExpiryDate = u.NoDebtExpiryDate = null;
+            u.TrustScore = TrustRent.Modules.Identity.Services.TrustScorePolicy.Baseline;
             u.StripeCustomerId = null;
             u.ProfilePictureUrl = null;
             u.AnonymizedAt = DateTime.UtcNow;
             u.AnonymizedByAdminId = GetAdminId(ctx);
             u.IsSuspended = true;
             u.SuspendedAt = u.SuspendedAt ?? DateTime.UtcNow;
-            u.SuspendedReason = u.SuspendedReason ?? "Anonimizado (RGPD)";
+            u.SuspendedReason = "Perfil removido (RGPD)";
             await db.SaveChangesAsync();
             await audit.WriteAsync(GetAdminId(ctx), "user.anonymize", "User", id.ToString(), before, null, req.Reason, ctx);
-            return Results.Ok(new { message = "Utilizador anonimizado com sucesso." });
+            if (tx != null) await tx.CommitAsync(ctx.RequestAborted);
+            return Results.Ok(new { message = "Identificadores do perfil removidos. Os restantes registos exigem análise separada." });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.UsersAnonymize));
 
         // Admin review package. Check third-party rights before releasing any free text.

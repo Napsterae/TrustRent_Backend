@@ -88,7 +88,8 @@ public record UserProfileDto(
     int TrustScore,
     string? PendingPhoneCountryCode = null,
     string? PendingPhoneNumber = null,
-    string? PendingPhoneContactPlatform = null
+    string? PendingPhoneContactPlatform = null,
+    bool IsSuspended = false
 );
 public record VerificationResultDto(
     bool IsIdentityVerified, 

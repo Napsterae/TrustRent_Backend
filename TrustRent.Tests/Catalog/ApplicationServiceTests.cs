@@ -70,6 +70,23 @@ public class ApplicationServiceTests
 
     // --- SubmitApplicationAsync ---
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SuspendedParticipantCannotStartANewApplication(bool owner)
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        var tenant = Guid.NewGuid();
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+        _userServiceMock.Setup(s => s.GetProfileAsync(owner ? property.LandlordId : tenant))
+            .ReturnsAsync(new TrustRent.Modules.Identity.Models.User { IsSuspended = true });
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.SubmitApplicationAsync(property.Id, tenant, new SubmitApplicationDto { DurationMonths = 12 }));
+        Assert.Empty(context.Applications);
+    }
+
     [Fact]
     public async Task SubmitApplicationAsync_ValidData_CreatesApplication()
     {

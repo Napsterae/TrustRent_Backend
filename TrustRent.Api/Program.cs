@@ -354,6 +354,14 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         
         options.Events = new JwtBearerEvents
         {
+            OnTokenValidated = async context =>
+            {
+                var claim = context.Principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+                var identity = context.HttpContext.RequestServices.GetRequiredService<IdentityDbContext>();
+                if (!Guid.TryParse(claim, out var userId) || !await identity.Users.AsNoTracking()
+                    .AnyAsync(u => u.Id == userId && u.AnonymizedAt == null, context.HttpContext.RequestAborted))
+                    context.Fail("Conta indisponível.");
+            },
             OnMessageReceived = context =>
             {
                 var path = context.HttpContext.Request.Path;

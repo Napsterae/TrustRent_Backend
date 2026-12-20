@@ -6,6 +6,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using TrustRent.Modules.Identity.Contracts.Interfaces;
+using TrustRent.Modules.Identity.Models;
 using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
 using TrustRent.Modules.Leasing.Services;
@@ -29,6 +31,10 @@ public partial class LeaseEndpointsIntegrationTests
         await h.SeedActiveLeaseAsync(id, owner, tenant, 900, durationMonths: 12, allowsRenewal: false);
         using var scope = h.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+        // Suspending new business must leave rental balances and time-sensitive actions available.
+        Mock.Get(scope.ServiceProvider.GetRequiredService<IUserService>())
+            .Setup(s => s.GetProfileAsync(It.IsAny<Guid>()))
+            .ReturnsAsync((Guid userId) => new User { Id = userId, IsSuspended = true });
         var billing = new ArrearsService(db, Mock.Of<INotificationService>(), new ConfigurationBuilder().Build(),
             NullLogger<ArrearsService>.Instance);
         h.ArrearsService.Setup(s => s.ComputeLedger(It.IsAny<Lease>(), It.IsAny<IReadOnlyList<Payment>>(),

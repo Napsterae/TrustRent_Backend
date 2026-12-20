@@ -57,6 +57,7 @@ public class ApplicationService : IApplicationService
             .FirstOrDefaultAsync(p => p.Id == propertyId);
         if (property == null) throw new Exception("Property not found");
 
+        await _userService.RequireMarketplaceAsync(tenantId, property.LandlordId);
         if (dto.DurationMonths < 0)
             throw new Exception("Indica uma duração válida para o contrato.");
 
@@ -377,6 +378,8 @@ public class ApplicationService : IApplicationService
         string notificationMsg = "";
 
         if (!isLandlord && !isPrincipalTenant) throw new UnauthorizedAccessException();
+        if (dto.Action != "Reject")
+            await _userService.RequireMarketplaceAsync(property.LandlordId, application.TenantId, application.CoTenantUserId);
         if (application.LeaseId.HasValue || application.Status is not
             (ApplicationStatus.Pending or ApplicationStatus.VisitCounterProposed or ApplicationStatus.VisitAccepted or
              ApplicationStatus.InterestConfirmed or ApplicationStatus.IncomeValidationRequested or

@@ -41,6 +41,7 @@ public class PropertyService : IPropertyService
         IList<Guid>? amenityIds = null,
         IList<int>? acceptedPeriodicities = null)
     {
+        await _userService.RequireMarketplaceAsync(landlordId);
         ValidateFinancialTerms(dto);
         ValidateLeaseTerms(dto, acceptedPeriodicities);
         if (dto.IsPublic)
@@ -215,6 +216,7 @@ public class PropertyService : IPropertyService
 
         if (property == null) throw new Exception("Imóvel não encontrado ou não te pertence.");
 
+        if (dto.IsPublic) await _userService.RequireMarketplaceAsync(landlordId);
         if (dto.IsPublic && property.TenantId.HasValue)
             throw new InvalidOperationException("Confirme a entrega do imóvel antes de voltar a publicar.");
 

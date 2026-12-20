@@ -17,6 +17,31 @@ public class PropertyRepositoryTests
         return new CatalogDbContext(options);
     }
 
+    [Fact]
+    public async Task SuspendedListingIsExcludedBeforePagingAndCountWithoutDeletingIt()
+    {
+        await using var catalog = CreateContext();
+        await using var users = new TrustRent.Modules.Identity.Contracts.Database.IdentityDbContext(
+            new DbContextOptionsBuilder<TrustRent.Modules.Identity.Contracts.Database.IdentityDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var hidden = CreateProperty("Paused", 900m, DateTime.UtcNow);
+        var visible = CreateProperty("Active", 850m, DateTime.UtcNow.AddDays(-1));
+        catalog.AddRange(hidden, visible);
+        await catalog.SaveChangesAsync();
+        var owner = new TrustRent.Modules.Identity.Models.User { Id = hidden.LandlordId, IsSuspended = true };
+        users.Add(owner);
+        await users.SaveChangesAsync();
+        using var unit = new CatalogUnitOfWork(catalog, users);
+        var repo = unit.Properties;
+        var found = await repo.SearchAsync(new PropertySearchQuery());
+        Assert.Equal(1, found.TotalCount);
+        Assert.Equal(visible.Id, Assert.Single(found.Items).Id);
+        Assert.True(hidden.IsPublic);
+        owner.IsSuspended = false;
+        await users.SaveChangesAsync();
+        Assert.Equal(2, (await repo.SearchAsync(new PropertySearchQuery())).TotalCount);
+    }
+
     private static Property CreateProperty(
         string title,
         decimal price,
