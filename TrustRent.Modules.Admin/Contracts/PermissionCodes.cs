@@ -147,7 +147,7 @@ public static class PermissionCodes
         (PaymentsManualCharge, "Cobrança manual", "Pagamentos"),
         (PaymentsManualMarkPaid, "Marcar pagamento como pago", "Pagamentos"),
         (PaymentsViewStripe, "Ver dados Stripe", "Pagamentos"),
-        (PaymentsDac7Export, "Exportar relatório anual DAC7", "Pagamentos"),
+        (PaymentsDac7Export, "Exportar dados internos de conferência DAC7", "Pagamentos"),
         (PaymentsManageStripeAccounts, "Gerir contas Stripe", "Pagamentos"),
 
         (TicketsMaintenanceRead, "Ler tickets de manutenção", "Tickets"),

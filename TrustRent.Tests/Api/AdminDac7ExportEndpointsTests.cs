@@ -86,7 +86,7 @@ public class AdminDac7ExportEndpointsTests
             });
         }
 
-        // Succeeded payment with no PaidAt — falls back to CreatedAt (still 2026)
+        // Undated capture is flagged across years and excluded from all annual totals
         harness.LeasingDb.Payments.Add(new Payment
         {
             Id = Guid.NewGuid(),
@@ -174,29 +174,33 @@ public class AdminDac7ExportEndpointsTests
 
         var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(2026, payload.GetProperty("year").GetInt32());
+        Assert.False(payload.GetProperty("filingReady").GetBoolean());
+        Assert.Equal(1, payload.GetProperty("undatedAllYears").GetInt32());
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.True(response.Headers.CacheControl?.Private);
         Assert.Equal(1, payload.GetProperty("landlordCount").GetInt32());
-        Assert.Equal(4700m, payload.GetProperty("totalGrossRentalIncome").GetDecimal());
-        Assert.Equal(470m, payload.GetProperty("totalPlatformFees").GetDecimal());
+        Assert.Equal(4000m, payload.GetProperty("totalGrossRentalIncome").GetDecimal());
+        Assert.Equal(400m, payload.GetProperty("totalPlatformFees").GetDecimal());
 
         var landlord = payload.GetProperty("landlords")[0];
         Assert.Equal(landlordId, landlord.GetProperty("landlordId").GetGuid());
         Assert.Equal("Terra Fernandes", landlord.GetProperty("name").GetString());
         Assert.Equal("123456789", landlord.GetProperty("nif").GetString());
         Assert.Equal("Rua das Flores 12", landlord.GetProperty("address").GetString());
-        Assert.Equal(4700m, landlord.GetProperty("grossRentalIncome").GetDecimal());
-        Assert.Equal(470m, landlord.GetProperty("platformFees").GetDecimal());
+        Assert.Equal(4000m, landlord.GetProperty("grossRentalIncome").GetDecimal());
+        Assert.Equal(400m, landlord.GetProperty("platformFees").GetDecimal());
         Assert.Equal(2, landlord.GetProperty("leaseCount").GetInt32());
-        Assert.Equal(6, landlord.GetProperty("paymentCount").GetInt32());
+        Assert.Equal(5, landlord.GetProperty("paymentCount").GetInt32());
         Assert.Equal(2, landlord.GetProperty("properties").GetArrayLength());
 
         foreach (var prop in landlord.GetProperty("properties").EnumerateArray())
         {
             if (prop.GetProperty("propertyId").GetGuid() == property1)
             {
-                Assert.Equal(3700m, prop.GetProperty("grossRentalIncome").GetDecimal());
-                Assert.Equal(370m, prop.GetProperty("platformFees").GetDecimal());
+                Assert.Equal(3000m, prop.GetProperty("grossRentalIncome").GetDecimal());
+                Assert.Equal(300m, prop.GetProperty("platformFees").GetDecimal());
                 Assert.Equal(1, prop.GetProperty("leaseCount").GetInt32());
-                Assert.Equal(4, prop.GetProperty("paymentCount").GetInt32());
+                Assert.Equal(3, prop.GetProperty("paymentCount").GetInt32());
                 Assert.Equal(lease1, prop.GetProperty("leaseReferences")[0].GetGuid());
             }
             else
@@ -214,6 +218,60 @@ public class AdminDac7ExportEndpointsTests
             && a.Action == "dac7.export"
             && a.EntityId == "2026");
         Assert.NotNull(audit);
+    }
+
+    [Fact]
+    public async Task PreviewSeparatesAdvanceDepositAndRefundUsesLisbonQuarterAndFlagsUncertainRows()
+    {
+        await using var harness = await Dac7Harness.CreateAsync();
+        var owner = Guid.NewGuid();
+        var lease = new Lease { Id = Guid.NewGuid(), LandlordId = owner, PropertyId = Guid.NewGuid(),
+            ApplicationId = Guid.NewGuid(), TenantId = Guid.NewGuid() };
+        harness.LeasingDb.Leases.Add(lease);
+        Payment Row(PaymentType type, decimal amount, decimal fee)
+        {
+            var payment = new Payment { Id = Guid.NewGuid(), LeaseId = lease.Id, TenantId = lease.TenantId,
+                LandlordId = owner, Type = type, Status = PaymentStatus.Succeeded, Amount = amount, PlatformFee = fee,
+                PaidAt = new DateTime(2026, 8, 1, 0, 0, 0, DateTimeKind.Utc) };
+            harness.LeasingDb.Payments.Add(payment);
+            return payment;
+        }
+        var checkout = Row(PaymentType.InitialPayment, 2700.50m, 60m);
+        checkout.Status = PaymentStatus.PartiallyRefunded;
+        checkout.RentAmount = 900.25m;
+        checkout.AdvanceRentAmount = 900.25m;
+        checkout.DepositAmount = 900m;
+        checkout.ProviderConfirmedAt = new DateTime(2026, 3, 31, 23, 30, 0, DateTimeKind.Utc);
+        Row(PaymentType.DepositRefund, -900m, 0m);
+        Row(PaymentType.MutualExitRefund, -500m, 0m);
+        Row(PaymentType.MonthlyRentRefund, -130m, -10m);
+        Row(PaymentType.MonthlyRent, 150m, 10m).RequiresReconciliation = true;
+        Row(PaymentType.MonthlyRent, 150m, 10m).LandlordId = Guid.NewGuid();
+        Row(PaymentType.InitialPayment, 150m, 10m);
+        Row(PaymentType.MonthlyRent, 150m, 10m).AmountReceived = 120m;
+        Row(PaymentType.MonthlyRent, 100m, 10m).ProviderConfirmedAt =
+            new DateTime(2025, 12, 31, 23, 59, 0, DateTimeKind.Utc);
+        await harness.LeasingDb.SaveChangesAsync();
+
+        const string url = "/api/admin/dac7/export?year=2026";
+        var response = await harness.SendAdminAsync(url, Guid.NewGuid(), PermissionCodes.PaymentsDac7Export);
+        var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1800.50m, payload.GetProperty("totalGrossRentalIncome").GetDecimal());
+        Assert.Equal(60m, payload.GetProperty("totalPlatformFees").GetDecimal());
+        Assert.Equal(4, payload.GetProperty("excludedMovements").GetInt32());
+        var quarters = payload.GetProperty("landlords")[0].GetProperty("properties")[0].GetProperty("quarters");
+        Assert.Equal(2, quarters.GetArrayLength());
+        Assert.Equal(2, quarters[0].GetProperty("quarter").GetInt32());
+        Assert.Equal(0, quarters[0].GetProperty("datesToVerify").GetInt32());
+        Assert.Equal(3, quarters[1].GetProperty("quarter").GetInt32());
+        Assert.Equal(630m, quarters[1].GetProperty("rentRefunds").GetDecimal());
+        Assert.Equal(10m, quarters[1].GetProperty("feeRefunds").GetDecimal());
+        Assert.Equal(2, quarters[1].GetProperty("datesToVerify").GetInt32());
+        var csv = await harness.SendAdminAsync(url + "&format=csv", Guid.NewGuid(), PermissionCodes.PaymentsDac7Export);
+        var lines = (await csv.Content.ReadAsStringAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+        Assert.Contains(",1800.50,60,2,", lines[1]);
+        Assert.Contains(",3,630,10,2,4,0,false", lines[2]);
     }
 
     [Fact]
