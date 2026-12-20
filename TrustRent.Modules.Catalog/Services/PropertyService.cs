@@ -100,7 +100,7 @@ public class PropertyService : IPropertyService
             }
         }
 
-        var moderationWarning = ApplyListingModeration(property);
+        var moderationWarning = ApplyListingModeration(property, dto);
         property.IsUnderMaintenance = true;
         await _uow.Properties.AddAsync(property);
         await _uow.SaveChangesAsync();
@@ -116,7 +116,11 @@ public class PropertyService : IPropertyService
     {
         var properties = await _uow.Properties.GetByLandlordIdWithImagesAsync(landlordId);
 
-        return properties.ToSummaryDtoList();
+        return properties.Select(p => p.ToSummaryDto() with
+        {
+            ListingReviewStatus = p.ReviewRequestedAt.HasValue ? "review" :
+                p.ModerationStatus is "flagged" or "rejected" ? p.ModerationStatus : null
+        }).ToList();
     }
 
     // Vai buscar o imóvel e traz as imagens agarradas
@@ -241,7 +245,6 @@ public class PropertyService : IPropertyService
         if (previousKey != DeclarationEvidence.PropertyKey(property)) property.RentDeclarationId = null;
         RecordDeclaration(property, dto);
         property.UpdatedAt = DateTime.UtcNow;
-        var moderationWarning = ApplyListingModeration(property);
         await ApplyOwnershipVerificationAsync(property, landlordId, dto, cadernetaChanged);
         CheckPublication(property, dto);
         AmenityCatalog.ApplyPropertyFeatureFlags(property, normalizedAmenityIds);
@@ -281,8 +284,9 @@ public class PropertyService : IPropertyService
             });
         }
 
-        if (OwnerAuthority.Apply(property, dto.AdditionalOwners, previousScope, cadernetaChanged))
-            moderationWarning = OwnerAuthority.Pending;
+        var pendingAuthority = OwnerAuthority.Apply(property, dto.AdditionalOwners, previousScope, cadernetaChanged);
+        var moderationWarning = ApplyListingModeration(property, dto);
+        if (pendingAuthority) moderationWarning = OwnerAuthority.Pending;
 
         // 5. Gestão de Imagens
         var imagesToRemove = property.Images.Where(img => !retainedImageIds.Contains(img.Id)).ToList();
@@ -412,23 +416,40 @@ public class PropertyService : IPropertyService
         property.RentDeclarationId = record.Id;
     }
 
-    private static string? ApplyListingModeration(Property property)
+    private static string? ApplyListingModeration(Property property, CreatePropertyDto dto)
     {
-        if (ListingTextModerationFilter.TryFlag(property.Title, property.Description, property.FurnishedDescription, out var reason))
+        property.ModerationVersion = Guid.NewGuid();
+        property.ReviewRequestedAt = null;
+        property.ReviewNote = null;
+        var publish = property.IsPublic && property.RentDeclarationId.HasValue;
+        var flagged = ListingTextModerationFilter.TryFlag(property.Title, property.Description,
+            property.FurnishedDescription, out var reason);
+
+        // A text check can never replace a human rejection, even on a private draft.
+        if (property.ModerationStatus == "rejected" || flagged)
         {
             property.IsPublic = false;
-            property.ModerationStatus = "flagged";
-            property.ModerationReason = reason;
-            return reason;
+            if (property.ModerationStatus != "rejected")
+            {
+                property.ModerationStatus = "flagged";
+                property.ModerationReason = reason;
+            }
+            if (!publish) return null;
+            var note = dto.ReviewNote?.Trim();
+            if (note?.Length > 1000)
+                throw new ArgumentException("O pedido de revisão pode ter até 1000 caracteres.");
+            property.ReviewNote = string.IsNullOrEmpty(note) ? null : note;
+            property.ReviewRequestedAt = DateTime.UtcNow;
+            return property.ModerationStatus == "rejected"
+                ? "Pedido de revisão enviado. O anúncio mantém-se privado até nova aprovação da equipa."
+                : reason;
         }
 
-        if (property.IsPublic && property.ModerationStatus == "flagged" && property.RentDeclarationId.HasValue)
+        if (property.ModerationStatus == "flagged")
         {
-            // Text is clean again: release the flag so the landlord can publish.
             property.ModerationStatus = "pending";
             property.ModerationReason = null;
         }
-
         return null;
     }
 

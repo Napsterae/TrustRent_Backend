@@ -42,6 +42,9 @@ public class CatalogDbContext : DbContext
         modelBuilder.HasPostgresExtension("pg_trgm");
         modelBuilder.HasPostgresExtension("unaccent");
 
+        modelBuilder.Entity<Property>().Property(p => p.ModerationVersion).IsConcurrencyToken();
+        modelBuilder.Entity<Property>().Property(p => p.ReviewNote).HasMaxLength(1000);
+        modelBuilder.Entity<Property>().Property(p => p.RejectionNotice).HasMaxLength(1000);
         modelBuilder.Entity<Property>().Property(p => p.AuthorityConcurrency).IsConcurrencyToken();
         modelBuilder.Entity<OwnerMandate>(b =>
         {

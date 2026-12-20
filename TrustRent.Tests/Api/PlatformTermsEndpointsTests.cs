@@ -85,6 +85,44 @@ public class PlatformTermsEndpointsTests
         return app;
     }
 
+    [Theory]
+    [InlineData("flagged")]
+    [InlineData("rejected")]
+    public async Task PrivateReview_IsHiddenFromPublicAndTenantEvenWithStaleVisibility(string status)
+    {
+        await using var app = await StartAsync();
+        var property = new TrustRent.Modules.Catalog.Models.Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), RentDeclarationId = Guid.NewGuid(),
+            ModerationStatus = status, ReviewNote = "Owner-only discussion", RejectionNotice = "Review the title",
+            ModerationReason = status == "flagged" ? "Text flag" : "Internal reason",
+            LeaseRegime = TrustRent.Shared.Models.LeaseRegime.PermanentHousing, IsPublic = true,
+            IsUnderMaintenance = false, EnergyClass = "B", EnergyCertificateNumber = "123",
+            EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1)
+        };
+        Mock.Get(app.Services.GetRequiredService<IPropertyService>()).Setup(x => x.GetPropertyByIdAsync(property.Id))
+            .ReturnsAsync(property);
+        var client = app.GetTestClient();
+        var path = "/api/properties/" + property.Id;
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(path)).StatusCode);
+
+        client.DefaultRequestHeaders.Add("TestAccount", property.LandlordId.ToString());
+        var owner = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.False(owner.GetProperty("isPublic").GetBoolean());
+        var review = owner.GetProperty("listingReview");
+        Assert.Equal(property.ReviewNote, review.GetProperty("reviewNote").GetString());
+        Assert.Equal(status == "flagged" ? "Text flag" : "Review the title", review.GetProperty("reason").GetString());
+        Assert.DoesNotContain("Internal reason", owner.GetRawText());
+
+        property.TenantId = Guid.NewGuid();
+        client.DefaultRequestHeaders.Remove("TestAccount");
+        client.DefaultRequestHeaders.Add("TestAccount", property.TenantId.ToString());
+        var tenant = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.DoesNotContain(property.ReviewNote, tenant.GetRawText());
+        Assert.DoesNotContain("Internal reason", tenant.GetRawText());
+        Assert.DoesNotContain("Review the title", tenant.GetRawText());
+    }
+
     private static async Task<PlatformTermsStatus> Current(HttpClient client) =>
         (await client.GetFromJsonAsync<PlatformTermsStatus>("/api/platform-terms/status"))!;
 

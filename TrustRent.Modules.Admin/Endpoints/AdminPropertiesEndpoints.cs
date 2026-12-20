@@ -28,7 +28,8 @@ public static class AdminPropertiesEndpoints
 
     private static string NormalizeDigits(string? value) => new((value ?? string.Empty).Where(char.IsDigit).ToArray());
 
-    public record ModerateRequest(string Status, string? Reason, Guid? DeclarationId = null); // approved|rejected|pending
+    public record ModerateRequest(string Status, string? Reason, Guid? DeclarationId = null,
+        Guid? ModerationVersion = null, string? RejectionNotice = null); // approved|rejected|pending
     public record BlockRequest(string Reason);
     public record FeatureRequest(bool Featured);
     public record VerifyOwnershipRequest(string? Reason, int? AdditionalOwners = null);
@@ -76,7 +77,10 @@ public static class AdminPropertiesEndpoints
 
                 query = query.Where(p => matchingLandlordIds.Contains(p.LandlordId));
             }
-            if (!string.IsNullOrWhiteSpace(status)) query = query.Where(p => p.ModerationStatus == status);
+            if (status == "review")
+                query = query.Where(p => p.ReviewRequestedAt != null &&
+                    (p.ModerationStatus == "flagged" || p.ModerationStatus == "rejected"));
+            else if (!string.IsNullOrWhiteSpace(status)) query = query.Where(p => p.ModerationStatus == status);
             if (blocked.HasValue) query = query.Where(p => p.IsBlocked == blocked.Value);
             if (!string.IsNullOrWhiteSpace(ownershipStatus) && Enum.TryParse<OwnershipVerificationStatus>(ownershipStatus, ignoreCase: true, out var parsedOwnershipStatus))
                 query = query.Where(p => p.OwnershipVerificationStatus == parsedOwnershipStatus);
@@ -87,6 +91,7 @@ public static class AdminPropertiesEndpoints
                 .Select(p => new
                 {
                     p.Id, p.Title, p.LandlordId, p.Price, p.Municipality, p.District,
+                    p.ModerationVersion, p.ReviewRequestedAt, p.ReviewNote,
                     p.RentDeclarationId, p.ModerationStatus, p.ModerationReason, p.IsBlocked, p.IsPublic, p.IsFeatured, p.CreatedAt,
                     p.OwnershipVerificationStatus, p.OwnershipVerifiedAt, p.OwnershipVerificationWarning
                 })
@@ -110,7 +115,7 @@ public static class AdminPropertiesEndpoints
                     p.Municipality,
                     p.District,
                     p.ModerationStatus,
-                    p.ModerationReason,
+                    p.ModerationReason, p.ModerationVersion, p.ReviewRequestedAt, p.ReviewNote,
                     p.IsBlocked,
                     p.RentDeclarationId,
                     p.IsPublic,
@@ -168,7 +173,7 @@ public static class AdminPropertiesEndpoints
                     x.CreatedAt,
                     x.UpdatedAt,
                     x.ModerationStatus,
-                    x.ModerationReason,
+                    x.ModerationReason, x.ModerationVersion, x.ReviewRequestedAt, x.ReviewNote,
                     x.ModeratedAt,
                     x.ModeratedByAdminId,
                     x.IsBlocked,
@@ -363,7 +368,7 @@ public static class AdminPropertiesEndpoints
                 p.CreatedAt,
                 p.UpdatedAt,
                 p.ModerationStatus,
-                p.ModerationReason,
+                p.ModerationReason, p.ModerationVersion, p.ReviewRequestedAt, p.ReviewNote,
                 p.ModeratedAt,
                 p.ModeratedByAdminId,
                 p.IsBlocked,
@@ -429,12 +434,17 @@ public static class AdminPropertiesEndpoints
             if (status == "approved" && await identityDb.Users.AsNoTracking().AnyAsync(u =>
                 u.Id == p.LandlordId && (u.IsSuspended || u.AnonymizedAt != null)))
                 return Results.Conflict(new { error = "A conta do senhorio não permite publicar anúncios." });
-            var flagged = p.ModerationStatus == "flagged";
-            var before = JsonSerializer.Serialize(new { p.ModerationStatus, p.ModerationReason, p.IsPublic, p.RentDeclarationId });
-            p.ModerationStatus = status;
-            p.ModerationReason = req.Reason;
-            p.ModeratedAt = DateTime.UtcNow;
-            p.ModeratedByAdminId = adminId;
+            if (p.ModerationVersion != req.ModerationVersion)
+                return Results.Conflict(new { error = "O anúncio ou a decisão mudou. Atualiza a página e revê a versão atual." });
+            var reviewing = p.ModerationStatus is "flagged" or "rejected";
+            if (reviewing && status == "pending")
+                return Results.Conflict(new { error = "É necessária uma decisão explícita sobre este anúncio." });
+            if (reviewing && status == "approved" && p.ReviewRequestedAt == null)
+                return Results.Conflict(new { error = "O senhorio ainda não pediu a publicação desta versão." });
+            if (status == "rejected" && (string.IsNullOrWhiteSpace(req.RejectionNotice) || req.RejectionNotice.Length > 1000))
+                return Results.BadRequest(new { error = "Indica ao senhorio o motivo da rejeição (até 1000 caracteres)." });
+            var before = JsonSerializer.Serialize(new { p.ModerationStatus, p.ModerationReason, p.IsPublic, p.RentDeclarationId,
+                p.ModerationVersion, p.ReviewRequestedAt });
             if (status == "approved")
             {
                 // Admin approval publishes the listing: the same legal publication gate applies
@@ -442,6 +452,7 @@ public static class AdminPropertiesEndpoints
                 try
                 {
                     if (p.IsBlocked) return Results.BadRequest(new { error = "Imóvel bloqueado." });
+                    if (p.IsUnderMaintenance) return Results.Conflict(new { error = "Aguarda pela conclusão da atualização do anúncio." });
                     if (p.AdditionalOwners > 0 && !p.AuthorityComplete)
                         return Results.BadRequest(new { Error = "Faltam autorizações de outros titulares." });
                     PropertyPublicationValidator.ValidatePublication(p);
@@ -457,18 +468,29 @@ public static class AdminPropertiesEndpoints
                         return Results.BadRequest(new { error = "O senhorio tem de confirmar uma declaração de arrendamento válida antes da publicação." });
                     if (req.DeclarationId != record.Id)
                         return Results.BadRequest(new { error = "A declaração mudou. Atualiza a página e confirma os dados." });
-                    if (flagged && string.IsNullOrWhiteSpace(req.Reason))
+                    if (reviewing && string.IsNullOrWhiteSpace(req.Reason))
                         return Results.BadRequest(new { error = "Indica o motivo da aprovação do anúncio sinalizado." });
                 }
                 catch (InvalidOperationException ex)
                 {
                     return Results.BadRequest(new { error = ex.Message });
                 }
-                p.IsPublic = true;
             }
-            if (status != "approved") p.IsPublic = false;
-            await db.SaveChangesAsync();
-            await audit.WriteAsync(adminId, $"property.moderate.{status}", "Property", id.ToString(), before, JsonSerializer.Serialize(new { p.ModerationStatus, p.ModerationReason, p.IsPublic, p.RentDeclarationId }), req.Reason, ctx);
+            p.IsPublic = status == "approved";
+            p.ModerationStatus = status;
+            p.RejectionNotice = status == "rejected" ? req.RejectionNotice!.Trim() : null;
+            p.ModerationReason = p.RejectionNotice ?? req.Reason?.Trim();
+            p.ModeratedAt = DateTime.UtcNow;
+            p.ModeratedByAdminId = adminId;
+            p.ModerationVersion = Guid.NewGuid();
+            p.ReviewRequestedAt = null;
+            p.ReviewNote = null;
+            try { await db.SaveChangesAsync(); }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Results.Conflict(new { error = "O anúncio mudou durante a revisão. Atualiza a página." });
+            }
+            await audit.WriteAsync(adminId, $"property.moderate.{status}", "Property", id.ToString(), before, JsonSerializer.Serialize(new { p.ModerationStatus, p.ModerationReason, p.IsPublic, p.RentDeclarationId, p.ModerationVersion }), p.ModerationReason, ctx);
             return Results.NoContent();
         }).RequireAuthorization(AdminModuleExtensions.AdminPolicy);
 
@@ -478,6 +500,9 @@ public static class AdminPropertiesEndpoints
             if (p is null) return Results.NotFound();
             if (p.IsBlocked) return Results.BadRequest(new { error = "Já bloqueado." });
             var before = JsonSerializer.Serialize(new { p.IsBlocked, p.IsPublic });
+            if (string.IsNullOrWhiteSpace(req.Reason))
+                return Results.BadRequest(new { error = "Indica o motivo do bloqueio." });
+            p.ModerationVersion = Guid.NewGuid();
             p.IsBlocked = true;
             p.BlockedAt = DateTime.UtcNow;
             p.BlockedByAdminId = GetAdminId(ctx);
@@ -494,6 +519,7 @@ public static class AdminPropertiesEndpoints
             if (p is null) return Results.NotFound();
             if (!p.IsBlocked) return Results.BadRequest(new { error = "Não está bloqueado." });
             var before = JsonSerializer.Serialize(new { p.IsBlocked });
+            p.ModerationVersion = Guid.NewGuid();
             p.IsBlocked = false;
             p.BlockedAt = null;
             p.BlockedByAdminId = null;
@@ -543,7 +569,10 @@ public static class AdminPropertiesEndpoints
                 p.AuthorityRevision = Guid.NewGuid();
                 p.AuthorityConcurrency = Guid.NewGuid();
                 p.RentDeclarationId = null;
+                p.ReviewRequestedAt = null;
+                p.ReviewNote = null;
             }
+            p.ModerationVersion = Guid.NewGuid();
             p.OwnershipVerificationStatus = OwnershipVerificationStatus.Verified;
             p.OwnershipVerifiedAt = DateTime.UtcNow;
             p.OwnershipVerifiedByAdminId = adminId;

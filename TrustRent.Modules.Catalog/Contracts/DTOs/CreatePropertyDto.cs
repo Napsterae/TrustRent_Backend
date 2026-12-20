@@ -2,6 +2,7 @@ namespace TrustRent.Modules.Catalog.Contracts.DTOs;
 
 public class CreatePropertyDto
 {
+    public string? ReviewNote { get; set; }
     public string? AcceptedDeclarationVersion { get; set; }
     public string? DeclarationIp { get; set; }
     public int AdditionalOwners { get; set; }

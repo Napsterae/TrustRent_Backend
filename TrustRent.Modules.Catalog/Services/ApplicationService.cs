@@ -84,7 +84,7 @@ public class ApplicationService : IApplicationService
         if (!NifValidator.IsValid(tenantNif))
             throw new Exception("NIF inválido: o dígito de controlo não corresponde. Verifica os 9 dígitos.");
 
-        if (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || property.AdditionalOwners > 0 && !property.AuthorityComplete || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance
+        if (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || property.ModerationStatus is "flagged" or "rejected" || property.AdditionalOwners > 0 && !property.AuthorityComplete || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance
             || string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
             || !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date))
             throw new Exception("Este imóvel já não está disponível para novas candidaturas.");

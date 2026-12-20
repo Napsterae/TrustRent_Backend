@@ -836,6 +836,27 @@ public class ApplicationServiceTests
 
     // --- B4: Duração padrão (5 anos), teto 30 anos e contratos sem prazo ---
 
+    [Theory]
+    [InlineData("rejected")]
+    [InlineData("flagged")]
+    public async Task NewApplication_DeniedWhenVisibilityConflictsWithModeration(string status)
+    {
+        var (service, context) = CreateService();
+        var property = CreateTestProperty();
+        property.IsPublic = true;
+        property.ModerationStatus = status;
+        context.Properties.Add(property);
+        await context.SaveChangesAsync();
+        var error = await Assert.ThrowsAsync<Exception>(() => service.SubmitApplicationAsync(
+            property.Id, Guid.NewGuid(), new SubmitApplicationDto
+            {
+                TenantNif = "234567899", DurationMonths = 12, Message = "Candidatura de teste"
+            }));
+        Assert.Contains("não está disponível", error.Message);
+        Assert.Empty(context.Applications);
+        context.Dispose();
+    }
+
     [Fact]
     public async Task SubmitApplicationAsync_ZeroDuration_DefaultsTo60Months()
     {

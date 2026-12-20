@@ -853,6 +853,43 @@ public class PropertyServiceTests
         Assert.NotNull(property.ModerationReason);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RejectedEdit_StaysPrivateThroughFlagAndCorrection(bool publish)
+    {
+        var service = CreateService();
+        var property = new Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), ModerationStatus = "rejected",
+            ModerationReason = "Decisão anterior", RejectionNotice = "Corrige o anúncio.",
+            ModeratedAt = DateTime.UtcNow, ModeratedByAdminId = Guid.NewGuid()
+        };
+        _propertyRepoMock.Setup(r => r.GetByIdAndLandlordWithImagesAsync(property.Id, property.LandlordId))
+            .ReturnsAsync(property);
+        var dto = CreatePublishablePropertyDto();
+        dto.ReviewNote = " Já fiz a correção. ";
+        var title = dto.Title;
+        dto.Title = "T2 só para mulheres";
+        async Task<string?> Save() => await service.UpdatePropertyAsync(property.Id, property.LandlordId, dto,
+            Enumerable.Empty<FileDto>(), [], [], -1, null, acceptedPeriodicities: CreateValidAcceptedPeriodicities());
+        await Save();
+        var version = property.ModerationVersion;
+        Assert.Equal("rejected", property.ModerationStatus);
+        Assert.False(property.IsPublic);
+        dto.Title = title;
+        dto.IsPublic = publish;
+        var warning = await Save();
+        Assert.NotEqual(version, property.ModerationVersion);
+        Assert.False(property.IsPublic);
+        Assert.Equal("rejected", property.ModerationStatus);
+        Assert.Equal("Decisão anterior", property.ModerationReason);
+        Assert.Equal("Corrige o anúncio.", property.RejectionNotice);
+        Assert.Equal(publish, property.ReviewRequestedAt.HasValue);
+        Assert.Equal(publish ? "Já fiz a correção." : null, property.ReviewNote);
+        Assert.Equal(publish, warning != null);
+    }
+
     [Fact]
     public async Task UpdatePropertyAsync_CleanText_ReleasesPreviousFlag()
     {
@@ -889,6 +926,8 @@ public class PropertyServiceTests
 
         Assert.Null(warning);
         Assert.Equal("pending", property.ModerationStatus);
+        Assert.True(property.IsPublic);
+        Assert.Null(property.ReviewRequestedAt);
         Assert.Null(property.ModerationReason);
     }
 

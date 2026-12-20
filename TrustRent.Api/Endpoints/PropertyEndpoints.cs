@@ -20,6 +20,18 @@ namespace TrustRent.Api.Endpoints;
 
 public static class PropertyEndpoints
 {
+    private static object? ReviewFor(TrustRent.Modules.Catalog.Models.Property? property, Guid? actor)
+    {
+        if (property == null || actor != property.LandlordId || property.ModerationStatus is not ("flagged" or "rejected"))
+            return null;
+        return new
+        {
+            Status = property.ModerationStatus, property.ReviewRequestedAt,
+            Reason = property.ModerationStatus == "flagged" ? property.ModerationReason : property.RejectionNotice,
+            property.ReviewNote
+        };
+    }
+
     private static decimal? ReadAmount(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
@@ -93,6 +105,7 @@ public static class PropertyEndpoints
                     AdditionalOwners = string.IsNullOrWhiteSpace(form["additionalOwners"]) ? 0
                         : int.TryParse(form["additionalOwners"], out var additional) ? additional : -1,
                     IsPublic = form["isPublic"] == "true",
+                    ReviewNote = form["reviewNote"].ToString(),
                     AcceptedDeclarationVersion = form["acceptedDeclarationVersion"].ToString(),
                     DeclarationIp = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
                     HasOfficialContract = form["hasOfficialContract"] == "true",
@@ -245,7 +258,7 @@ public static class PropertyEndpoints
                     return new
                     {
                         p.Id, p.Title, p.District, p.Municipality, p.Parish,
-                        p.IsPublic, p.IsUnderMaintenance, p.MainImageUrl, p.RequiresDeclaration,
+                        p.IsPublic, p.IsUnderMaintenance, p.MainImageUrl, p.RequiresDeclaration, p.ListingReviewStatus,
                         ActiveLeaseEndDate = lease?.EndDate,
                         ActiveLeaseStatus = lease?.Status.ToString()
                     };
@@ -368,6 +381,7 @@ public static class PropertyEndpoints
                     AdditionalOwners = string.IsNullOrWhiteSpace(form["additionalOwners"]) ? 0
                         : int.TryParse(form["additionalOwners"], out var additional) ? additional : -1,
                     IsPublic = form["isPublic"] == "true",
+                    ReviewNote = form["reviewNote"].ToString(),
                     AcceptedDeclarationVersion = form["acceptedDeclarationVersion"].ToString(),
                     DeclarationIp = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
                     HasOfficialContract = form["hasOfficialContract"] == "true",
@@ -484,7 +498,11 @@ public static class PropertyEndpoints
 
                 var moderationWarning = await propertyService.UpdatePropertyAsync(id, userId, dto, newImageFiles, imageCategories, retainedImageIds, mainImageIndex, mainRetainedImageId, amenityIds, acceptedPeriodicities);
 
-                return Results.Ok(new { Message = "Imóvel atualizado com sucesso!", Warning = moderationWarning });
+                return Results.Ok(new
+                {
+                    Message = "Imóvel atualizado com sucesso!", Warning = moderationWarning,
+                    ListingReview = moderationWarning == null ? null : ReviewFor(await propertyService.GetPropertyByIdAsync(id), userId)
+                });
             }
             catch (Exception ex)
             {
@@ -612,7 +630,7 @@ public static class PropertyEndpoints
             // Private listings stay accessible to the owner and existing participants.
             if (currentUserId != property.LandlordId && !(currentUserId.HasValue && currentUserId == property.TenantId)
                 && (existingApplication == null || !IsActiveApplicationStatus(existingApplication.Status))
-                && (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || property.AdditionalOwners > 0 && !property.AuthorityComplete || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance || property.TenantId.HasValue
+                && (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || property.ModerationStatus is "flagged" or "rejected" || property.AdditionalOwners > 0 && !property.AuthorityComplete || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance || property.TenantId.HasValue
                     || string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
                 || !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date)))
                 return Results.NotFound();
@@ -648,7 +666,8 @@ public static class PropertyEndpoints
                 property.AllowsPets,
                 property.IsFurnished,
                 property.FurnishedDescription,
-                property.IsPublic,
+                IsPublic = property.IsPublic && property.ModerationStatus is not ("flagged" or "rejected"),
+                ListingReview = ReviewFor(property, currentUserId),
                 
                 // Dados Sensíveis (Mascarados se não tiver permissão)
                 Street = showFullAddress ? property.Street : "Morada visível após agendamento de visita",

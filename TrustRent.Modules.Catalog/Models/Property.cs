@@ -53,6 +53,12 @@ public class Property
     // Backoffice / moderação
     public string ModerationStatus { get; set; } = "pending"; // pending|approved|rejected
     public string? ModerationReason { get; set; }
+    public Guid? ModerationVersion { get; set; }
+    public DateTime? ReviewRequestedAt { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ReviewNote { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? RejectionNotice { get; set; }
     public DateTime? ModeratedAt { get; set; }
     public Guid? ModeratedByAdminId { get; set; }
     public bool IsBlocked { get; set; } = false;

@@ -37,9 +37,9 @@ public class AdminPropertiesOwnershipEndpointsTests
         await using var harness = await AdminPropertyHarness.CreateAsync();
         var property = new Property
         {
-            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A",
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A", IsUnderMaintenance = false,
             EnergyCertificateNumber = "123", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
-            UsageLicensePre1951Exempt = true, ModerationStatus = "flagged"
+            UsageLicensePre1951Exempt = true, ModerationStatus = "flagged", ReviewRequestedAt = DateTime.UtcNow
         };
         var evidence = TrustRent.Modules.Catalog.Services.DeclarationEvidence.Capture(property, null);
         property.RentDeclarationId = evidence.Id;
@@ -66,12 +66,63 @@ public class AdminPropertiesOwnershipEndpointsTests
     }
 
     [Fact]
+    public async Task HumanRejection_RequiresAnExplicitCurrentReviewBeforeApproval()
+    {
+        await using var harness = await AdminPropertyHarness.CreateAsync();
+        var db = harness.CatalogDb;
+        var property = new Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A", IsUnderMaintenance = false,
+            EnergyCertificateNumber = "123", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
+            UsageLicensePre1951Exempt = true, IsPublic = true
+        };
+        var evidence = TrustRent.Modules.Catalog.Services.DeclarationEvidence.Capture(property, null);
+        property.RentDeclarationId = evidence.Id;
+        db.RentDeclarations.Add(evidence);
+        db.Properties.Add(property);
+        await db.SaveChangesAsync();
+
+        async Task<HttpStatusCode> Decide(string status, Guid? moderationVersion, string? rejectionNotice = null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/properties/{property.Id}/moderate")
+            {
+                Content = JsonContent.Create(new { status, moderationVersion, declarationId = evidence.Id,
+                    reason = "Revisão pela equipa", rejectionNotice })
+            };
+            request.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            request.Headers.Add(TestAuthHandler.UserIdHeader, Guid.NewGuid().ToString());
+            using var response = await harness.Client.SendAsync(request);
+            return response.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, await Decide("rejected", null));
+        Assert.Equal(HttpStatusCode.NoContent, await Decide("rejected", null, "Corrige a descrição."));
+        await db.Entry(property).ReloadAsync();
+        var rejected = property.ModerationVersion;
+        Assert.False(property.IsPublic);
+        Assert.Equal("Corrige a descrição.", property.RejectionNotice);
+        Assert.Equal(HttpStatusCode.Conflict, await Decide("pending", rejected));
+        Assert.Equal(HttpStatusCode.Conflict, await Decide("approved", rejected));
+        property.ReviewRequestedAt = DateTime.UtcNow;
+        property.ReviewNote = "Já corrigi.";
+        property.ModerationVersion = Guid.NewGuid();
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Conflict, await Decide("approved", rejected));
+        Assert.Equal(HttpStatusCode.NoContent, await Decide("approved", property.ModerationVersion));
+        await db.Entry(property).ReloadAsync();
+        Assert.True(property.IsPublic);
+        Assert.Null(property.ReviewNote);
+        Assert.Null(property.ReviewRequestedAt);
+        Assert.Null(property.RejectionNotice);
+    }
+
+    [Fact]
     public async Task Moderate_RequiresCurrentDeclarationEvenWhenDocumentsAreValid()
     {
         await using var harness = await AdminPropertyHarness.CreateAsync();
         var property = new Property
         {
-            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A",
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), EnergyClass = "A", IsUnderMaintenance = false,
             EnergyCertificateNumber = "123", EnergyCertificateExpiryDate = DateTime.UtcNow.AddYears(1),
             UsageLicensePre1951Exempt = true
         };
@@ -293,6 +344,8 @@ public class AdminPropertiesOwnershipEndpointsTests
             builder.Services.AddDbContext<AdminDbContext>(o => o.UseInMemoryDatabase($"admin-{dbSuffix}"));
             builder.Services.AddScoped<IAuditLogService, AuditLogService>();
             var permissions = new Mock<IPermissionService>();
+            permissions.Setup(p => p.HasPermissionAsync(It.IsAny<Guid>(), PermissionCodes.PropertiesReject, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+            permissions.Setup(p => p.HasPermissionAsync(It.IsAny<Guid>(), PermissionCodes.PropertiesEdit, It.IsAny<CancellationToken>())).ReturnsAsync(true);
             permissions.Setup(p => p.HasPermissionAsync(It.IsAny<Guid>(), PermissionCodes.PropertiesApprove, It.IsAny<CancellationToken>())).ReturnsAsync(true);
             builder.Services.AddSingleton(permissions.Object);
 

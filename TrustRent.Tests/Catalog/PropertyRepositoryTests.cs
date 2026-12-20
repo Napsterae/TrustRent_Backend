@@ -96,7 +96,12 @@ public class PropertyRepositoryTests
         expired.EnergyCertificateExpiryDate = DateTime.UtcNow.Date.AddDays(-1);
         var missingClass = CreateProperty("Missing class", 900m, DateTime.UtcNow);
         missingClass.EnergyClass = " ";
-        context.Properties.AddRange(olderVisible, newestVisible, hidden, maintenance, blocked, rented, expired, missingClass);
+        var rejected = CreateProperty("Rejected", 770m, DateTime.UtcNow);
+        rejected.ModerationStatus = "rejected";
+        var flagged = CreateProperty("Flagged", 800m, DateTime.UtcNow);
+        flagged.ModerationStatus = "flagged";
+        context.Properties.AddRange(olderVisible, newestVisible, hidden, maintenance, blocked, rented,
+            expired, missingClass, rejected, flagged);
         await context.SaveChangesAsync();
 
         var repository = new PropertyRepository(context);
