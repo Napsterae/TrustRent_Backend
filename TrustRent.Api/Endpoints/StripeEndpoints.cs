@@ -368,7 +368,7 @@ public static class StripeEndpoints
                 try
                 {
                     var pdf = await paymentService.GenerateReceiptAsync(paymentId, userId);
-                    return Results.File(pdf, "application/pdf", $"recibo-{paymentId.ToString()[..8]}.pdf");
+                    return Results.File(pdf, "application/pdf", $"comprovativo-{paymentId.ToString()[..8]}.pdf");
                 }
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }

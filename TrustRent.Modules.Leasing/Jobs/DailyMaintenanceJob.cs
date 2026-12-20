@@ -536,18 +536,8 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
     public static decimal CalculateImpostoDoSelo(decimal monthlyRent)
         => Math.Round(monthlyRent * 0.10m, 2, MidpointRounding.AwayFromZero);
 
-    /// <summary>
-    /// Alerta senhorios e inquilinos sobre obrigações fiscais de contratos não registados na AT:
-    /// - Prazo legal: fim do mês seguinte ao início do contrato (Portaria n.º 98-A/2015), não 30 dias fixos.
-    /// - Patamares relativos ao prazo real:
-    ///   • T-21 dias: lembrete inicial (sempre alcançável mesmo no intervalo mínimo de 28 dias, ex.: 31 jan → 28 fev).
-    ///   • T-7 dias: lembrete urgente.
-    ///   • T-0 dias: último dia do prazo legal.
-    ///   • Após o prazo (&lt; 0 dias): alerta de prazo expirado ao senhorio (no 1.º dia em atraso detetado e semanalmente)
-    ///     + nota informativa única ao inquilino sobre o direito à CLS no Portal das Finanças (Portaria n.º 106/2025/1).
-    /// - Todos os alertas ao senhorio incluem o valor do Imposto do Selo (10% de uma renda mensal, Verba 2 TGIS / Portaria n.º 98-A/2015).
-    /// - Contratos informais sem registo na AT recebem aviso fiscal persistente diário até regularização.
-    /// </summary>
+    // Remind at T-21, T-7 and T0. An overdue run must never send a last-day notice.
+    // These are platform reminders. No status is fetched from the tax authority.
     public async Task ProcessTaxRegistrationAlertsAsync(DateTime? asOfUtc = null)
     {
         var now = (asOfUtc ?? DateTime.UtcNow).ToUniversalTime();
@@ -556,7 +546,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         var ptCulture = CultureInfo.GetCultureInfo("pt-PT");
 
         var unregisteredLeases = await _db.Leases
-            .Where(l => l.Status == LeaseStatus.Active && !l.IsRegisteredWithTaxAuthority)
+            .Where(l => l.Status == LeaseStatus.Active && l.TaxDeclaredAt == null && !l.TaxDocumentSubmitted)
             .ToListAsync();
 
         var logsAdded = false;
@@ -564,18 +554,18 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
         foreach (var lease in unregisteredLeases)
         {
             var deadline = GetTaxRegistrationDeadline(lease.StartDate);
-            var stampDuty = CalculateImpostoDoSelo(lease.MonthlyRent);
+            var stampDuty = CalculateImpostoDoSelo(lease.InitialMonthlyRent ?? lease.MonthlyRent);
             var deadlineStr = deadline.ToString("dd/MM/yyyy", ptCulture);
             var stampDutyStr = stampDuty.ToString("F2", ptCulture);
             var daysUntilDeadline = (deadline.Date - today).Days;
 
-            // 1. Alertas ao senhorio relativos ao prazo real (Modelo 2 + Imposto do Selo)
-            // Janelas de recuperação (catch-up): se o job falhar o dia exato, dispara na primeira execução dentro da janela.
+            var reminder = $"Modelo 2 até {deadlineStr} (Portaria 98-A/2015). Imposto do Selo estimado em {stampDutyStr}€ " +
+                "(10% de uma renda, Verba 2 TGIS). Confirma a comunicação e o pagamento aplicável no Portal das Finanças.";
             (int Days, string Content)? milestone = daysUntilDeadline switch
             {
-                <= 21 and > 7 => (21, $"Lembrete fiscal: Submeta a Declaração Modelo 2 na AT até {deadlineStr} (fim do mês seguinte ao início, Portaria 98-A/2015). Imposto do Selo: {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS)."),
-                <= 7 and > 0 => (7, $"⚠️ URGENTE: Faltam 7 dias para o prazo ({deadlineStr}) da Declaração Modelo 2 na AT (Portaria 98-A/2015). Liquide o Imposto do Selo de {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS)."),
-                <= 0 => (0, $"⚠️ ÚLTIMO DIA: Hoje ({deadlineStr}) termina o prazo da Declaração Modelo 2 na AT (Portaria 98-A/2015) e pagamento do Imposto do Selo de {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS)."),
+                <= 21 and > 7 => (21, $"Lembrete fiscal · {reminder}"),
+                <= 7 and > 0 => (7, $"O prazo fiscal está próximo. {reminder}"),
+                0 => (0, $"O prazo indicativo termina hoje. {reminder}"),
                 _ => null
             };
 
@@ -621,7 +611,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
 
                 if (!sentOverdueToday && (!hasAnyOverdueAlert || daysOverdue % 7 == 0))
                 {
-                    var overdueContent = $"🔴 PRAZO EXPIRADO: O prazo legal ({deadlineStr}, Portaria 98-A/2015) terminou sem registo na AT. Regularize a Declaração Modelo 2 e o Imposto do Selo de {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS).";
+                    var overdueContent = $"PRAZO EXPIRADO · {reminder} A WeKaza não tem acesso ao estado da declaração na AT.";
 
                     await _notificationService.SendNotificationAsync(
                         lease.LandlordId, "TaxRegistrationAlert", overdueContent, lease.Id);
@@ -644,33 +634,24 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
                         daysOverdue, deadline, lease.Id, lease.LandlordId);
                 }
 
-                // 4. Informação ao inquilino sobre o direito a auto-declarar a CLS (Portaria n.º 106/2025/1)
-                var clsSent = await _db.LegalCommunicationLogs
-                    .AnyAsync(l => l.LeaseId == lease.Id && l.CommunicationType == "TenantClsGuidance");
-
-                if (!clsSent)
+                // Missing platform evidence says nothing about a filing outside WeKaza.
+                foreach (var tenant in new Guid?[] { lease.TenantId, lease.CoTenantId }.OfType<Guid>().Distinct())
                 {
-                    var clsContent = $"Informação fiscal (Portaria 106/2025/1): O prazo para registo do contrato nas Finanças ({deadlineStr}) expirou sem confirmação. Pode comunicar o contrato diretamente via CLS no Portal das Finanças.";
+                    if (await _db.LegalCommunicationLogs.AnyAsync(l => l.LeaseId == lease.Id &&
+                        l.CommunicationType == "TenantClsGuidance" && l.RecipientId == tenant)) continue;
 
-                    await _notificationService.SendNotificationAsync(
-                        lease.TenantId, "TenantClsGuidance", clsContent, lease.Id);
-
+                    var clsContent = $"O prazo indicativo para comunicar o início do arrendamento terminou a {deadlineStr}. " +
+                        "A WeKaza não consulta a AT. Confirma a situação no Portal das Finanças. Se o senhorio não comunicou o contrato " +
+                        "no prazo, podes apresentar a CLS a partir do dia seguinte ao termo do prazo, com o contrato e os comprovativos " +
+                        "(Portaria 106/2025/1). Se não tens contrato escrito, pede orientação à AT.";
+                    await _notificationService.SendNotificationAsync(tenant, "TenantClsGuidance", clsContent, lease.Id);
                     _db.LegalCommunicationLogs.Add(new LegalCommunicationLog
                     {
-                        LeaseId = lease.Id,
-                        CommunicationType = "TenantClsGuidance",
-                        SenderId = Guid.Empty,
-                        RecipientId = lease.TenantId,
-                        Content = clsContent,
-                        SentAt = now,
-                        SenderIpAddress = "system",
+                        LeaseId = lease.Id, CommunicationType = "TenantClsGuidance", SenderId = Guid.Empty,
+                        RecipientId = tenant, Content = clsContent, SentAt = now, SenderIpAddress = "system",
                         ContentHash = ComputeSha256(clsContent)
                     });
                     logsAdded = true;
-
-                    _logger.LogInformation(
-                        "Tenant CLS guidance sent for overdue unregistered lease {LeaseId} to tenant {TenantId}",
-                        lease.Id, lease.TenantId);
                 }
             }
 
@@ -684,7 +665,7 @@ public class DailyMaintenanceJob : IDailyMaintenanceJob
 
                 if (!informalWarningSentToday)
                 {
-                    var informalContent = $"Aviso fiscal: Registo na AT ainda não confirmado na WeKaza. A Declaração Modelo 2 e o Imposto do Selo de {stampDutyStr}€ (10% de 1 renda, Verba 2 TGIS) são devidos até {deadlineStr} (Portaria 98-A/2015).";
+                    var informalContent = $"Registo na AT ainda não confirmado pelo senhorio na WeKaza. {reminder}";
 
                     await _notificationService.SendNotificationAsync(
                         lease.LandlordId, "InformalLeaseFiscalWarning", informalContent, lease.Id);

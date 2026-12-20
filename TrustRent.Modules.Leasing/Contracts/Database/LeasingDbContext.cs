@@ -248,6 +248,10 @@ public class LeasingDbContext : DbContext
         modelBuilder.Entity<Lease>(builder =>
         {
             builder.HasKey(l => l.Id);
+            // The legacy column recorded document submissions, never direct AT verification.
+            builder.Property(l => l.TaxDocumentSubmitted).HasColumnName("IsRegisteredWithTaxAuthority").IsConcurrencyToken();
+            builder.Property(l => l.TaxDeclaredAt).IsConcurrencyToken();
+            builder.Property(l => l.InitialMonthlyRent).HasPrecision(12, 2);
 
             builder.HasMany(l => l.History)
                    .WithOne(h => h.Lease)

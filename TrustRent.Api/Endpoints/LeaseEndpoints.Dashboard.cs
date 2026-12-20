@@ -113,9 +113,9 @@ public static partial class LeaseEndpoints
             else if (active)
             {
                 step = new("WeKaza", nextDate != null ? "Acompanhar a próxima cobrança" : "Sem ações pendentes");
-                if (owner && !lease.IsRegisteredWithTaxAuthority)
+                if (owner && lease.TaxDeclaredAt == null && !lease.TaxDocumentSubmitted)
                 {
-                    documents.Add("Registo do arrendamento nas Finanças por confirmar");
+                    documents.Add("Comunicação inicial à AT por assinalar na WeKaza");
                     step = By(lease.LandlordId, "Rever o registo nas Finanças");
                 }
                 if (lease.ExtensionRequestedBy is Guid proposer)

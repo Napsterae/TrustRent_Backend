@@ -74,6 +74,20 @@ public class OwnerMandateTests
     }
 
     [Fact]
+    public async Task ConcurrentMandatesKeepExactlyOneSignatureArea()
+    {
+        await Parallel.ForEachAsync(Enumerable.Range(1, 16), new ParallelOptions { MaxDegreeOfParallelism = 4 }, (i, _) =>
+        {
+            var owner = new OwnerMandate { Revision = Guid.NewGuid(), Nif = "123456789", Name = $"Titular de teste {i}" };
+            var pdf = ContractGenerationService.MandateDocument(owner, "Representante", "Rua de Teste",
+                string.Join(" ", Enumerable.Repeat("Habitação permanente. Renda mensal de 750 EUR.", i * 2)));
+            var field = Assert.Single(SignaturePlacement.Find(pdf, 1));
+            Assert.InRange(field.Y, 0, field.PageHeight - field.Height);
+            return ValueTask.CompletedTask;
+        });
+    }
+
+    [Fact]
     public async Task PrivateDocumentRequiresMatchingConsentAndVerifiedSigner()
     {
         var path = Path.Combine(Path.GetTempPath(), "owner-" + Guid.NewGuid());

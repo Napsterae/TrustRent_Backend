@@ -49,9 +49,10 @@ public class LeaseDto
     public DateTime? TenantSignedAt { get; set; }
     public string? TenantSignatureCertSubject { get; set; }
     public bool TenantSignatureVerified { get; set; }
-    public bool IsRegisteredWithTaxAuthority { get; set; }
+    public DateTime? TaxDeclaredAt { get; set; }
+    public bool TaxDocumentSimulated { get; set; }
+    public bool TaxDocumentSubmitted { get; set; }
     public DateTime? TaxRegistrationDate { get; set; }
-    public string? TaxRegistrationReference { get; set; }
     public DateTime TaxRegistrationDeadline { get; set; }
     public decimal ImpostoDoSeloAmount { get; set; }
     public string? FiscalWarning { get; set; }

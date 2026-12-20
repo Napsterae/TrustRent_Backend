@@ -996,7 +996,7 @@ public partial class StripePaymentService : IStripePaymentService
             throw new UnauthorizedAccessException("Sem permissão para ver este pagamento.");
 
         if (payment.Status != PaymentStatus.Succeeded && payment.Status != PaymentStatus.Refunded && payment.Status != PaymentStatus.PartiallyRefunded)
-            throw new InvalidOperationException("Recibo disponível apenas para pagamentos concluídos.");
+            throw new InvalidOperationException("Comprovativo disponível apenas para pagamentos concluídos.");
 
         var lease = await _db.Leases.AsNoTracking().FirstOrDefaultAsync(l => l.Id == payment.LeaseId);
         var propertyTitle = "Contrato de arrendamento";
@@ -1010,7 +1010,6 @@ public partial class StripePaymentService : IStripePaymentService
         var tenant = _userService is not null ? await _userService.GetProfileAsync(payment.TenantId) : null;
         var landlord = _userService is not null ? await _userService.GetProfileAsync(payment.LandlordId) : null;
 
-        // NIFs das partes: um recibo de renda tem de identificar senhorio e inquilino pelos NIFs.
         // Preferir o NIF congelado no lease (recolhido na candidatura); fallback ao perfil.
         var tenantNif = !string.IsNullOrWhiteSpace(lease?.TenantNif) ? lease.TenantNif : tenant?.Nif;
         var landlordNif = landlord?.Nif;
@@ -1026,6 +1025,7 @@ public partial class StripePaymentService : IStripePaymentService
                 ? $"Renda Mensal - {month:yyyy-MM}" : "Renda Mensal - período por confirmar",
             PaymentType.DepositRefund => "Reembolso de Caução",
             PaymentType.MonthlyRentRefund => "Reembolso de Renda",
+            PaymentType.MutualExitRefund => "Reembolso por cessação por acordo",
             _ => "Pagamento"
         };
 
@@ -1043,14 +1043,14 @@ public partial class StripePaymentService : IStripePaymentService
                 page.Header().Column(col =>
                 {
                     col.Item().Text("WeKaza").FontSize(20).Bold();
-                    col.Item().Text("Recibo de Renda").FontSize(14).SemiBold();
+                    col.Item().Text("Comprovativo de movimento").FontSize(14).SemiBold();
                     col.Item().LineHorizontal(1).LineColor(Colors.Grey.Lighten2);
                 });
 
                 page.Content().Column(col =>
                 {
                     col.Spacing(10);
-                    col.Item().Text($"Recibo Nº: {receiptNumber}").SemiBold();
+                    col.Item().Text($"Referência WeKaza · {receiptNumber}").SemiBold();
                     col.Item().Text($"Data: {paymentDate}");
                     col.Item().PaddingVertical(5);
                     col.Item().Text("Senhorio:").SemiBold();
@@ -1078,13 +1078,25 @@ public partial class StripePaymentService : IStripePaymentService
                     });
                     col.Item().LineHorizontal(1).LineColor(Colors.Grey.Lighten2);
 
-                    // Aviso fiscal: o recibo eletrónico de renda é emitido no Portal das Finanças (CIRS art. 115.o; Portaria 98-A/2015).
+                    if (payment.Type == PaymentType.InitialPayment &&
+                        payment.RentAmount + payment.AdvanceRentAmount + payment.DepositAmount == payment.Amount)
+                    {
+                        col.Item().Text($"Renda · {FormatCurrency(payment.RentAmount)}");
+                        if (payment.AdvanceRentAmount > 0) col.Item().Text($"Adiantamento · {FormatCurrency(payment.AdvanceRentAmount)}");
+                        if (payment.DepositAmount > 0) col.Item().Text($"Caução · {FormatCurrency(payment.DepositAmount)}");
+                    }
+                    if (payment.Status is PaymentStatus.PartiallyRefunded or PaymentStatus.Refunded)
+                    {
+                        var status = payment.Status == PaymentStatus.Refunded ? "Reembolso total" : "Reembolso parcial";
+                        col.Item().Text(payment.RefundedAmount > 0 ? $"{status} · {FormatCurrency(payment.RefundedAmount)}" : status);
+                    }
+
                     col.Item().PaddingTop(15).Background("#fef3c7").Border(1).BorderColor("#f59e0b").Padding(10).Text(
-                        "Documento informativo. Não substitui o recibo de renda eletrónico a emitir no Portal das Finanças.")
+                        "Documento informativo. Não substitui uma fatura nem o recibo de renda eletrónico a emitir, quando aplicável, no Portal das Finanças.")
                         .FontSize(9).FontColor("#92400e");
                 });
 
-                page.Footer().AlignCenter().Text(t => t.Span($"WeKaza — Plataforma de Arrendamento • Recibo gerado em {DateTime.UtcNow:dd/MM/yyyy}").FontSize(8).FontColor(Colors.Grey.Medium));
+                page.Footer().AlignCenter().Text(t => t.Span($"WeKaza — Plataforma de Arrendamento • Comprovativo gerado em {DateTime.UtcNow:dd/MM/yyyy}").FontSize(8).FontColor(Colors.Grey.Medium));
             });
         });
 

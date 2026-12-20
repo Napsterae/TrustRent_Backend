@@ -23,6 +23,8 @@ using TrustRent.Shared.Models;
 
 namespace TrustRent.Tests.Api;
 
+// Both fixtures migrate the same local storage database.
+[Collection("Local storage database")]
 public class DocumentRoomTests
 {
     [Theory]

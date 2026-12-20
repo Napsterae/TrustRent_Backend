@@ -56,7 +56,7 @@ public class HousingNeedProcessingTests
             StartDate = DateTime.UtcNow.AddMonths(-13),
             EndDate = DateTime.UtcNow.AddMonths(11),
             AllowsRenewal = true,
-            IsRegisteredWithTaxAuthority = true,
+            TaxDocumentSubmitted = true,
             ContractType = "Official"
         };
 

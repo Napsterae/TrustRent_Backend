@@ -2743,6 +2743,28 @@ public class MonthlyRentCollectionTests
     }
 
     [Fact]
+    public async Task InitialMovementShowsAdvancesDepositAndRefundSeparately()
+    {
+        var lease = CreateTestLease();
+        var (service, context) = CreateTestableService();
+        using var db = context;
+        var payment = CreateTestPayment(lease.Id, lease.TenantId, lease.LandlordId,
+            PaymentStatus.PartiallyRefunded, PaymentType.InitialPayment);
+        payment.AdvanceRentAmount = 850m;
+        payment.DepositAmount = 200m;
+        payment.Amount = 1900m;
+        payment.RefundedAmount = 50m;
+        context.Leases.Add(lease);
+        context.Payments.Add(payment);
+        await context.SaveChangesAsync();
+
+        var text = ExtractPdfText(await service.GenerateReceiptAsync(payment.Id, lease.LandlordId));
+        Assert.Contains("Adiantamento", text);
+        Assert.Contains("Caução", text);
+        Assert.Contains("Reembolso parcial", text);
+    }
+
+    [Fact]
     public async Task GenerateReceiptAsync_UnauthorizedUser_Throws()
     {
         // Arrange
@@ -2787,7 +2809,7 @@ public class MonthlyRentCollectionTests
         // Act & Assert
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
             () => service.GenerateReceiptAsync(payment.Id, tenantId));
-        Assert.Contains("Recibo disponível apenas", ex.Message);
+        Assert.Contains("Comprovativo disponível apenas", ex.Message);
 
         context.Dispose();
     }
@@ -2823,6 +2845,9 @@ public class MonthlyRentCollectionTests
         Assert.Contains("501468617", text); // landlord NIF
         // QuestPDF renders the "ti" pair as a ligature glyph, which PDF text extraction
         // cannot recover, so assert on ligature-free fragments of the disclaimer.
+        Assert.Contains("Comprova", text);
+        Assert.Contains("de movimento", text);
+        Assert.DoesNotContain("Recibo de Renda", text);
         Assert.Contains("Documento informa", text);
         Assert.Contains("Não subs", text);
         Assert.Contains("recibo de renda eletrónico a emi", text);

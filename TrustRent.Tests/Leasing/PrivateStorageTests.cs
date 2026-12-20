@@ -10,6 +10,8 @@ using System.Security.Cryptography;
 
 namespace TrustRent.Tests.Leasing;
 
+// Both fixtures migrate the same local storage database.
+[Collection("Local storage database")]
 public class PrivateStorageTests
 {
     [Fact]

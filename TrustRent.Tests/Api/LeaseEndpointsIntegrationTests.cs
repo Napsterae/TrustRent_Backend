@@ -27,6 +27,7 @@ using TrustRent.Modules.Leasing.Models;
 using TrustRent.Modules.Leasing.Services;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
+using TrustRent.Shared.Models.DocumentExtraction;
 
 namespace TrustRent.Tests.Api;
 
@@ -574,6 +575,69 @@ public partial class LeaseEndpointsIntegrationTests
     // Regressão QA-09: o binding de IFormFile adiciona metadados de antiforgery nas Minimal
     // APIs (.NET 8). Sem .DisableAntiforgery(), TODOS os pedidos multipart devolviam 500
     // antes de qualquer guarda do endpoint. Estes testes provam que as guards executam.
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InitialTaxDeclarationIsExplicitOwnerOnlyAndIdempotent(bool owner)
+    {
+        var actor = Guid.NewGuid();
+        var id = Guid.NewGuid();
+        await using var harness = await LeaseEndpointHarness.CreateAsync(actor);
+        await harness.SeedActiveLeaseAsync(id, owner ? actor : Guid.NewGuid(), owner ? Guid.NewGuid() : actor, 900m);
+        var url = $"/api/leases/{id}/tax-registration/declare";
+        if (owner)
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await harness.Client.PostAsJsonAsync(url, new { confirmed = false })).StatusCode);
+            for (int i = 0; i < 2; i++)
+                (await harness.Client.PostAsJsonAsync(url, new { confirmed = true })).EnsureSuccessStatusCode();
+        }
+        else Assert.Equal(HttpStatusCode.Forbidden, (await harness.Client.PostAsJsonAsync(url, new { confirmed = true })).StatusCode);
+        using var scope = harness.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+        var lease = await db.Leases.SingleAsync();
+        Assert.Equal(owner, lease.TaxDeclaredAt.HasValue);
+        Assert.False(lease.TaxDocumentSubmitted);
+        Assert.Null(lease.TaxRegistrationDate);
+        Assert.Equal(owner ? 1 : 0, await db.LeaseHistories.CountAsync(h => h.Action == "TaxDeclared"));
+    }
+
+    [Theory]
+    [InlineData("2026-01-01", "222222222", true)]
+    [InlineData("2026-02-01", "222222222", false)]
+    [InlineData("2026-01-01", "333333333", false)]
+    public async Task TaxRegistration_OptionalProofAfterDeclarationMustMatchLease(string date, string nif, bool matches)
+    {
+        var owner = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var id = Guid.NewGuid();
+        await using var harness = await LeaseEndpointHarness.CreateAsync(owner);
+        await harness.SeedActiveLeaseAsync(id, owner, tenant, 900m, startDate: new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        using var scope = harness.CreateScope();
+        var users = Mock.Get(scope.ServiceProvider.GetRequiredService<IUserService>());
+        users.Setup(x => x.GetProfileAsync(owner)).ReturnsAsync(new TrustRent.Modules.Identity.Models.User { Name = "Ana Maria", Nif = "111111111" });
+        users.Setup(x => x.GetProfileAsync(tenant)).ReturnsAsync(new TrustRent.Modules.Identity.Models.User { Nif = "222222222" });
+        var gemini = Mock.Get(scope.ServiceProvider.GetRequiredService<IGeminiDocumentService>());
+        gemini.Setup(x => x.ExtractDocumentAsync<TaxRegistrationValidationResponse>(It.IsAny<Stream>(), "proof.pdf", It.IsAny<string>()))
+            .ReturnsAsync(new TaxRegistrationValidationResponse
+            {
+                IsAuthentic = true, AllFieldsExtracted = true, StartDate = date, TenantNifs = new[] { nif },
+                LandlordName = "Ana Maria", LandlordNif = "111111111", AtRegistrationNumber = "PRIVATE-123"
+            });
+
+        var url = $"/api/leases/{id}/tax-registration";
+        (await harness.Client.PostAsJsonAsync(url + "/declare", new { confirmed = true })).EnsureSuccessStatusCode();
+        using var multipart = new MultipartFormDataContent();
+        multipart.Add(new ByteArrayContent(Encoding.ASCII.GetBytes("%PDF-1.7")), "document", "proof.pdf");
+        var result = await harness.Client.PutAsync(url, multipart);
+        Assert.Equal(matches ? HttpStatusCode.OK : HttpStatusCode.BadRequest, result.StatusCode);
+        var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+        var lease = await db.Leases.SingleAsync();
+        Assert.NotNull(lease.TaxDeclaredAt);
+        Assert.Equal(matches, lease.TaxDocumentSubmitted);
+        Assert.Equal(matches ? "PRIVATE-123" : null, lease.TaxRegistrationReference);
+        Assert.DoesNotContain(await db.LeaseHistories.ToListAsync(), x => x.Message?.Contains("PRIVATE-123") == true);
+    }
 
     [Fact]
     public async Task TaxRegistration_WhenMultipartHasNoFile_ReturnsBadRequestComprovativo()

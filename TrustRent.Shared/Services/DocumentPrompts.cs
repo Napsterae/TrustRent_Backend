@@ -128,7 +128,9 @@ public static class DocumentPrompts
 
     public static string RegistoAtTaxValidation => $$"""
         Estás a analisar um comprovativo de REGISTO DE CONTRATO DE ARRENDAMENTO NAS FINANÇAS (AT/Portal das Finanças, Portugal).
-        Este documento deve comprovar o registo do contrato por parte do senhorio.
+        Aceita apenas a comunicação inicial de arrendamento submetida pelo senhorio. Exclui rascunhos, recibos de renda, alterações e cessações.
+        Extrai startDate (início do arrendamento, não a data de entrega) como AAAA-MM-DD
+        e tenantNifs (NIFs dos locatários, 9 algarismos). Não inventes valores.
 
         {{CommonInstructions}}
 
@@ -148,6 +150,8 @@ public static class DocumentPrompts
             "fraudReason": string | null,
             "imageQuality": "good" | "blurry" | "dark" | "cropped" | "unreadable",
             "allFieldsExtracted": boolean,
+            "startDate": string | null,
+            "tenantNifs": [string],
             "atRegistrationNumber": string | null,
             "landlordName": string | null,
             "landlordNif": string | null

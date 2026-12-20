@@ -56,13 +56,15 @@ public static class LeaseMappers
             TenantSignatureVerified = lease.TenantSignatureVerified,
             EmbeddedStarted = lease.ExternalSigningRequestId != null,
             SignatureProvider = lease.SignatureProvider,
-            IsRegisteredWithTaxAuthority = lease.IsRegisteredWithTaxAuthority,
+            TaxDocumentSubmitted = lease.TaxDocumentSubmitted,
+            TaxDeclaredAt = lease.TaxDeclaredAt,
+            TaxDocumentSimulated = lease.TaxRegistrationReference?.StartsWith("DEV-", StringComparison.Ordinal) == true,
             TaxRegistrationDate = lease.TaxRegistrationDate,
-            TaxRegistrationReference = lease.TaxRegistrationReference,
+            // A lease DTO is also read by tenants. Keep the document reference in restricted records.
             TaxRegistrationDeadline = DailyMaintenanceJob.GetTaxRegistrationDeadline(lease.StartDate),
-            ImpostoDoSeloAmount = DailyMaintenanceJob.CalculateImpostoDoSelo(lease.MonthlyRent),
-            FiscalWarning = !lease.IsRegisteredWithTaxAuthority && lease.ContractType == "Informal"
-                ? $"Registo na AT ainda não confirmado na WeKaza: Declaração Modelo 2 e Imposto do Selo ({DailyMaintenanceJob.CalculateImpostoDoSelo(lease.MonthlyRent).ToString("F2", CultureInfo.GetCultureInfo("pt-PT"))}€) devidos até {DailyMaintenanceJob.GetTaxRegistrationDeadline(lease.StartDate).ToString("dd/MM/yyyy", CultureInfo.GetCultureInfo("pt-PT"))} (Portaria n.º 98-A/2015)."
+            ImpostoDoSeloAmount = DailyMaintenanceJob.CalculateImpostoDoSelo(lease.InitialMonthlyRent ?? lease.MonthlyRent),
+            FiscalWarning = lease.TaxDeclaredAt == null && !lease.TaxDocumentSubmitted && lease.ContractType == "Informal"
+                ? $"Comunicação inicial à AT até {DailyMaintenanceJob.GetTaxRegistrationDeadline(lease.StartDate):dd/MM/yyyy}. Imposto do Selo estimado em {DailyMaintenanceJob.CalculateImpostoDoSelo(lease.InitialMonthlyRent ?? lease.MonthlyRent).ToString("F2", CultureInfo.GetCultureInfo("pt-PT"))}€. A WeKaza não consulta a AT."
                 : null,
             Status = lease.Status.ToString(),
             CreatedAt = lease.CreatedAt,

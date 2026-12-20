@@ -63,7 +63,9 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
                 };
                 db.LeaseHistories.Add(new LeaseHistory { LeaseId = lease.Id, Action = "MutualExit" + exit.State, Message = text });
                 await db.SaveChangesAsync();
-                await NotifyAsync(lease, "lease", text);
+                await NotifyAsync(lease, "lease", exit.State == "Completed"
+                    ? text + EndFilingReminder(exit.Through.ToDateTime(TimeOnly.MinValue))
+                    : text);
             });
     }
 
@@ -128,7 +130,7 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
                 RecipientId = recipient, Content = text, SenderIpAddress = "system", ContentHash = NoticeDeliveryRules.Hash(text)
             });
         await db.SaveChangesAsync();
-        await NotifyAsync(lease, "EarlyTerminationCompleted", text);
+        await NotifyAsync(lease, "EarlyTerminationCompleted", text + EndFilingReminder(request.ProposedTerminationDate));
     }
 
     private async Task ProcessTermAsync(Guid id, DateTime end)
@@ -198,7 +200,7 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
         await db.SaveChangesAsync();
         await NotifyAsync(lease, renew ? "LeaseAutoRenewed" : "LeaseExpired", renew
             ? $"O arrendamento foi renovado até {lease.EndDate:dd/MM/yyyy}."
-            : $"A WeKaza registou o fim do arrendamento em {lease.EndDate:dd/MM/yyyy}. Combina a vistoria e confirma a entrega das chaves. A caução é tratada separadamente.");
+            : $"A WeKaza registou o fim do arrendamento em {lease.EndDate:dd/MM/yyyy}. Combina a vistoria e confirma a entrega das chaves. A caução é tratada separadamente." + EndFilingReminder(lease.EndDate));
     }
 
     public async Task RemindTemporaryAsync(DateTime today)
@@ -227,6 +229,10 @@ public sealed class LeaseBoundaryProcessor(LeasingDbContext db, INotificationSer
             await NotifyAsync(lease, "lease", text);
         }
     }
+
+    internal static string EndFilingReminder(DateTime effectiveDate) =>
+        $" O senhorio deve comunicar a cessação à AT até {Jobs.DailyMaintenanceJob.GetTaxRegistrationDeadline(effectiveDate):dd/MM/yyyy}, " +
+        "se esta for a data efetiva. Confirma a data no Portal das Finanças.";
 
     private async Task NotifyAsync(Lease lease, string type, string text)
     {

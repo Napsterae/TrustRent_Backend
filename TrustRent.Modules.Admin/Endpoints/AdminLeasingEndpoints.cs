@@ -157,7 +157,7 @@ public static class AdminLeasingEndpoints
             var items = await query.OrderBy(l => pending.Where(d => d.LeaseId == l.Id).Select(d => (DateTime?)d.RecordedAt).FirstOrDefault() ?? DateTime.MaxValue)
                 .ThenByDescending(l => l.StartDate).ThenBy(l => l.Id)
                 .Skip((page - 1) * pageSize).Take(pageSize)
-                .Select(l => new { l.Id, l.PropertyId, l.TenantId, l.LandlordId, l.StartDate, l.EndDate, l.MonthlyRent, l.ContractType, l.IsRegisteredWithTaxAuthority,
+                .Select(l => new { l.Id, l.PropertyId, l.TenantId, l.LandlordId, l.StartDate, l.EndDate, l.MonthlyRent, l.ContractType, l.TaxDocumentSubmitted, l.TaxDeclaredAt, TaxDocumentSimulated = l.TaxRegistrationReference != null && l.TaxRegistrationReference.StartsWith("DEV-"),
                     WithdrawalAt = pending.Where(d => d.LeaseId == l.Id).Select(d => (DateTime?)d.RecordedAt).FirstOrDefault() })
                 .ToListAsync();
             return Results.Ok(new { items, page, pageSize, totalCount = total });
@@ -215,7 +215,7 @@ public static class AdminLeasingEndpoints
                     ActivationCreditUsed = db.Payments.Where(p => p.LeaseId == x.Id && p.Type == PaymentType.MonthlyRent &&
                         (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded))
                         .Sum(p => (decimal?)p.ActivationDiscount) ?? 0m,
-                    x.IsRegisteredWithTaxAuthority,
+                    x.TaxDocumentSubmitted, x.TaxDeclaredAt, TaxDocumentSimulated = x.TaxRegistrationReference != null && x.TaxRegistrationReference.StartsWith("DEV-"),
                     x.TaxRegistrationDate,
                     x.TaxRegistrationReference,
                     x.LandlordSigned,

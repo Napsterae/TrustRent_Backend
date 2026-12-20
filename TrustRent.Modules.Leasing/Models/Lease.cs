@@ -94,7 +94,9 @@ public class Lease
     public string ContractType { get; set; } = "Informal"; // "Official" ou "Informal"
 
     // Registo nas Finanças (Autoridade Tributária)
-    public bool IsRegisteredWithTaxAuthority { get; set; } = false;
+    public DateTime? TaxDeclaredAt { get; set; }
+    public decimal? InitialMonthlyRent { get; set; }
+    public bool TaxDocumentSubmitted { get; set; } = false;
     public DateTime? TaxRegistrationDate { get; set; }
     public string? TaxRegistrationReference { get; set; }
 

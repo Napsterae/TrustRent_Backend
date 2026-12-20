@@ -206,7 +206,7 @@ public class AdminBreachResolutionEndpointsTests
             StartDate = startDate,
             EndDate = startDate.AddMonths(24),
             AllowsRenewal = true,
-            IsRegisteredWithTaxAuthority = true,
+            TaxDocumentSubmitted = true,
             ContractType = "Official"
         };
     }

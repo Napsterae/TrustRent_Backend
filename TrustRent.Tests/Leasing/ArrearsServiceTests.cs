@@ -76,7 +76,7 @@ public class ArrearsServiceTests
             StartDate = startDate,
             EndDate = endDate ?? startDate.AddMonths(24),
             AllowsRenewal = true,
-            IsRegisteredWithTaxAuthority = true,
+            TaxDocumentSubmitted = true,
             ContractType = "Official"
         };
 

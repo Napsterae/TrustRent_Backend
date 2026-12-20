@@ -316,7 +316,7 @@ public static partial class AdminUsersPublicEndpoints
                     l.HousingPurpose,
                     l.ContractType,
                     Status = l.Status.ToString(),
-                    l.IsRegisteredWithTaxAuthority,
+                    l.TaxDocumentSubmitted, l.TaxDeclaredAt, TaxDocumentSimulated = l.TaxRegistrationReference != null && l.TaxRegistrationReference.StartsWith("DEV-"),
                     l.TaxRegistrationDate,
                     TaxRegistrationReference = l.LandlordId == id ? l.TaxRegistrationReference : null,
                     l.MutualThrough, l.FinalRent, l.ManagementEndedAt,

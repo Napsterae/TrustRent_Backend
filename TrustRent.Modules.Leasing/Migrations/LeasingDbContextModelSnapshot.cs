@@ -397,8 +397,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
-                    b.Property<bool>("IsRegisteredWithTaxAuthority")
-                        .HasColumnType("boolean");
+                    b.Property<decimal?>("InitialMonthlyRent")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
 
                     b.Property<string>("LandlordActivationMode")
                         .HasColumnType("text");
@@ -514,6 +515,15 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<DateTime?>("TaxDeclaredAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("TaxDocumentSubmitted")
+                        .IsConcurrencyToken()
+                        .HasColumnType("boolean")
+                        .HasColumnName("IsRegisteredWithTaxAuthority");
 
                     b.Property<DateTime?>("TaxRegistrationDate")
                         .HasColumnType("timestamp with time zone");

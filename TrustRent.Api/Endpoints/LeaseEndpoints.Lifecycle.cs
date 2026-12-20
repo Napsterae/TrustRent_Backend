@@ -174,7 +174,7 @@ public static partial class LeaseEndpoints
                     {
                         LeaseValidator.Renew(lease);
                         lease.ExtensionRequestedBy = null;
-                        message = $"Ambas as partes confirmaram a prorrogação por escrito até {lease.EndDate:dd/MM/yyyy}. A gestão continua sem nova ativação.";
+                        message = $"Ambas as partes confirmaram a prorrogação por escrito até {lease.EndDate:dd/MM/yyyy}. A gestão continua sem nova ativação. O senhorio deve verificar se há alterações a comunicar à AT até ao fim do mês seguinte à data em que produzem efeitos.";
                     }
                     break;
                 case "Decline" when lease.Status == LeaseStatus.Active && lease.ExtensionRequestedBy.HasValue:

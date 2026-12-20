@@ -37,6 +37,7 @@ public sealed class RentIncreaseProcessor(LeasingDbContext db, IIneCoefficientSe
                 }
 
                 var now = DateTime.UtcNow;
+                lease.InitialMonthlyRent ??= lease.MonthlyRent;
                 lease.MonthlyRent = request.ProposedRent;
                 lease.UpdatedAt = now;
                 request.Status = "Effective";
@@ -53,7 +54,9 @@ public sealed class RentIncreaseProcessor(LeasingDbContext db, IIneCoefficientSe
 
                 // One transaction covers the revision check, lease, request and both audit entries.
                 await db.SaveChangesAsync();
-                await NotifyAsync(lease.LandlordId, "RentIncreaseApplied", text, lease.Id);
+                await NotifyAsync(lease.LandlordId, "RentIncreaseApplied", text +
+                    $" Confirma com a AT se a atualização exige comunicação até {Jobs.DailyMaintenanceJob.GetTaxRegistrationDeadline(request.EffectiveDate):dd/MM/yyyy}. " +
+                    "Se houver revisão das cláusulas com aumento de renda, verifica o Imposto do Selo sobre o aumento.", lease.Id);
                 await NotifyAsync(lease.TenantId, "RentIncreaseApplied", text, lease.Id);
                 if (LeaseValidator.DepositExceedsCap(lease.MonthlyRent, lease.Deposit))
                     await NotifyAsync(lease.LandlordId, "DepositCapWarning",

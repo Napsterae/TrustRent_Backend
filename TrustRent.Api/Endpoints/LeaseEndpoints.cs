@@ -1227,7 +1227,31 @@ public static partial class LeaseEndpoints
                 return Results.Ok(history);
             }).RequireAuthorization();
 
-        // PUT /api/leases/{leaseId}/tax-registration — Registar contrato nas Finanças com extração automática
+        // This records a statement about the initial filing only. Never infer payment or AT verification.
+        group.MapPost("/{leaseId:guid}/tax-registration/declare",
+            async (Guid leaseId, TaxDeclaration input, LeasingDbContext db, ClaimsPrincipal user) =>
+            {
+                if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+                var lease = await db.Leases.SingleOrDefaultAsync(l => l.Id == leaseId);
+                if (lease == null) return Results.NotFound();
+                if (userId != lease.LandlordId) return Results.Forbid();
+                if (!input.Confirmed) return Results.BadRequest("Confirma a comunicação inicial à AT.");
+                if (lease.Status != LeaseStatus.Active) return Results.Conflict("O arrendamento não está ativo.");
+                if (lease.TaxDeclaredAt == null && !lease.TaxDocumentSubmitted)
+                {
+                    lease.TaxDeclaredAt = lease.UpdatedAt = DateTime.UtcNow;
+                    db.LeaseHistories.Add(new LeaseHistory
+                    {
+                        LeaseId = leaseId, ActorId = userId, Action = "TaxDeclared",
+                        Message = "O senhorio assinalou a comunicação inicial à AT. A WeKaza não verificou a declaração."
+                    });
+                    try { await db.SaveChangesAsync(); }
+                    catch (DbUpdateConcurrencyException) { return Results.Conflict("Atualiza o arrendamento antes de continuar."); }
+                }
+                return Results.Ok(new { lease.TaxDeclaredAt, lease.TaxDocumentSubmitted });
+            }).RequireAuthorization();
+
+        // Optional transient extraction of evidence for the initial communication.
         group.MapPut("/{leaseId:guid}/tax-registration",
             async (Guid leaseId, IFormFile document, LeasingDbContext db, ClaimsPrincipal user, IGeminiDocumentService geminiService, IUserService userService) =>
             {
@@ -1247,9 +1271,11 @@ public static partial class LeaseEndpoints
                     .FirstOrDefaultAsync(l => l.Id == leaseId);
                 if (lease == null) return Results.NotFound("Arrendamento não encontrado.");
                 if (userId != lease.LandlordId) return Results.Forbid();
-                if (lease.IsRegisteredWithTaxAuthority)
-                    return Results.BadRequest("Este contrato já se encontra registado nas Finanças.");
+                if (lease.Status != LeaseStatus.Active) return Results.Conflict("O arrendamento não está ativo.");
+                if (lease.TaxDocumentSubmitted)
+                    return Results.Conflict("Já foi analisado um comprovativo deste arrendamento.");
 
+                if (document.Length > 10 * 1024 * 1024) return Results.BadRequest("O limite é de 10 MB.");
                 var landlord = await userService.GetProfileAsync(userId);
                 if (landlord == null)
                     return Results.NotFound("Utilizador não encontrado.");
@@ -1269,11 +1295,19 @@ public static partial class LeaseEndpoints
                 if (validationError != null)
                     return Results.BadRequest(validationError);
 
+                var tenant = await userService.GetProfileAsync(lease.TenantId);
+                if (!DateOnly.TryParseExact(extraction.StartDate, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                        DateTimeStyles.None, out var start) || start != DateOnly.FromDateTime(lease.StartDate) ||
+                    string.IsNullOrWhiteSpace(tenant?.Nif) || NormalizeDigits(tenant.Nif).Length != 9 ||
+                    extraction.TenantNifs?.Any(nif => NormalizeDigits(nif) == NormalizeDigits(tenant.Nif)) != true)
+                    return Results.BadRequest("Não foi possível associar a data de início e o inquilino ao arrendamento. Revê o documento ou assinala a comunicação sem comprovativo.");
+
                 var extractedReference = extraction.AtRegistrationNumber?.Trim();
-                if (string.IsNullOrWhiteSpace(extractedReference))
+                if (string.IsNullOrWhiteSpace(extractedReference) || extractedReference.Length > 100 ||
+                    extractedReference.StartsWith("DEV-", StringComparison.OrdinalIgnoreCase) || extractedReference.Any(char.IsControl))
                     return Results.BadRequest("Não foi possível extrair a referência do comprovativo da AT.");
 
-                lease.IsRegisteredWithTaxAuthority = true;
+                lease.TaxDocumentSubmitted = true;
                 lease.TaxRegistrationDate = DateTime.UtcNow;
                 lease.TaxRegistrationReference = extractedReference;
                 lease.UpdatedAt = DateTime.UtcNow;
@@ -1282,14 +1316,15 @@ public static partial class LeaseEndpoints
                 {
                     LeaseId = lease.Id,
                     ActorId = userId,
-                    Action = "TaxRegistered",
-                    Message = $"Contrato registado nas Finanças (validação automática com comprovativo). Referência: {extractedReference}"
+                    Action = "TaxDocumentSubmitted",
+                    Message = "Comprovativo analisado automaticamente. A WeKaza não verificou a comunicação junto da AT."
                 });
 
-                await db.SaveChangesAsync();
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict("Atualiza o arrendamento antes de continuar."); }
                 return Results.Ok(new
                 {
-                    message = "Registo nas Finanças confirmado com sucesso após validação automática do comprovativo.",
+                    message = "Comprovativo analisado. A WeKaza não consulta a AT.",
                     reference = extractedReference
                 });
             })
@@ -1314,11 +1349,12 @@ public static partial class LeaseEndpoints
                     .FirstOrDefaultAsync(l => l.Id == leaseId);
                 if (lease == null) return Results.NotFound("Arrendamento não encontrado.");
                 if (userId != lease.LandlordId) return Results.Forbid();
-                if (lease.IsRegisteredWithTaxAuthority)
-                    return Results.BadRequest("Este contrato já se encontra registado nas Finanças.");
+                if (lease.Status != LeaseStatus.Active) return Results.Conflict("O arrendamento não está ativo.");
+                if (lease.TaxDocumentSubmitted)
+                    return Results.Conflict("Já foi analisado um comprovativo deste arrendamento.");
 
                 var fakeReference = $"DEV-{DateTime.UtcNow:yyyyMMddHHmmss}";
-                lease.IsRegisteredWithTaxAuthority = true;
+                lease.TaxDocumentSubmitted = true;
                 lease.TaxRegistrationDate = DateTime.UtcNow;
                 lease.TaxRegistrationReference = fakeReference;
                 lease.UpdatedAt = DateTime.UtcNow;
@@ -1327,11 +1363,12 @@ public static partial class LeaseEndpoints
                 {
                     LeaseId = lease.Id,
                     ActorId = userId,
-                    Action = "TaxRegistered",
-                    Message = $"[DEV] Registo nas Finanças simulado. Referência: {fakeReference}"
+                    Action = "TaxDocumentSimulated",
+                    Message = "[DEV] Simulação sem comprovativo ou comunicação à AT."
                 });
 
-                await db.SaveChangesAsync();
+                try { await db.SaveChangesAsync(); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict("Atualiza o arrendamento antes de continuar."); }
                 return Results.Ok(new
                 {
                     message = "[DEV] Registo nas Finanças simulado com sucesso.",
@@ -1648,6 +1685,8 @@ public static partial class LeaseEndpoints
         var val = user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         return Guid.TryParse(val, out userId);
     }
+
+    public record TaxDeclaration(bool Confirmed);
 
     private static string? ValidateTaxRegistrationExtraction(TaxRegistrationValidationResponse extraction, string landlordName, string landlordNif)
     {
