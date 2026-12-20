@@ -681,6 +681,9 @@ namespace TrustRent.Modules.Catalog.Migrations
                         .HasMaxLength(5)
                         .HasColumnType("character varying(5)");
 
+                    b.Property<int?>("ExtractedHolderCount")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Floor")
                         .IsRequired()
                         .HasColumnType("text");
@@ -758,6 +761,9 @@ namespace TrustRent.Modules.Catalog.Migrations
 
                     b.Property<string>("NonPermanentReason")
                         .HasColumnType("text");
+
+                    b.Property<DateTime?>("OwnershipReadAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("OwnershipVerificationStatus")
                         .IsRequired()

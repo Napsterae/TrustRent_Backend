@@ -41,7 +41,9 @@ public class DocumentExtractionService : IDocumentExtractionService
             PropertyFraction: response.PropertyFraction,
             ParishConcelho: response.ParishConcelho,
             OwnerName: response.OwnerName,
-            OwnerNif: response.OwnerNif
+            OwnerNif: response.OwnerNif,
+            Holders: response.Holders ?? (response.OwnerName != null || response.OwnerNif != null
+                ? [new RegisteredHolder(response.OwnerName, response.OwnerNif)] : [])
         );
     }
 
@@ -73,7 +75,7 @@ public class DocumentExtractionService : IDocumentExtractionService
         ValidateResponse(response);
         return new DocumentExtractionResultDto(
             PermanentCertNumber: response.PermanentCertNumber,
-            PermanentCertOffice: response.PermanentCertOffice
+            PermanentCertOffice: response.PermanentCertOffice, Holders: response.Holders
         );
     }
 

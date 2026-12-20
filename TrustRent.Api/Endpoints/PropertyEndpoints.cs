@@ -101,8 +101,6 @@ public static class PropertyEndpoints
                     MatrixArticle = form["matrixArticle"].ToString(),
                     PropertyFraction = form["propertyFraction"].ToString(),
                     ParishConcelho = form["parishConcelho"].ToString(),
-                    CadernetaOwnerName = FirstNonEmpty(form["cadernetaOwnerName"].ToString(), form["ownerName"].ToString()),
-                    CadernetaOwnerNif = FirstNonEmpty(form["cadernetaOwnerNif"].ToString(), form["ownerNif"].ToString()),
                     EnergyClass = form["energyClass"].ToString(),
                     EnergyCertificateNumber = form["energyCertificateNumber"].ToString(),
                     EnergyCertificateExpiryDate = form["energyCertificateExpiryDate"].ToString(),
@@ -128,6 +126,9 @@ public static class PropertyEndpoints
                     NonPermanentReason = form["nonPermanentReason"].ToString(),
                 };
 
+                if (form.ContainsKey("ownershipReceipt"))
+                    request.HttpContext.RequestServices.GetRequiredService<TrustRent.Api.Services.OwnershipReceipts>()
+                        .Read(userId, form["ownershipReceipt"].ToString(), dto);
                 if (string.IsNullOrWhiteSpace(dto.LeaseRegime))
                     return Results.BadRequest(new { Error = "Seleciona se o imóvel é habitacao permanente ou habitacao nao permanente." });
 
@@ -373,8 +374,6 @@ public static class PropertyEndpoints
                     MatrixArticle = form["matrixArticle"].ToString(),
                     PropertyFraction = form["propertyFraction"].ToString(),
                     ParishConcelho = form["parishConcelho"].ToString(),
-                    CadernetaOwnerName = FirstNonEmpty(form["cadernetaOwnerName"].ToString(), form["ownerName"].ToString()),
-                    CadernetaOwnerNif = FirstNonEmpty(form["cadernetaOwnerNif"].ToString(), form["ownerNif"].ToString()),
                     EnergyClass = form["energyClass"].ToString(),
                     EnergyCertificateNumber = form["energyCertificateNumber"].ToString(),
                     EnergyCertificateExpiryDate = form["energyCertificateExpiryDate"].ToString(),
@@ -400,6 +399,9 @@ public static class PropertyEndpoints
                     NonPermanentReason = form["nonPermanentReason"].ToString(),
                 };
 
+                if (form.ContainsKey("ownershipReceipt"))
+                    request.HttpContext.RequestServices.GetRequiredService<TrustRent.Api.Services.OwnershipReceipts>()
+                        .Read(userId, form["ownershipReceipt"].ToString(), dto);
                 if (string.IsNullOrWhiteSpace(dto.LeaseRegime))
                     return Results.BadRequest(new { Error = "Seleciona se o imóvel é habitacao permanente ou habitacao nao permanente." });
 
@@ -504,7 +506,11 @@ public static class PropertyEndpoints
 
                 var resultData = await extractionService.ExtractDataAsync(stream, file.FileName, docType);
 
-                return Results.Ok(resultData);
+                request.HttpContext.Response.Headers.CacheControl = "private, no-store";
+                var owner = TryGetCurrentUserId(request.HttpContext.User);
+                if (owner == null) return Results.Unauthorized();
+                return Results.Ok(request.HttpContext.RequestServices.GetRequiredService<TrustRent.Api.Services.OwnershipReceipts>()
+                    .Issue(owner.Value, resultData));
             }
             catch (Exception ex)
             {
@@ -658,6 +664,8 @@ public static class PropertyEndpoints
                 MatrixArticle = canSeeDocuments ? property.MatrixArticle : null,
                 PropertyFraction = canSeeDocuments ? property.PropertyFraction : null,
                 ParishConcelho = canSeeDocuments ? property.ParishConcelho : null,
+                ExtractedHolderCount = currentUserId == property.LandlordId ? property.ExtractedHolderCount : null,
+                OwnershipReadAt = currentUserId == property.LandlordId ? property.OwnershipReadAt : null,
                 OwnershipVerificationStatus = property.OwnershipVerificationStatus.ToString(),
                 OwnershipVerifiedAt = property.OwnershipVerifiedAt,
                 OwnershipVerificationWarning = currentUserId == property.LandlordId ? property.OwnershipVerificationWarning : null,
@@ -775,16 +783,6 @@ public static class PropertyEndpoints
         }
 
         return false;
-    }
-
-    private static string? FirstNonEmpty(params string?[] candidates)
-    {
-        foreach (var c in candidates)
-        {
-            if (!string.IsNullOrWhiteSpace(c))
-                return c.Trim();
-        }
-        return null;
     }
 
     private static Guid? TryGetCurrentUserId(ClaimsPrincipal userClaims)

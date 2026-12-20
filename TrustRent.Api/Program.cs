@@ -256,6 +256,7 @@ builder.Services.AddScoped<ILeasingAccessService, LeasingAccessService>();
 /* CATALOG*/
 builder.Services.AddScoped<IPropertyService, PropertyService>();
 builder.Services.AddScoped<IPropertyUploadJob, PropertyUploadJob>();
+builder.Services.AddScoped<TrustRent.Api.Services.OwnershipReceipts>();
 builder.Services.AddScoped<IDocumentExtractionService, DocumentExtractionService>();
 builder.Services.AddScoped<IPropertyRepository, PropertyRepository>();
 builder.Services.AddScoped<ICatalogUnitOfWork, CatalogUnitOfWork>();

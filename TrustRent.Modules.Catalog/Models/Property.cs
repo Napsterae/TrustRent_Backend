@@ -71,6 +71,8 @@ public class Property
     // Caderneta
     public string? MatrixArticle { get; set; }
     public string? PropertyFraction { get; set; }
+    public int? ExtractedHolderCount { get; set; }
+    public DateTime? OwnershipReadAt { get; set; }
     public string? CadernetaOwnerName { get; set; }
     public string? CadernetaOwnerNif { get; set; }
 

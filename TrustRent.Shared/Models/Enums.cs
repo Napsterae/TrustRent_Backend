@@ -123,5 +123,6 @@ public enum OwnershipVerificationStatus
 {
     Unverified = 0,
     Verified = 1,
-    Mismatch = 2
+    Mismatch = 2,
+    IdentityMatched = 3
 }

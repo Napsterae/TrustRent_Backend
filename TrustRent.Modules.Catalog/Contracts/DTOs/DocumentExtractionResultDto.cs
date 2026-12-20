@@ -12,6 +12,10 @@ public record DocumentExtractionResultDto(
     string? LicenseNumber = null,
     string? LicenseDate = null,
     string? LicenseIssuer = null,
-    string? OwnerName = null,
-    string? OwnerNif = null
+    [property: System.Text.Json.Serialization.JsonIgnore] string? OwnerName = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] string? OwnerNif = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] IReadOnlyList<TrustRent.Shared.Models.DocumentExtraction.RegisteredHolder>? Holders = null,
+    string? OwnershipReceipt = null,
+    int? HolderCount = null,
+    string? DocumentType = null
 );
