@@ -602,6 +602,13 @@ public class RentalActivationFlowTests
         foreach (var reviewer in new[] { owner, tenant })
             await reviews.SubmitReviewAsync(reviewer, new CreateReviewRequest { PairId = pair[0].PairId, Rating = 5 });
         Assert.All(pair, r => Assert.Equal(ReviewStatus.Published, r.Status));
+        var reportedReview = pair.Single(r => r.ReviewedUserId == tenant);
+        var report = new ReviewCommand("Report", "Verificar o comentário", false, 0);
+        var scores = Mock.Of<ITrustScoreService>();
+        Assert.Null(await ReviewCases.ApplyAsync(db, scores, reportedReview.Id, tenant, report));
+        Assert.NotNull(await ReviewCases.ApplyAsync(db, scores, reportedReview.Id, tenant, report));
+        Assert.Equal("Pending", (await ReviewCases.MineAsync(db, tenant)).Single(r => r.Id == reportedReview.Id).ReportState);
+        Assert.Equal(ReviewStatus.Published, reportedReview.Status);
         await reviews.CreateLeaseReviewPairAsync(lease.Id);
         Assert.Equal(2, await db.Reviews.CountAsync(r => r.LeaseId == lease.Id));
     }

@@ -19,6 +19,7 @@ public class ReviewResponse
     public Guid? TicketId { get; set; }
     public int Rating { get; set; }
     public string? Comment { get; set; }
+    public string? Reply { get; set; }
     public string Type { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }

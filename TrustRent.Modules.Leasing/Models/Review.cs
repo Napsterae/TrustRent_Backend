@@ -12,6 +12,11 @@ public class Review
     public int Rating { get; set; }
     public string? Comment { get; set; }
 
+    public string? Reply { get; set; }
+    public bool ReplyHidden { get; set; }
+    public bool NeedsModeration { get; set; }
+    public List<ReviewAction> Actions { get; set; } = [];
+
     public ReviewType Type { get; set; }
     public ReviewStatus Status { get; set; } = ReviewStatus.Pending;
 
@@ -40,4 +45,15 @@ public enum ReviewStatus
     Published,
     Expired,
     Hidden
+}
+
+public class ReviewAction
+{
+    public Guid ReviewId { get; set; }
+    public int Sequence { get; set; }
+    public Guid ActorId { get; set; }
+    public bool OnReply { get; set; }
+    public string Kind { get; set; } = "";
+    public string Text { get; set; } = "";
+    public DateTime At { get; set; } = DateTime.UtcNow;
 }

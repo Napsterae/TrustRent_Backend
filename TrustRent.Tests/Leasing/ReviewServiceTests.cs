@@ -145,6 +145,62 @@ public class ReviewServiceTests
     }
 
     [Fact]
+    public async Task Moderation_SeparatesRepliesAndReportsAndAllowsAnAppealToTheSameModerator()
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var author = Guid.NewGuid();
+        var subject = Guid.NewGuid();
+        var staff = Guid.NewGuid();
+        var r = new Review
+        {
+            Id = Guid.NewGuid(), ReviewerId = author, ReviewedUserId = subject, PairId = Guid.NewGuid(),
+            Rating = 1, Comment = "Avaliação inicial", Status = ReviewStatus.Published, PublishedAt = DateTime.UtcNow
+        };
+        db.Add(r);
+        await db.SaveChangesAsync();
+        Task<string?> Act(Guid who, string action, bool reply = false, int? version = null) =>
+            ReviewCases.ApplyAsync(db, _scores.Object, r.Id, who,
+                new(action, "Texto " + action, reply, version ?? r.Actions.Count), moderator: who == staff);
+        Assert.Empty(await ReviewCases.MineAsync(db, Guid.NewGuid()));
+        Assert.NotNull(await Act(Guid.NewGuid(), "Report"));
+        Assert.NotNull(await Act(author, "Reply", true));
+        Assert.NotNull(await Act(subject, "UrgentHide"));
+        Assert.Null(await Act(subject, "Report"));
+        Assert.True(r.NeedsModeration);
+        Assert.NotNull(await Act(subject, "Report"));
+        Assert.NotNull(await Act(author, "Appeal"));
+        Assert.Single(await service.GetPublicReviewsForUserAsync(subject));
+        _scores.Verify(s => s.RecalculateAsync(subject), Times.Never);
+        Assert.Null(Assert.Single(await ReviewCases.MineAsync(db, author)).ReportState);
+        Assert.Null(await Act(subject, "Reply", true));
+        Assert.Equal("Texto Reply", Assert.Single(await service.GetPublicReviewsForUserAsync(subject)).Reply);
+        Assert.NotNull(await Act(subject, "Reply", true));
+        Assert.Null(await Act(author, "Report", true));
+        Assert.Null(await Act(staff, "UrgentHide", true));
+        Assert.Null(Assert.Single(await service.GetPublicReviewsForUserAsync(subject)).Reply);
+        Assert.True(r.NeedsModeration);
+        Assert.Null(await Act(subject, "Appeal", true));
+        Assert.Null(await Act(staff, "Uphold", true));
+        Assert.NotNull(await Act(subject, "Appeal", true));
+        Assert.NotNull(await Act(staff, "Hide", version: 1));
+        Assert.Null(await Act(staff, "Hide"));
+        Assert.False(r.NeedsModeration);
+        Assert.Empty(await service.GetPublicReviewsForUserAsync(subject));
+        Assert.Null(Assert.Single(await ReviewCases.MineAsync(db, subject)).Comment);
+        Assert.Null(await Act(author, "Appeal"));
+        Assert.True(r.NeedsModeration);
+        Assert.NotNull(await Act(author, "Appeal"));
+        Assert.Null(await Act(staff, "Restore"));
+        Assert.False(r.NeedsModeration);
+        Assert.NotNull(await Act(subject, "Report"));
+        Assert.Single(await service.GetPublicReviewsForUserAsync(subject));
+        Assert.Equal("Restore", Assert.Single(await ReviewCases.MineAsync(db, author)).AppealState);
+        Assert.Equal(9, await db.Set<ReviewAction>().CountAsync());
+        Assert.Equal(ReviewStatus.Published, r.Status);
+    }
+
+    [Fact]
     public async Task Summary_IgnoresInvalidHistoricalRatings()
     {
         var (service, context) = CreateService();

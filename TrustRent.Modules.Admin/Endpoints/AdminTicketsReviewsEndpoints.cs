@@ -21,7 +21,7 @@ public static class AdminTicketsReviewsEndpoints
         Guid.Parse(ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? ctx.User.FindFirst("sub")!.Value);
 
     public record TicketStatusUpdate(string Status);
-    public record ReviewModerationRequest(string Status, string? Reason);
+    public record ReviewModerationRequest(string? Status, string? Reason, int Version, bool OnReply, string? Action);
 
     public static void MapAdminTicketsReviewsEndpoints(this IEndpointRouteBuilder app)
     {
@@ -61,57 +61,53 @@ public static class AdminTicketsReviewsEndpoints
         // ===== Reviews =====
         var rv = app.MapGroup("/api/admin/reviews");
 
-        rv.MapGet("/", async ([FromQuery] string? status, [FromQuery] int page, [FromQuery] int pageSize, LeasingDbContext db) =>
+        rv.MapGet("/", async (HttpContext ctx, [FromQuery] string? status, [FromQuery] int page, [FromQuery] int pageSize, LeasingDbContext db) =>
         {
             page = page < 1 ? 1 : page;
             pageSize = pageSize < 1 ? 25 : (pageSize > 200 ? 200 : pageSize);
+            ctx.Response.Headers.CacheControl = "private, no-store";
             var q = db.Reviews.AsNoTracking().AsQueryable();
+            if (status == "NeedsModeration") q = q.Where(r => r.NeedsModeration);
             if (!string.IsNullOrWhiteSpace(status) && Enum.TryParse<ReviewStatus>(status, true, out var s))
                 q = q.Where(r => r.Status == s);
             var total = await q.CountAsync();
-            var items = await q.OrderByDescending(r => r.CreatedAt)
+            var items = await q.OrderByDescending(r => r.NeedsModeration).ThenByDescending(r => r.CreatedAt).ThenBy(r => r.Id)
                 .Skip((page - 1) * pageSize).Take(pageSize)
                 .Select(r => new { r.Id, r.ReviewerId, r.ReviewedUserId, r.LeaseId,
                     Rating = r.Status == ReviewStatus.Published || r.Status == ReviewStatus.Hidden ? (int?)r.Rating : null,
                     Comment = r.Status == ReviewStatus.Published || r.Status == ReviewStatus.Hidden ? r.Comment : null,
-                    r.Type, r.Status, r.CreatedAt, r.PublishedAt })
+                    r.Type, r.Status, r.CreatedAt, r.PublishedAt, r.NeedsModeration,
+                    Reply = r.Status == ReviewStatus.Published || r.Status == ReviewStatus.Hidden ? r.Reply : null,
+                    r.ReplyHidden, Actions = r.Actions.OrderBy(a => a.Sequence).Select(a => new
+                        { a.Kind, a.OnReply, a.Text, a.At, a.Sequence }).ToList() })
                 .ToListAsync();
             return Results.Ok(new { items, page, pageSize, totalCount = total });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.ReviewsRead));
 
         rv.MapPost("/{id:guid}/moderate", async (Guid id, [FromBody] ReviewModerationRequest req, LeasingDbContext db, ITrustScoreService scores, IAuditLogService audit, HttpContext ctx) =>
         {
-            if (!Enum.TryParse<ReviewStatus>(req.Status, true, out var s) || !Enum.IsDefined(s))
-                return Results.BadRequest(new { error = "Status inválido." });
-            var r = await db.Reviews.FirstOrDefaultAsync(x => x.Id == id);
-            if (r is null) return Results.NotFound();
-            return await ChangeVisibilityAsync(r, s, req.Reason, db, scores, audit, ctx);
+            var action = req.Action ?? (req.Status switch { "Published" => "Restore", "Hidden" => "Hide", _ => "" });
+            return await ChangeVisibilityAsync(id, action, req, db, scores, audit, ctx);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.ReviewsModerate));
 
         rv.MapDelete("/{id:guid}", async (Guid id, [FromBody] ReviewModerationRequest? req, LeasingDbContext db, ITrustScoreService scores, IAuditLogService audit, HttpContext ctx) =>
         {
-            var r = await db.Reviews.FirstOrDefaultAsync(x => x.Id == id);
-            if (r is null) return Results.NotFound();
-            return await ChangeVisibilityAsync(r, ReviewStatus.Hidden, req?.Reason, db, scores, audit, ctx);
+            return await ChangeVisibilityAsync(id, "Hide", req, db, scores, audit, ctx);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.ReviewsDelete));
     }
 
-    private static async Task<IResult> ChangeVisibilityAsync(Review review, ReviewStatus target, string? reason,
+    private static async Task<IResult> ChangeVisibilityAsync(Guid id, string action, ReviewModerationRequest? request,
         LeasingDbContext db, ITrustScoreService scores, IAuditLogService audit, HttpContext ctx)
     {
-        if ((review.Status, target) is not ((ReviewStatus.Published, ReviewStatus.Hidden)
-            or (ReviewStatus.Hidden, ReviewStatus.Published)))
-            return Results.Conflict(new { error = "Só é possível ocultar ou repor avaliações já publicadas." });
-        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 500)
+        if (request == null || string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Trim().Length > 500)
             return Results.BadRequest(new { error = "Indique o motivo da decisão (até 500 caracteres)." });
-        if (target == ReviewStatus.Published && (review.PublishedAt == null || review.Rating is < 1 or > 5))
-            return Results.BadRequest(new { error = "Não é possível repor esta avaliação." });
-
-        var before = JsonSerializer.Serialize(new { review.Status });
-        review.Status = target;
-        await db.SaveReviewsAsync(scores);
-        await audit.WriteAsync(GetAdminId(ctx), "review.moderate", "Review", review.Id.ToString(), before,
-            JsonSerializer.Serialize(new { review.Status }), reason.Trim(), ctx);
+        var admin = GetAdminId(ctx);
+        var command = new ReviewCommand(action, request.Reason, request.OnReply, request.Version);
+        var error = await ReviewCases.ApplyAsync(db, scores, id, admin, command, moderator: true);
+        if (error != null) return Results.Conflict(new { error });
+        await audit.WriteAsync(admin, "review.moderate", "Review", id.ToString(),
+            JsonSerializer.Serialize(new { request.Version }), JsonSerializer.Serialize(new { action, request.OnReply }),
+            request.Reason.Trim(), ctx);
         return Results.NoContent();
     }
 }

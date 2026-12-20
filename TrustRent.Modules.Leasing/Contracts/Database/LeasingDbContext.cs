@@ -260,6 +260,13 @@ public class LeasingDbContext : DbContext
             builder.Property(h => h.Action).IsRequired().HasMaxLength(100);
         });
 
+        modelBuilder.Entity<ReviewAction>(builder =>
+        {
+            builder.HasKey(a => new { a.ReviewId, a.Sequence });
+            builder.Property(a => a.Kind).HasMaxLength(24);
+            builder.Property(a => a.Text).HasMaxLength(1000);
+        });
+
         // Review entity configuration
         modelBuilder.Entity<Review>(builder =>
         {
@@ -274,6 +281,9 @@ public class LeasingDbContext : DbContext
             builder.HasIndex(r => r.ReviewedUserId);
             builder.HasIndex(r => r.LeaseId);
             builder.HasIndex(r => r.TicketId);
+            builder.Property(r => r.Reply).HasMaxLength(1000);
+            builder.HasIndex(r => r.NeedsModeration);
+            builder.HasMany(r => r.Actions).WithOne().HasForeignKey(a => a.ReviewId).OnDelete(DeleteBehavior.Restrict);
             builder.HasIndex(r => r.PairId);
             builder.HasIndex(r => r.Status);
         });

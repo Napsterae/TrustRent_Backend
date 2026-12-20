@@ -1,6 +1,9 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 using TrustRent.Modules.Leasing.Contracts.DTOs;
+using TrustRent.Modules.Leasing.Contracts.Database;
+using TrustRent.Modules.Leasing.Services;
+using TrustRent.Modules.Identity.Contracts.Interfaces;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 
 namespace TrustRent.Api.Endpoints;
@@ -10,6 +13,21 @@ public static class ReviewEndpoints
     public static void MapReviewEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/reviews");
+
+        group.MapGet("/mine", async (LeasingDbContext db, HttpContext ctx) =>
+        {
+            if (!TryGetUserId(ctx.User, out var userId)) return Results.Unauthorized();
+            ctx.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await ReviewCases.MineAsync(db, userId));
+        }).RequireAuthorization();
+
+        group.MapPost("/{id:guid}/actions", async (Guid id, ReviewCommand command, LeasingDbContext db,
+            ITrustScoreService scores, ClaimsPrincipal user) =>
+        {
+            if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
+            var error = await ReviewCases.ApplyAsync(db, scores, id, userId, command);
+            return error == null ? Results.NoContent() : Results.Conflict(new { error });
+        }).RequireAuthorization();
 
         // POST /api/reviews — submit a review
         group.MapPost("/", async ([FromBody] CreateReviewRequest dto,

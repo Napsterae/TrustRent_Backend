@@ -1348,6 +1348,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid?>("LeaseId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("NeedsModeration")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("PairId")
                         .HasColumnType("uuid");
 
@@ -1356,6 +1359,13 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<int>("Rating")
                         .HasColumnType("integer");
+
+                    b.Property<string>("Reply")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<bool>("ReplyHidden")
+                        .HasColumnType("boolean");
 
                     b.Property<Guid>("ReviewedUserId")
                         .HasColumnType("uuid");
@@ -1383,6 +1393,8 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.HasIndex("LeaseId");
 
+                    b.HasIndex("NeedsModeration");
+
                     b.HasIndex("PairId");
 
                     b.HasIndex("ReviewedUserId");
@@ -1394,6 +1406,38 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.HasIndex("TicketId");
 
                     b.ToTable("Reviews", "leasing");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.ReviewAction", b =>
+                {
+                    b.Property<Guid>("ReviewId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Sequence")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("ActorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<bool>("OnReply")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.HasKey("ReviewId", "Sequence");
+
+                    b.ToTable("ReviewAction", "leasing");
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.SigningDelivery", b =>
@@ -1918,6 +1962,15 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.ReviewAction", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Review", null)
+                        .WithMany("Actions")
+                        .HasForeignKey("ReviewId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.SigningDelivery", b =>
                 {
                     b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
@@ -1978,6 +2031,11 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Navigation("Signatures");
 
                     b.Navigation("TermAcceptances");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.Review", b =>
+                {
+                    b.Navigation("Actions");
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.Ticket", b =>

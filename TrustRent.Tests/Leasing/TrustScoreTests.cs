@@ -229,10 +229,11 @@ public class TrustScoreTests
         Assert.DoesNotContain("reservado", list);
         Assert.Contains("\"rating\":null", list);
         const string reason = "Dados pessoais";
+        var version = 0;
         Task<HttpResponseMessage> Moderate(string status) =>
-            http.PostAsJsonAsync(route + "/moderate", new { status, reason });
+            http.PostAsJsonAsync(route + "/moderate", new { status, reason, version });
         Task<HttpResponseMessage> Remove() => http.SendAsync(new HttpRequestMessage(HttpMethod.Delete, route)
-            { Content = JsonContent.Create(new { reason }) });
+            { Content = JsonContent.Create(new { reason, version }) });
         Assert.Equal(HttpStatusCode.Conflict, (await Moderate("Published")).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Remove()).StatusCode);
         await Check(60);
@@ -245,8 +246,10 @@ public class TrustScoreTests
         Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsJsonAsync(route + "/moderate", new { status = "Hidden" })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await Moderate("Hidden")).StatusCode);
         await Check(60);
+        version++;
         Assert.Equal(HttpStatusCode.NoContent, (await Moderate("Published")).StatusCode);
         await Check(45);
+        version++;
         Assert.Equal(HttpStatusCode.NoContent, (await Remove()).StatusCode);
         var retained = await reviews.Reviews.AsNoTracking().SingleAsync();
         Assert.Equal(ReviewStatus.Hidden, retained.Status);

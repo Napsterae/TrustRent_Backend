@@ -51,6 +51,9 @@ public class ReviewService : IReviewService
         if (request.Rating < 1 || request.Rating > 5)
             throw new ArgumentException("A classificação deve ser entre 1 e 5.");
 
+        if (request.Comment?.Length > 2000)
+            throw new ArgumentException("O comentário pode ter até 2000 caracteres.");
+
         await using var tx = _db.Database.IsNpgsql() && _db.Database.CurrentTransaction == null
             ? await _db.Database.BeginTransactionAsync() : null;
         var pair = await LoadPairAsync(request.PairId);
@@ -168,7 +171,7 @@ public class ReviewService : IReviewService
     public async Task<IEnumerable<ReviewResponse>> GetReviewsByLeaseAsync(Guid leaseId, Guid userId)
     {
         var reviews = await _db.Reviews
-            .Where(r => r.LeaseId == leaseId && r.Status == ReviewStatus.Published && r.Rating >= 1 && r.Rating <= 5)
+            .Where(r => r.LeaseId == leaseId && (r.ReviewerId == userId || r.ReviewedUserId == userId) && r.Status == ReviewStatus.Published && r.Rating >= 1 && r.Rating <= 5)
             .OrderByDescending(r => r.PublishedAt)
             .ToListAsync();
 
@@ -182,7 +185,7 @@ public class ReviewService : IReviewService
     public async Task<IEnumerable<ReviewResponse>> GetReviewsByTicketAsync(Guid ticketId, Guid userId)
     {
         var reviews = await _db.Reviews
-            .Where(r => r.TicketId == ticketId && r.Status == ReviewStatus.Published && r.Rating >= 1 && r.Rating <= 5)
+            .Where(r => r.TicketId == ticketId && (r.ReviewerId == userId || r.ReviewedUserId == userId) && r.Status == ReviewStatus.Published && r.Rating >= 1 && r.Rating <= 5)
             .OrderByDescending(r => r.PublishedAt)
             .ToListAsync();
 
@@ -450,6 +453,7 @@ public class ReviewService : IReviewService
             TicketId = review.TicketId,
             Rating = review.Rating,
             Comment = review.Comment,
+            Reply = review.ReplyHidden ? null : review.Reply,
             Type = review.Type.ToString(),
             Status = review.Status.ToString(),
             CreatedAt = review.CreatedAt,
