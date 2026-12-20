@@ -32,6 +32,51 @@ public partial class LeaseEndpointsIntegrationTests
     }
 
     [Fact]
+    public async Task MutualExit_PreviewUsesServerPolicyAndDoesNotMutateTheLease()
+    {
+        var id = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var path = $"/api/leases/{id}/mutual-exit/preview";
+        await using var h = await LeaseEndpointHarness.CreateAsync(owner);
+        await h.SeedActiveLeaseAsync(id, owner, tenant, 900, durationMonths: 12, allowsRenewal: false);
+        using var scope = h.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+        var lease = await db.Leases.SingleAsync(l => l.Id == id);
+        lease.StartDate = DateTime.UtcNow.Date;
+        lease.EndDate = lease.StartDate.AddYears(1);
+        lease.AdvanceRentMonths = 0;
+        var payment = new Payment
+        {
+            LeaseId = id, TenantId = tenant, LandlordId = owner, Type = PaymentType.InitialPayment,
+            Status = PaymentStatus.Succeeded, RentAmount = 900, DepositAmount = 900, Amount = 1800, StripePaymentIntentId = "pi_exit"
+        };
+        RentSchedule.SetAllocation(payment, lease, lease.StartDate);
+        db.Add(payment);
+        var rule = await db.AdvanceRentPolicies.SingleOrDefaultAsync();
+        if (rule == null) db.Add(rule = new AdvanceRentPolicy());
+        rule.MutualExitMode = "AgreedAmount";
+        await db.SaveChangesAsync();
+        var through = DateOnly.FromDateTime(lease.StartDate.AddDays(10));
+        var input = new { through, agreedRent = 200, mode = "Prorate" };
+        foreach (var actor in new[] { tenant, owner })
+        {
+            ActAs(h, actor);
+            var result = await h.Client.PostAsJsonAsync(path, input);
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            var body = await result.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("AgreedAmount", body.GetProperty("mode").GetString());
+            Assert.Equal(700m, body.GetProperty("quote").GetProperty("excessForPeriod").GetDecimal());
+            Assert.DoesNotContain("pi_exit", body.GetRawText());
+        }
+        ActAs(h, Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.Forbidden, (await h.Client.PostAsJsonAsync(path, input)).StatusCode);
+        await db.Entry(lease).ReloadAsync();
+        Assert.Equal(LeaseStatus.Active, lease.Status);
+        Assert.Empty(db.LeaseTerminationRequests.Where(x => x.LeaseId == id));
+    }
+
+    [Fact]
     public async Task Lifecycle_DeductionsRequireFreshAcceptanceFromEveryTenantAndPauseForDisputes()
     {
         var id = Guid.NewGuid();

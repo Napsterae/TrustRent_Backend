@@ -114,6 +114,13 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<int>("LandlordCreditDays")
                         .HasColumnType("integer");
 
+                    b.Property<string>("MutualExitMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Prorate");
+
                     b.Property<bool>("PermanentAtStart")
                         .HasColumnType("boolean");
 
@@ -143,6 +150,7 @@ namespace TrustRent.Modules.Leasing.Migrations
                             HandoverDays = 14,
                             LandlordActivationMode = "Credit",
                             LandlordCreditDays = 30,
+                            MutualExitMode = "Prorate",
                             PermanentAtStart = true,
                             Revision = 0,
                             TemporaryAtStart = true

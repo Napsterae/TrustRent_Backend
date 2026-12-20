@@ -12,6 +12,7 @@ public class AdvanceRentPolicy
     public int LandlordCreditDays { get; set; } = 30;
     public string ActivationMode { get; set; } = "Credit";
     public int CreditDays { get; set; } = 30;
+    public string MutualExitMode { get; set; } = "Prorate";
     public int HandoverDays { get; set; } = 14;
     [ConcurrencyCheck] public int Revision { get; set; }
     public DateTime? UpdatedAt { get; set; }

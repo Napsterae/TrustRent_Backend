@@ -34,7 +34,7 @@ public static class AdminLeasingEndpoints
         Guid.Parse(ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? ctx.User.FindFirst("sub")!.Value);
 
     public record AdvanceSettings(int Revision, bool? PermanentAtStart, bool? TemporaryAtStart, string? Reason, int? HandoverDays = null,
-        string? ActivationMode = null, int? CreditDays = null, string? LandlordActivationMode = null, int? LandlordCreditDays = null);
+        string? ActivationMode = null, int? CreditDays = null, string? LandlordActivationMode = null, int? LandlordCreditDays = null, string? MutualExitMode = null);
     public record TerminateLeaseRequest(string Reason);
     public record ReasonRequest(string? Reason);
 
@@ -44,7 +44,7 @@ public static class AdminLeasingEndpoints
         billing.MapGet("/", async (LeasingDbContext db) =>
         {
             var rule = await db.AdvanceRentPolicies.AsNoTracking().SingleAsync(p => p.Id == 1);
-            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.UpdatedAt });
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.MutualExitMode, rule.UpdatedAt });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
 
         billing.MapPut("/", async (AdvanceSettings input, LeasingDbContext db, IAuditLogService audit, HttpContext ctx) =>
@@ -60,6 +60,9 @@ public static class AdminLeasingEndpoints
             if (input.LandlordActivationMode is not (null or "Credit" or "Ask" or "Refund") ||
                 input.LandlordCreditDays is < 1 or > 90 || input.ActivationMode is not (null or "Credit" or "Ask" or "Refund") || input.CreditDays is < 1 or > 90)
                 return Results.BadRequest(new { error = "Escolhe uma opção de reembolso e um prazo entre 1 e 90 dias." });
+            if (input.MutualExitMode is not (null or "Prorate" or "AgreedAmount" or "PaidPeriodEnd"))
+                return Results.BadRequest(new { error = "Escolhe uma regra válida para a cessação por acordo." });
+            rule.MutualExitMode = input.MutualExitMode ?? rule.MutualExitMode;
             rule.LandlordActivationMode = input.LandlordActivationMode ?? rule.LandlordActivationMode;
             rule.LandlordCreditDays = input.LandlordCreditDays ?? rule.LandlordCreditDays;
             rule.ActivationMode = input.ActivationMode ?? rule.ActivationMode;
@@ -74,7 +77,7 @@ public static class AdminLeasingEndpoints
             catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
             await audit.WriteAsync(GetAdminId(ctx), "settings.advance_rent", "AdvanceRentPolicy", "1",
                 before, JsonSerializer.Serialize(rule), input.Reason.Trim(), ctx);
-            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.UpdatedAt });
+            return Results.Ok(new { rule.Revision, rule.PermanentAtStart, rule.TemporaryAtStart, rule.HandoverDays, rule.ActivationMode, rule.CreditDays, rule.LandlordActivationMode, rule.LandlordCreditDays, rule.MutualExitMode, rule.UpdatedAt });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
 
         // ===== Applications =====

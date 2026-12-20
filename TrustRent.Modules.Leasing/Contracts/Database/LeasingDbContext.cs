@@ -73,6 +73,7 @@ public class LeasingDbContext : DbContext
             b.HasOne<Lease>().WithMany().HasForeignKey(c => c.ReservedFor).OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.Id).ValueGeneratedNever();
+        modelBuilder.Entity<AdvanceRentPolicy>().Property(p => p.MutualExitMode).HasMaxLength(20).HasDefaultValue("Prorate");
         modelBuilder.Entity<AdvanceRentPolicy>().HasData(new AdvanceRentPolicy());
 
         modelBuilder.Entity<ManagementDocument>(b =>
