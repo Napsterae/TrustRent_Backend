@@ -38,7 +38,7 @@ public sealed class TrustExchangeService(CatalogDbContext db, AdminDbContext adm
 
         var byOwner = actor == owner;
         var recipient = byOwner ? applicant : owner;
-        var participants = Digest(new { id, app.PropertyId, owner, applicant, coTenant });
+        var participants = TrustExchange.Audience(id, app.PropertyId, owner, applicant, coTenant);
         var exchange = await db.TrustExchanges.SingleOrDefaultAsync(e => e.ApplicationId == id && e.CoTenant == coTenant);
         var policy = await TrustPolicy.LoadAsync(admin);
         var closed = new ExchangeView("closed", null, null, null, null, 0);
