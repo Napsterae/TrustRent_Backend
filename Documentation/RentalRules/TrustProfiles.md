@@ -70,3 +70,15 @@ Verification dates, certificate expiry dates and the score calculation remain ou
 On web and mobile, open the private profile to submit a correction under the authenticated support account, inspect prior cases or reply to support. Only the text supplied by the user, role-specific category and subject are sent. Support must correct the source record. A ticket does not directly edit a score or constitute a moderation decision. Review reports and appeals are handled under 2.04.
 
 Local checks on 20 December 2026 passed 1,027 backend tests, 133 web tests and 400 mobile tests. One optional Stripe test was skipped. Web and mobile lint and the web production build passed. Full QA remains deferred.
+
+## 2.04 · Blind reviews and reversible moderation
+
+A valid pair links reciprocal reviewers for the same lease or maintenance ticket. PostgreSQL serialises submissions and expiry by locking both rows in a stable order. A valid second submission can publish both ratings. A missed deadline closes only the due invitation. A submitted review stays private while the other invitation remains open or a linked lease dispute blocks publication. Invalid ratings are excluded from public reads. A mismatched pair is withheld for investigation.
+
+The administration list redacts comments and ratings during the blind period. Operators cannot publish, reopen or remove an unpublished review. Operators with reviews.moderate can hide published reviews or restore hidden reviews. The legacy reviews.delete route can only hide a published review. Both actions require a reason and preserve the original publication time. The audit entry records the transition and reason without copying the full review. The hidden rating is excluded from public reviews, profile summaries and score calculations. Restoration brings it back. Deploy the updated Backoffice and backend together.
+
+Open decisions for reports and appeals
+
+- Choose visibility and score treatment while a report awaits investigation. Avoid giving the subject a way to suppress criticism automatically.
+- Choose whether an appeal must go to a different moderator and whether to limit appeals to one per decision.
+- The current visibility controls do not yet provide reporting, a right of response, case history or appeal handling. Test duplicates, retaliation, access boundaries, competing decisions and audit recovery before closing 2.04.

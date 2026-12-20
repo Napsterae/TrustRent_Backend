@@ -51,43 +51,44 @@ public class ReviewService : IReviewService
         if (request.Rating < 1 || request.Rating > 5)
             throw new ArgumentException("A classificação deve ser entre 1 e 5.");
 
-        // Find the pending review for this user in this pair
-        var review = await _db.Reviews
-            .FirstOrDefaultAsync(r => r.PairId == request.PairId && r.ReviewerId == userId && r.Status == ReviewStatus.Pending);
+        await using var tx = _db.Database.IsNpgsql() && _db.Database.CurrentTransaction == null
+            ? await _db.Database.BeginTransactionAsync() : null;
+        var pair = await LoadPairAsync(request.PairId);
+        var review = pair.FirstOrDefault(r => r.ReviewerId == userId && r.Status == ReviewStatus.Pending);
 
         if (review == null)
             throw new KeyNotFoundException("Review pendente não encontrada.");
 
-        if (review.ExpiresAt < _clock.GetUtcNow().UtcDateTime)
+        if (!IsReciprocal(pair))
+            throw new InvalidOperationException("Não foi possível validar o par de avaliações.");
+        var now = _clock.GetUtcNow().UtcDateTime;
+        if (review.ExpiresAt <= now)
             throw new InvalidOperationException("O prazo para submeter esta review expirou.");
 
         review.Rating = request.Rating;
         review.Comment = request.Comment;
         review.Status = ReviewStatus.Submitted;
-        review.SubmittedAt = _clock.GetUtcNow().UtcDateTime;
+        review.SubmittedAt = now;
 
-        // Check if the paired review is also submitted
-        var pairedReview = await _db.Reviews
-            .FirstOrDefaultAsync(r => r.PairId == request.PairId && r.Id != review.Id);
-
-        if (pairedReview?.Status == ReviewStatus.Submitted &&
+        var pairedReview = pair.Single(r => r.Id != review.Id);
+        if (pairedReview.Status == ReviewStatus.Submitted && pairedReview.Rating is >= 1 and <= 5 &&
             !(review.LeaseId is Guid leaseId && await RentDisputePolicy.PendingAsync(_db, leaseId)))
         {
             // Both submitted — publish both
             review.Status = ReviewStatus.Published;
-            review.PublishedAt = _clock.GetUtcNow().UtcDateTime;
+            review.PublishedAt = now;
             pairedReview.Status = ReviewStatus.Published;
-            pairedReview.PublishedAt = _clock.GetUtcNow().UtcDateTime;
+            pairedReview.PublishedAt = now;
 
             _logger.LogInformation("Review pair {PairId} published — both reviews submitted", request.PairId);
         }
 
         await _db.SaveReviewsAsync(_scores);
+        if (tx != null) await tx.CommitAsync();
         if (review.Status == ReviewStatus.Published)
         {
             await NotifyReviewPublishedAsync(review);
-            if (pairedReview?.Status == ReviewStatus.Published)
-                await NotifyReviewPublishedAsync(pairedReview);
+            await NotifyReviewPublishedAsync(pairedReview);
         }
 
         return await MapToResponseAsync(review);
@@ -96,7 +97,7 @@ public class ReviewService : IReviewService
     public async Task<IEnumerable<ReviewResponse>> GetPublicReviewsForUserAsync(Guid userId)
     {
         var reviews = await _db.Reviews
-            .Where(r => r.ReviewedUserId == userId && r.Status == ReviewStatus.Published)
+            .Where(r => r.ReviewedUserId == userId && r.Status == ReviewStatus.Published && r.Rating >= 1 && r.Rating <= 5)
             .OrderByDescending(r => r.PublishedAt)
             .ToListAsync();
 
@@ -110,7 +111,7 @@ public class ReviewService : IReviewService
     public async Task<UserReviewSummary> GetReviewSummaryForUserAsync(Guid userId)
     {
         var reviews = await _db.Reviews
-            .Where(r => r.ReviewedUserId == userId && r.Status == ReviewStatus.Published)
+            .Where(r => r.ReviewedUserId == userId && r.Status == ReviewStatus.Published && r.Rating >= 1 && r.Rating <= 5)
             .ToListAsync();
 
         var summary = new UserReviewSummary
@@ -137,8 +138,9 @@ public class ReviewService : IReviewService
 
     public async Task<IEnumerable<PendingReviewResponse>> GetPendingReviewsForUserAsync(Guid userId)
     {
+        var now = _clock.GetUtcNow().UtcDateTime;
         var reviews = await _db.Reviews
-            .Where(r => r.ReviewerId == userId && r.Status == ReviewStatus.Pending && r.ExpiresAt > DateTime.UtcNow)
+            .Where(r => r.ReviewerId == userId && r.Status == ReviewStatus.Pending && r.ExpiresAt > now)
             .OrderBy(r => r.ExpiresAt)
             .ToListAsync();
 
@@ -166,7 +168,7 @@ public class ReviewService : IReviewService
     public async Task<IEnumerable<ReviewResponse>> GetReviewsByLeaseAsync(Guid leaseId, Guid userId)
     {
         var reviews = await _db.Reviews
-            .Where(r => r.LeaseId == leaseId && r.Status == ReviewStatus.Published)
+            .Where(r => r.LeaseId == leaseId && r.Status == ReviewStatus.Published && r.Rating >= 1 && r.Rating <= 5)
             .OrderByDescending(r => r.PublishedAt)
             .ToListAsync();
 
@@ -180,7 +182,7 @@ public class ReviewService : IReviewService
     public async Task<IEnumerable<ReviewResponse>> GetReviewsByTicketAsync(Guid ticketId, Guid userId)
     {
         var reviews = await _db.Reviews
-            .Where(r => r.TicketId == ticketId && r.Status == ReviewStatus.Published)
+            .Where(r => r.TicketId == ticketId && r.Status == ReviewStatus.Published && r.Rating >= 1 && r.Rating <= 5)
             .OrderByDescending(r => r.PublishedAt)
             .ToListAsync();
 
@@ -359,6 +361,17 @@ public class ReviewService : IReviewService
         return $"{frontendBaseUrl.TrimEnd('/')}/{relativePath.TrimStart('/')}";
     }
 
+    // Submissions and expiry must see the latest state of both rows in a consistent order.
+    private Task<List<Review>> LoadPairAsync(Guid pairId) => _db.Database.IsNpgsql()
+        ? _db.Reviews.FromSqlInterpolated(
+            $"""SELECT * FROM leasing."Reviews" WHERE "PairId" = {pairId} ORDER BY "Id" FOR UPDATE""").ToListAsync()
+        : _db.Reviews.Where(r => r.PairId == pairId).ToListAsync();
+
+    private static bool IsReciprocal(List<Review> pair) =>
+        pair.Count == 2 && pair[0].ReviewerId != pair[0].ReviewedUserId &&
+        pair[0].ReviewerId == pair[1].ReviewedUserId && pair[0].ReviewedUserId == pair[1].ReviewerId &&
+        pair[0].LeaseId == pair[1].LeaseId && pair[0].TicketId == pair[1].TicketId && pair[0].Type == pair[1].Type;
+
     public async Task ProcessExpiredReviewsAsync()
     {
         var now = _clock.GetUtcNow().UtcDateTime;
@@ -374,31 +387,35 @@ public class ReviewService : IReviewService
 
         foreach (var pairId in expiredPairIds)
         {
-            var pair = await _db.Reviews
-                .Where(r => r.PairId == pairId)
-                .ToListAsync();
+            await using var tx = _db.Database.IsNpgsql() && _db.Database.CurrentTransaction == null
+                ? await _db.Database.BeginTransactionAsync() : null;
+            var pair = await LoadPairAsync(pairId);
+            if (pair.Count > 1 && !IsReciprocal(pair))
+            {
+                _logger.LogWarning("Skipping mismatched review pair {PairId}", pairId);
+                continue;
+            }
 
             if (pair.FirstOrDefault()?.LeaseId is Guid leaseId && await RentDisputePolicy.PendingAsync(_db, leaseId))
                 continue;
 
-            foreach (var review in pair)
+            foreach (var review in pair.Where(r => r.Status == ReviewStatus.Pending && r.ExpiresAt <= now))
+                review.Status = ReviewStatus.Expired;
+
+            if (!pair.Any(r => r.Status == ReviewStatus.Pending))
             {
-                if (review.Status == ReviewStatus.Submitted)
+                foreach (var review in pair.Where(r => r.Status == ReviewStatus.Submitted &&
+                    r.ExpiresAt <= now && r.Rating is >= 1 and <= 5))
                 {
                     review.Status = ReviewStatus.Published;
                     review.PublishedAt = now;
                     newlyPublishedReviews.Add(review);
                 }
-                else if (review.Status == ReviewStatus.Pending)
-                {
-                    review.Status = ReviewStatus.Expired;
-                }
             }
 
-            _logger.LogInformation("Processed expired review pair {PairId}", pairId);
+            await _db.SaveReviewsAsync(_scores);
+            if (tx != null) await tx.CommitAsync();
         }
-
-        await _db.SaveReviewsAsync(_scores);
 
         foreach (var review in newlyPublishedReviews)
         {

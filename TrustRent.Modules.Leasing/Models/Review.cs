@@ -38,5 +38,6 @@ public enum ReviewStatus
     Pending,
     Submitted,
     Published,
-    Expired
+    Expired,
+    Hidden
 }

@@ -71,7 +71,10 @@ public static class AdminTicketsReviewsEndpoints
             var total = await q.CountAsync();
             var items = await q.OrderByDescending(r => r.CreatedAt)
                 .Skip((page - 1) * pageSize).Take(pageSize)
-                .Select(r => new { r.Id, r.ReviewerId, r.ReviewedUserId, r.LeaseId, r.Rating, r.Comment, r.Type, r.Status, r.CreatedAt, r.PublishedAt })
+                .Select(r => new { r.Id, r.ReviewerId, r.ReviewedUserId, r.LeaseId,
+                    Rating = r.Status == ReviewStatus.Published || r.Status == ReviewStatus.Hidden ? (int?)r.Rating : null,
+                    Comment = r.Status == ReviewStatus.Published || r.Status == ReviewStatus.Hidden ? r.Comment : null,
+                    r.Type, r.Status, r.CreatedAt, r.PublishedAt })
                 .ToListAsync();
             return Results.Ok(new { items, page, pageSize, totalCount = total });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.ReviewsRead));
@@ -82,26 +85,33 @@ public static class AdminTicketsReviewsEndpoints
                 return Results.BadRequest(new { error = "Status inválido." });
             var r = await db.Reviews.FirstOrDefaultAsync(x => x.Id == id);
             if (r is null) return Results.NotFound();
-            var before = JsonSerializer.Serialize(new { r.Status });
-            if (s == ReviewStatus.Published && r.Rating is < 1 or > 5)
-                return Results.BadRequest(new { error = "Não é possível publicar uma avaliação sem classificação válida." });
-            r.Status = s;
-            if (s == ReviewStatus.Published) r.PublishedAt ??= DateTime.UtcNow;
-            else r.PublishedAt = null;
-            await db.SaveReviewsAsync(scores);
-            await audit.WriteAsync(GetAdminId(ctx), "review.moderate", "Review", id.ToString(), before, JsonSerializer.Serialize(new { r.Status }), req.Reason, ctx);
-            return Results.NoContent();
+            return await ChangeVisibilityAsync(r, s, req.Reason, db, scores, audit, ctx);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.ReviewsModerate));
 
-        rv.MapDelete("/{id:guid}", async (Guid id, LeasingDbContext db, ITrustScoreService scores, IAuditLogService audit, HttpContext ctx) =>
+        rv.MapDelete("/{id:guid}", async (Guid id, [FromBody] ReviewModerationRequest? req, LeasingDbContext db, ITrustScoreService scores, IAuditLogService audit, HttpContext ctx) =>
         {
             var r = await db.Reviews.FirstOrDefaultAsync(x => x.Id == id);
             if (r is null) return Results.NotFound();
-            var before = JsonSerializer.Serialize(r);
-            db.Reviews.Remove(r);
-            await db.SaveReviewsAsync(scores);
-            await audit.WriteAsync(GetAdminId(ctx), "review.delete", "Review", id.ToString(), before, null, null, ctx);
-            return Results.NoContent();
+            return await ChangeVisibilityAsync(r, ReviewStatus.Hidden, req?.Reason, db, scores, audit, ctx);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.ReviewsDelete));
+    }
+
+    private static async Task<IResult> ChangeVisibilityAsync(Review review, ReviewStatus target, string? reason,
+        LeasingDbContext db, ITrustScoreService scores, IAuditLogService audit, HttpContext ctx)
+    {
+        if ((review.Status, target) is not ((ReviewStatus.Published, ReviewStatus.Hidden)
+            or (ReviewStatus.Hidden, ReviewStatus.Published)))
+            return Results.Conflict(new { error = "Só é possível ocultar ou repor avaliações já publicadas." });
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length > 500)
+            return Results.BadRequest(new { error = "Indique o motivo da decisão (até 500 caracteres)." });
+        if (target == ReviewStatus.Published && (review.PublishedAt == null || review.Rating is < 1 or > 5))
+            return Results.BadRequest(new { error = "Não é possível repor esta avaliação." });
+
+        var before = JsonSerializer.Serialize(new { review.Status });
+        review.Status = target;
+        await db.SaveReviewsAsync(scores);
+        await audit.WriteAsync(GetAdminId(ctx), "review.moderate", "Review", review.Id.ToString(), before,
+            JsonSerializer.Serialize(new { review.Status }), reason.Trim(), ctx);
+        return Results.NoContent();
     }
 }

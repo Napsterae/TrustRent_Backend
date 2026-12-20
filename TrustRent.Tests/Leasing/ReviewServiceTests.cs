@@ -77,6 +77,7 @@ public class ReviewServiceTests
                 LeaseId = leaseId,
                 Type = ReviewType.LeaseReview,
                 Status = ReviewStatus.Submitted,
+                Rating = 4,
                 SubmittedAt = DateTime.UtcNow.AddMinutes(-10),
                 ExpiresAt = DateTime.UtcNow.AddDays(5)
             });
@@ -96,6 +97,66 @@ public class ReviewServiceTests
         _notificationMock.Verify(n => n.SendNotificationAsync(reviewerId, "review", It.Is<string>(s => s.Contains("arrendamento")), leaseId), Times.Once);
 
         context.Dispose();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Expiry_DoesNotCloseAnOpenWindowOrRevealAnUnpairedSubmission(bool mismatched)
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var first = new Review
+        {
+            Id = Guid.NewGuid(), ReviewerId = Guid.NewGuid(), ReviewedUserId = Guid.NewGuid(),
+            LeaseId = Guid.NewGuid(), PairId = Guid.NewGuid(), Rating = 1, Status = ReviewStatus.Submitted,
+            ExpiresAt = DateTime.UtcNow.AddMinutes(-1)
+        };
+        var second = new Review
+        {
+            Id = Guid.NewGuid(), ReviewerId = first.ReviewedUserId, ReviewedUserId = first.ReviewerId,
+            LeaseId = mismatched ? Guid.NewGuid() : first.LeaseId, PairId = first.PairId,
+            ExpiresAt = DateTime.UtcNow.AddDays(1)
+        };
+        db.AddRange(first, second);
+        await db.SaveChangesAsync();
+
+        await service.ProcessExpiredReviewsAsync();
+        Assert.Equal(ReviewStatus.Pending, second.Status);
+        Assert.Equal(ReviewStatus.Submitted, first.Status);
+        Assert.Empty(await service.GetPublicReviewsForUserAsync(second.ReviewerId));
+        _scores.Verify(s => s.RecalculateAsync(It.IsAny<Guid>()), Times.Never);
+
+        var request = new CreateReviewRequest { PairId = first.PairId, Rating = 5 };
+        if (mismatched)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.SubmitReviewAsync(second.ReviewerId, request));
+            second.ExpiresAt = first.ExpiresAt;
+            await db.SaveChangesAsync();
+            await service.ProcessExpiredReviewsAsync();
+            Assert.Equal(ReviewStatus.Submitted, first.Status);
+            return;
+        }
+
+        await service.SubmitReviewAsync(second.ReviewerId, request);
+        Assert.All(db.Reviews, review => Assert.Equal(ReviewStatus.Published, review.Status));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => service.SubmitReviewAsync(second.ReviewerId, request));
+        Assert.Equal(5, second.Rating);
+    }
+
+    [Fact]
+    public async Task Summary_IgnoresInvalidHistoricalRatings()
+    {
+        var (service, context) = CreateService();
+        using var db = context;
+        var user = Guid.NewGuid();
+        foreach (var rating in new[] { 0, 3, 6 })
+            db.Add(new Review { Id = Guid.NewGuid(), ReviewedUserId = user, Status = ReviewStatus.Published, Rating = rating });
+        await db.SaveChangesAsync();
+        var summary = await service.GetReviewSummaryForUserAsync(user);
+        Assert.Equal(1, summary.TotalReviews);
+        Assert.Equal(3, summary.AverageRating);
+        Assert.Equal(new[] { 0, 0, 1, 0, 0 }, summary.StarBreakdown);
     }
 
     [Fact]
@@ -129,17 +190,19 @@ public class ReviewServiceTests
         var pairId = Guid.NewGuid();
         var reviewedUserId = Guid.NewGuid();
         var ticketId = Guid.NewGuid();
+        var authorId = Guid.NewGuid();
 
         context.Reviews.AddRange(
             new Review
             {
                 Id = Guid.NewGuid(),
                 PairId = pairId,
-                ReviewerId = Guid.NewGuid(),
+                ReviewerId = authorId,
                 ReviewedUserId = reviewedUserId,
                 TicketId = ticketId,
                 Type = ReviewType.TicketReview,
                 Status = ReviewStatus.Submitted,
+                Rating = 4,
                 SubmittedAt = DateTime.UtcNow.AddDays(-1),
                 ExpiresAt = DateTime.UtcNow.AddMinutes(-1)
             },
@@ -147,8 +210,8 @@ public class ReviewServiceTests
             {
                 Id = Guid.NewGuid(),
                 PairId = pairId,
-                ReviewerId = Guid.NewGuid(),
-                ReviewedUserId = Guid.NewGuid(),
+                ReviewerId = reviewedUserId,
+                ReviewedUserId = authorId,
                 TicketId = ticketId,
                 Type = ReviewType.TicketReview,
                 Status = ReviewStatus.Pending,

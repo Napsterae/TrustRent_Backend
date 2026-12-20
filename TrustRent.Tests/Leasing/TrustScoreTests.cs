@@ -186,7 +186,7 @@ public class TrustScoreTests
     }
 
     [Fact]
-    public async Task ModerationAndDeletionImmediatelyRecomputeTheReviewedProfile()
+    public async Task BlindReviewsStayPrivateAndReversibleModerationRecomputesTheReviewedProfile()
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -197,7 +197,7 @@ public class TrustScoreTests
         builder.Services.AddSingleton(Mock.Of<IAuditLogService>());
         builder.Services.AddAuthorization(options =>
         {
-            foreach (var permission in new[] { PermissionCodes.ReviewsModerate, PermissionCodes.ReviewsDelete })
+            foreach (var permission in new[] { PermissionCodes.ReviewsRead, PermissionCodes.ReviewsModerate, PermissionCodes.ReviewsDelete })
                 options.AddPolicy(AdminAuthorizationExtensions.PolicyName(permission), policy => policy.RequireAuthenticatedUser());
         });
         await using var app = builder.Build();
@@ -216,6 +216,8 @@ public class TrustScoreTests
         users.Users.Add(user);
         var review = Published(user.Id, 1);
         review.Status = ReviewStatus.Submitted;
+        review.Comment = "Conteúdo reservado";
+        review.PublishedAt = null;
         reviews.Reviews.Add(review);
         await reviews.SaveChangesAsync();
         await users.SaveChangesAsync();
@@ -223,13 +225,32 @@ public class TrustScoreTests
         var route = $"/api/admin/reviews/{review.Id}";
         async Task Check(int expected) =>
             Assert.Equal(expected, (await users.Users.AsNoTracking().SingleAsync()).TrustScore);
-        foreach (var (status, expected) in new[] { ("Published", 45), ("Expired", 60), ("Published", 45) })
-        {
-            var result = await http.PostAsJsonAsync(route + "/moderate", new { status });
-            Assert.Equal(HttpStatusCode.NoContent, result.StatusCode);
-            await Check(expected);
-        }
-        Assert.Equal(HttpStatusCode.NoContent, (await http.DeleteAsync(route)).StatusCode);
+        var list = await http.GetStringAsync("/api/admin/reviews/?page=1&pageSize=10");
+        Assert.DoesNotContain("reservado", list);
+        Assert.Contains("\"rating\":null", list);
+        const string reason = "Dados pessoais";
+        Task<HttpResponseMessage> Moderate(string status) =>
+            http.PostAsJsonAsync(route + "/moderate", new { status, reason });
+        Task<HttpResponseMessage> Remove() => http.SendAsync(new HttpRequestMessage(HttpMethod.Delete, route)
+            { Content = JsonContent.Create(new { reason }) });
+        Assert.Equal(HttpStatusCode.Conflict, (await Moderate("Published")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Remove()).StatusCode);
+        await Check(60);
+
+        review.Status = ReviewStatus.Published;
+        review.PublishedAt = DateTime.UtcNow;
+        await reviews.SaveReviewsAsync(new TrustScoreService(users, reviews));
+        await Check(45);
+        Assert.Equal(HttpStatusCode.Conflict, (await Moderate("Pending")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.PostAsJsonAsync(route + "/moderate", new { status = "Hidden" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Moderate("Hidden")).StatusCode);
+        await Check(60);
+        Assert.Equal(HttpStatusCode.NoContent, (await Moderate("Published")).StatusCode);
+        await Check(45);
+        Assert.Equal(HttpStatusCode.NoContent, (await Remove()).StatusCode);
+        var retained = await reviews.Reviews.AsNoTracking().SingleAsync();
+        Assert.Equal(ReviewStatus.Hidden, retained.Status);
+        Assert.Equal(review.PublishedAt, retained.PublishedAt);
         await Check(60);
     }
 }
