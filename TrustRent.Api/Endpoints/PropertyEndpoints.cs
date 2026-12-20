@@ -90,6 +90,8 @@ public static class PropertyEndpoints
                     AllowsPets = form["allowsPets"] == "true",
                     IsFurnished = form["isFurnished"] == "true",
 
+                    AdditionalOwners = string.IsNullOrWhiteSpace(form["additionalOwners"]) ? 0
+                        : int.TryParse(form["additionalOwners"], out var additional) ? additional : -1,
                     IsPublic = form["isPublic"] == "true",
                     AcceptedDeclarationVersion = form["acceptedDeclarationVersion"].ToString(),
                     DeclarationIp = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
@@ -363,6 +365,8 @@ public static class PropertyEndpoints
                     HasGarage = form["hasGarage"] == "true",
                     AllowsPets = form["allowsPets"] == "true",
                     IsFurnished = form["isFurnished"] == "true",
+                    AdditionalOwners = string.IsNullOrWhiteSpace(form["additionalOwners"]) ? 0
+                        : int.TryParse(form["additionalOwners"], out var additional) ? additional : -1,
                     IsPublic = form["isPublic"] == "true",
                     AcceptedDeclarationVersion = form["acceptedDeclarationVersion"].ToString(),
                     DeclarationIp = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
@@ -608,7 +612,7 @@ public static class PropertyEndpoints
             // Private listings stay accessible to the owner and existing participants.
             if (currentUserId != property.LandlordId && !(currentUserId.HasValue && currentUserId == property.TenantId)
                 && (existingApplication == null || !IsActiveApplicationStatus(existingApplication.Status))
-                && (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance || property.TenantId.HasValue
+                && (!TemporaryHousing.Supports(property.LeaseRegime, property.NonPermanentReason) || !property.IsPublic || property.AdditionalOwners > 0 && !property.AuthorityComplete || !property.RentDeclarationId.HasValue || property.IsBlocked || property.IsUnderMaintenance || property.TenantId.HasValue
                     || string.IsNullOrWhiteSpace(property.EnergyClass) || string.IsNullOrWhiteSpace(property.EnergyCertificateNumber)
                 || !(property.EnergyCertificateExpiryDate >= DateTime.UtcNow.Date)))
                 return Results.NotFound();
@@ -663,6 +667,11 @@ public static class PropertyEndpoints
                 MatrixArticle = canSeeDocuments ? property.MatrixArticle : null,
                 PropertyFraction = canSeeDocuments ? property.PropertyFraction : null,
                 ParishConcelho = canSeeDocuments ? property.ParishConcelho : null,
+                AdditionalOwners = currentUserId == property.LandlordId ? (int?)property.AdditionalOwners : null,
+                ManagedWithAuthority = property.AdditionalOwners > 0 && property.AuthorityComplete &&
+                    currentUserId.HasValue && (property.TenantId == currentUserId || existingApplication?.Status is
+                        "Accepted" or "LeaseStartDateProposed" or "LeaseStartDateConfirmed" or "GeneratingContract"
+                        or "ContractPendingSignature" or "AwaitingPayment" or "LeaseActive"),
                 ExtractedHolderCount = currentUserId == property.LandlordId ? property.ExtractedHolderCount : null,
                 OwnershipReadAt = currentUserId == property.LandlordId ? property.OwnershipReadAt : null,
                 OwnershipVerificationStatus = property.OwnershipVerificationStatus.ToString(),

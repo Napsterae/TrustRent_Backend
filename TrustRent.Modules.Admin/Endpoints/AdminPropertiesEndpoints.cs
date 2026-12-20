@@ -31,7 +31,7 @@ public static class AdminPropertiesEndpoints
     public record ModerateRequest(string Status, string? Reason, Guid? DeclarationId = null); // approved|rejected|pending
     public record BlockRequest(string Reason);
     public record FeatureRequest(bool Featured);
-    public record VerifyOwnershipRequest(string? Reason);
+    public record VerifyOwnershipRequest(string? Reason, int? AdditionalOwners = null);
 
     private static async Task<VerifyOwnershipRequest?> TryReadVerifyRequestAsync(HttpContext ctx)
     {
@@ -181,6 +181,7 @@ public static class AdminPropertiesEndpoints
                     x.CadernetaOwnerNif,
                     x.OwnershipVerificationStatus,
                     x.OwnershipVerifiedAt,
+                    x.AdditionalOwners, x.AuthorityComplete,
                     x.ExtractedHolderCount, x.OwnershipReadAt,
                     x.OwnershipVerifiedByAdminId,
                     x.OwnershipVerificationWarning,
@@ -375,6 +376,7 @@ public static class AdminPropertiesEndpoints
                 p.CadernetaOwnerNif,
                 OwnershipVerificationStatus = p.OwnershipVerificationStatus.ToString(),
                 p.OwnershipVerifiedAt,
+                p.AdditionalOwners, p.AuthorityComplete,
                 p.ExtractedHolderCount, p.OwnershipReadAt,
                 p.OwnershipVerifiedByAdminId,
                 p.OwnershipVerificationWarning,
@@ -440,6 +442,8 @@ public static class AdminPropertiesEndpoints
                 try
                 {
                     if (p.IsBlocked) return Results.BadRequest(new { error = "Imóvel bloqueado." });
+                    if (p.AdditionalOwners > 0 && !p.AuthorityComplete)
+                        return Results.BadRequest(new { Error = "Faltam autorizações de outros titulares." });
                     PropertyPublicationValidator.ValidatePublication(p);
                     var setup = await PropertySetup.PolicyAsync(leasing);
                     if (setup.PayoutAtPublication && !await PropertySetup.ReadyAsync(accounts, p.LandlordId, p.Id))
@@ -522,9 +526,24 @@ public static class AdminPropertiesEndpoints
                 OwnershipVerificationStatus = p.OwnershipVerificationStatus.ToString(),
                 p.OwnershipVerifiedAt,
                 p.OwnershipVerifiedByAdminId,
+                p.AdditionalOwners, p.AuthorityRevision, p.AuthorityComplete, p.ExtractedHolderCount,
                 p.OwnershipVerificationWarning
             });
 
+            if (req?.AdditionalOwners is int corrected)
+            {
+                if (corrected is < 0 or > 100 || string.IsNullOrWhiteSpace(req.Reason) || p.IsPublic || p.TenantId.HasValue)
+                    return Results.BadRequest(new { error = "Indica o motivo e um número de 0 a 100. Só podes corrigir anúncios privados sem inquilino." });
+
+                // Manual correction cannot authorize a rental or reuse the previous roster.
+                p.AdditionalOwners = corrected;
+                p.ExtractedHolderCount = null;
+                p.ExpectedHolderIndexes = null;
+                p.AuthorityComplete = false;
+                p.AuthorityRevision = Guid.NewGuid();
+                p.AuthorityConcurrency = Guid.NewGuid();
+                p.RentDeclarationId = null;
+            }
             p.OwnershipVerificationStatus = OwnershipVerificationStatus.Verified;
             p.OwnershipVerifiedAt = DateTime.UtcNow;
             p.OwnershipVerifiedByAdminId = adminId;
@@ -538,6 +557,7 @@ public static class AdminPropertiesEndpoints
                 OwnershipVerificationStatus = p.OwnershipVerificationStatus.ToString(),
                 p.OwnershipVerifiedAt,
                 p.OwnershipVerifiedByAdminId,
+                p.AdditionalOwners, p.AuthorityRevision, p.AuthorityComplete, p.ExtractedHolderCount,
                 p.OwnershipVerificationWarning
             });
 

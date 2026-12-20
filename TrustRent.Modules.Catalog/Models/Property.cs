@@ -73,6 +73,12 @@ public class Property
     public string? PropertyFraction { get; set; }
     public string? OwnershipReadSource { get; set; }
     public int? OwnershipReadConfidence { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ExpectedHolderIndexes { get; set; }
+    public int AdditionalOwners { get; set; }
+    public Guid AuthorityRevision { get; set; }
+    public Guid AuthorityConcurrency { get; set; }
+    public bool AuthorityComplete { get; set; }
     public int? ExtractedHolderCount { get; set; }
     public DateTime? OwnershipReadAt { get; set; }
     public string? CadernetaOwnerName { get; set; }

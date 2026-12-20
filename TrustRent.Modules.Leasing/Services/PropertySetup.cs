@@ -64,6 +64,7 @@ public static class PropertySetup
     }
 
     public static string? Issue(AdvanceRentPolicy policy, ApplicationContext app) =>
+        app.AuthorityPending ? "Faltam autorizações dos titulares para este arrendamento." :
         policy.Requirement(app.LeaseRegime, false)?.Issue(app.OwnershipStatus, app.OwnershipReviewedAt,
             app.OwnershipReadAt, app.OwnershipReadSource, app.OwnershipReadConfidence, DateTime.UtcNow);
 }

@@ -289,6 +289,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid>("ApplicationId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("AuthorityRevision")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("BillingVersion")
                         .IsConcurrencyToken()
                         .HasColumnType("uuid");

@@ -90,6 +90,38 @@ public class AdminPropertiesOwnershipEndpointsTests
     }
 
     [Fact]
+    public async Task CorrectionRequiresJustificationAndRetiresPreviousEvidence()
+    {
+        await using var harness = await AdminPropertyHarness.CreateAsync();
+        var property = new Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), AdditionalOwners = 2,
+            ExtractedHolderCount = 3, AuthorityComplete = true, RentDeclarationId = Guid.NewGuid(),
+            AuthorityRevision = Guid.NewGuid(), ExpectedHolderIndexes = "old"
+        };
+        harness.CatalogDb.Properties.Add(property);
+        await harness.CatalogDb.SaveChangesAsync();
+        async Task<HttpStatusCode> Correct(string reason)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/admin/properties/{property.Id}/verify-ownership")
+            {
+                Content = JsonContent.Create(new { additionalOwners = 1, reason })
+            };
+            request.Headers.Add(TestAuthHandler.SchemeHeader, AdminModuleExtensions.AuthScheme);
+            request.Headers.Add(TestAuthHandler.UserIdHeader, Guid.NewGuid().ToString());
+            return (await harness.Client.SendAsync(request)).StatusCode;
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, await Correct(""));
+        Assert.Equal(HttpStatusCode.OK, await Correct("Certidão atualizada"));
+        var result = await harness.CatalogDb.Properties.AsNoTracking().SingleAsync();
+        Assert.Equal(1, result.AdditionalOwners);
+        Assert.Null(result.ExpectedHolderIndexes);
+        Assert.Null(result.RentDeclarationId);
+        Assert.False(result.AuthorityComplete);
+        Assert.NotEqual(property.AuthorityRevision, result.AuthorityRevision);
+    }
+
+    [Fact]
     public async Task VerifyOwnership_MarksVerified_ClearsWarning_AndWritesAuditLog()
     {
         await using var harness = await AdminPropertyHarness.CreateAsync();

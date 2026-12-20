@@ -11,6 +11,7 @@ public class CatalogDbContext : DbContext
 {
     public CatalogDbContext(DbContextOptions<CatalogDbContext> options) : base(options) { }
 
+    public DbSet<OwnerMandate> OwnerMandates => Set<OwnerMandate>();
     public DbSet<TrustExchange> TrustExchanges => Set<TrustExchange>();
     public DbSet<TrustExchangeEvent> TrustExchangeEvents => Set<TrustExchangeEvent>();
     public DbSet<PropertyRentDeclaration> RentDeclarations => Set<PropertyRentDeclaration>();
@@ -40,6 +41,16 @@ public class CatalogDbContext : DbContext
         // These are no-ops on InMemory/test providers.
         modelBuilder.HasPostgresExtension("pg_trgm");
         modelBuilder.HasPostgresExtension("unaccent");
+
+        modelBuilder.Entity<Property>().Property(p => p.AuthorityConcurrency).IsConcurrencyToken();
+        modelBuilder.Entity<OwnerMandate>(b =>
+        {
+            b.HasOne<Property>().WithMany().HasForeignKey(x => x.PropertyId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(x => new { x.PropertyId, x.Revision });
+            b.HasIndex(x => x.EnvelopeId).IsUnique();
+            foreach (var field in new[] { nameof(OwnerMandate.Name), nameof(OwnerMandate.Email), nameof(OwnerMandate.Nif) })
+                b.Property<string>(field).HasConversion(v => EncryptionHelperV2.Encrypt(v), v => EncryptionHelperV2.Decrypt(v));
+        });
 
         modelBuilder.Entity<TrustExchange>(b =>
         {

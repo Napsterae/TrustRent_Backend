@@ -202,6 +202,11 @@ public static class LeaseValidator
 
     public static void ValidateDeclaration(Lease lease, TrustRent.Shared.Contracts.Interfaces.ApplicationContext application)
     {
+        if (application.AuthorityPending || application.AuthorityRevision != lease.AuthorityRevision ||
+            lease.AuthorityRevision != null && (lease.DurationMonths != application.DurationMonths ||
+                lease.IsOpenEnded || lease.DurationMonths is < 1 or > 72 ||
+                lease.AdvanceRentMonths != application.AdvanceRentMonths || lease.Deposit != application.Deposit))
+            throw new InvalidOperationException("As autorizações dos titulares mudaram. Revê o acordo antes de avançar.");
         if (lease.RentDeclarationId == null || lease.RentDeclarationId != application.RentDeclarationId
             || lease.MonthlyRent != application.Price || application.HasOfficialContract != (lease.ContractType == "Official"))
             throw new ArgumentException("A declaração do senhorio mudou ou está em falta. Revê o anúncio e inicia um novo acordo.");

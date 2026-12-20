@@ -606,6 +606,9 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<bool>("AcceptsGuarantor")
                         .HasColumnType("boolean");
 
+                    b.Property<int>("AdditionalOwners")
+                        .HasColumnType("integer");
+
                     b.Property<int>("AdvanceRentMonths")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
@@ -623,6 +626,16 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<string>("AtRegistrationNumber")
                         .HasMaxLength(400)
                         .HasColumnType("character varying(400)");
+
+                    b.Property<bool>("AuthorityComplete")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("AuthorityConcurrency")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AuthorityRevision")
+                        .HasColumnType("uuid");
 
                     b.Property<int>("Bathrooms")
                         .HasColumnType("integer");
@@ -680,6 +693,9 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<string>("EnergyClass")
                         .HasMaxLength(5)
                         .HasColumnType("character varying(5)");
+
+                    b.Property<string>("ExpectedHolderIndexes")
+                        .HasColumnType("text");
 
                     b.Property<int?>("ExtractedHolderCount")
                         .HasColumnType("integer");
@@ -1275,6 +1291,90 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.ToTable("TrustExchangeEvents", "catalog");
                 });
 
+            modelBuilder.Entity("TrustRent.Shared.Models.OwnerMandate", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AuditHash")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ClosedBy")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ConventionVersion")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("EnvelopeId")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("InviteUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("IssuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ManagerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Nif")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("OpenedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("OriginalLocator")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("PropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Recipient")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("Revision")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("SignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SignedHash")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SignedLocator")
+                        .HasColumnType("text");
+
+                    b.Property<string>("TermsHash")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EnvelopeId")
+                        .IsUnique();
+
+                    b.HasIndex("PropertyId", "Revision");
+
+                    b.ToTable("OwnerMandates", "catalog");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Catalog.Models.Application", b =>
                 {
                     b.HasOne("TrustRent.Modules.Catalog.Models.ReferenceData.SalaryRange", "CoTenantIncomeRange")
@@ -1412,6 +1512,15 @@ namespace TrustRent.Modules.Catalog.Migrations
                         .WithMany()
                         .HasForeignKey("ApplicationId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("TrustRent.Shared.Models.OwnerMandate", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Catalog.Models.Property", null)
+                        .WithMany()
+                        .HasForeignKey("PropertyId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

@@ -4,6 +4,7 @@ public class CreatePropertyDto
 {
     public string? AcceptedDeclarationVersion { get; set; }
     public string? DeclarationIp { get; set; }
+    public int AdditionalOwners { get; set; }
     public bool IsPublic { get; set; }
 
     public string Title { get; set; } = string.Empty;

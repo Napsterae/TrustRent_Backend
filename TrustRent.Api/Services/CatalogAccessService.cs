@@ -44,6 +44,9 @@ public class CatalogAccessService : ICatalogAccessService
                 ReservedTenantId = a.Property!.TenantId,
                 SelectedLeaseId = a.LeaseId,
                 LandlordId = a.Property!.LandlordId,
+                AuthorityRevision = a.Property.AdditionalOwners > 0 ? a.Property.AuthorityRevision : null,
+                AuthorityPending = a.Property.AdditionalOwners > 0 && (!a.Property.AuthorityComplete ||
+                    !a.Property.AcceptedPeriodicities.Any(period => period.DurationMonths == a.DurationMonths)),
                 OwnershipStatus = a.Property.OwnershipVerificationStatus,
                 OwnershipReviewedAt = a.Property.OwnershipVerifiedByAdminId != null ? a.Property.OwnershipVerifiedAt : null,
                 OwnershipReadAt = a.Property.OwnershipReadAt,
@@ -176,6 +179,8 @@ public class CatalogAccessService : ICatalogAccessService
 
                 try
                 {
+                    if (property.AdditionalOwners > 0 && !property.AuthorityComplete)
+                        throw new InvalidOperationException("Recolhe as autorizações em falta antes de republicar.");
                     PropertyPublicationValidator.ValidatePublication(property);
                     var declaration = await DeclarationEvidence.CurrentAsync(_catalogDb, property.Id, property.RentDeclarationId);
                     if (property.IsBlocked || property.ModerationStatus is "flagged" or "rejected"

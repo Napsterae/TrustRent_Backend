@@ -54,6 +54,52 @@ public class ContractGenerationService : IContractGenerationService
     private record Party(string Role, string Capacity, string Name, string Nif, string Address,
         DateTime? SignedAt, string? SignatureReference);
 
+    public static byte[] MandateDocument(OwnerMandate record, string manager, string property, string terms)
+    {
+        QuestPDF.Settings.License = LicenseType.Community;
+        var logo = Logo.Value;
+        return Document.Create(document => document.Page(page =>
+        {
+            page.Size(QuestPDF.Helpers.PageSizes.A4);
+            page.Margin(44);
+            page.DefaultTextStyle(s => s.FontFamily("Lato").FontSize(10).LineHeight(1.25f).FontColor(Ink)
+                .DisableFontFeature(QuestPDF.Helpers.FontFeatures.StandardLigatures));
+            page.Header().Row(row =>
+            {
+                row.ConstantItem(110).Image(logo).FitWidth();
+                row.RelativeItem().AlignRight().AlignMiddle().Text("ARRENDAMENTO   /   COMPROPRIEDADE").FontSize(9).Bold().FontColor(Teal);
+            });
+            page.Content().PaddingVertical(13).Column(col =>
+            {
+                col.Item().Text("Autorização de arrendamento").FontFamily(Serif).FontSize(21);
+                col.Item().PaddingVertical(7).Text($"Emissão {record.IssuedAt:dd/MM/yyyy}   ·   Referência {record.Revision}").FontColor(Muted).FontSize(9);
+                col.Item().Background(Tint).Padding(10).Text(property).Bold().FontColor(Teal);
+                DrawClause(col, "01   /   Titular e representante",
+                    $"Eu, {record.Name}, NIF {record.Nif}, na qualidade de comproprietário do imóvel identificado acima, dou o meu assentimento escrito ao seu arrendamento habitacional e autorizo {manager} a representar-me nos termos seguintes.");
+                DrawClause(col, "02   /   Condições autorizadas", terms);
+                DrawClause(col, "03   /   Poderes conferidos",
+                    "O representante pode publicar o anúncio, organizar visitas, selecionar o arrendatário, celebrar e assinar o arrendamento nas condições acima, receber rendas e caução na conta por si indicada, emitir quitações, gerir reparações e expedir e receber comunicações, observando as formalidades legais. Pode acordar a cessação, receber o imóvel e acertar e restituir a caução. Não pode substabelecer, alienar o imóvel ou renunciar a créditos em meu nome.");
+                DrawClause(col, "04   /   Limites e duração",
+                    "A autorização produz efeitos com a assinatura, para arrendamentos nestas condições, até revogação ou alteração dos titulares, do representante ou das condições. A revogação deve ser comunicada ao representante e aos interessados, sem prejuízo dos direitos já constituídos. O representante presta contas aos titulares. A WeKaza conserva o documento e não representa as partes.");
+                col.Item().PaddingTop(10).ShowEntire().Column(block =>
+                {
+                    block.Item().Text(SigningConvention.Title).Bold().FontColor(Teal);
+                    block.Item().PaddingVertical(5).Text(OwnerSigning.Convention).FontSize(9);
+                    Signature(block.Item().Width(240), new Party("TITULAR AUTORIZANTE", "Comproprietário",
+                        record.Name, record.Nif, "", null, null));
+                });
+            });
+            page.Footer().BorderTop(1).BorderColor(Rule).PaddingTop(5).Text(text =>
+            {
+                text.DefaultTextStyle(s => s.FontSize(8).FontColor(Muted));
+                text.Span($"WeKaza    ·    {record.Id}      /      ");
+                text.CurrentPageNumber();
+                text.Span(" de ");
+                text.TotalPages();
+            });
+        })).WithMetadata(new DocumentMetadata { Title = "Autorização de arrendamento", Author = "WeKaza" }).GeneratePdf();
+    }
+
     public static byte[] ExitDocument(Lease lease, MutualExit agreement, IReadOnlyList<string> names)
     {
         QuestPDF.Settings.License = LicenseType.Community;
@@ -148,6 +194,8 @@ public class ContractGenerationService : IContractGenerationService
                 page.Content().PaddingTop(14).PaddingBottom(10).Column(col =>
                 {
                     Particulars(col, lease, propertyInfo, owner, tenant);
+                    if (lease.AuthorityRevision is Guid reference)
+                        col.Item().PaddingTop(6).Text($"O primeiro outorgante intervém em nome próprio e em representação dos demais comproprietários. Autorizações arquivadas · {reference}").FontSize(9);
                     if (owners.Count > 0)
                     {
                         col.Item().PageBreak();

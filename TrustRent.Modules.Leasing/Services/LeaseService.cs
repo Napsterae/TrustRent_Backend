@@ -96,6 +96,9 @@ public class LeaseService : ILeaseService
             ? 0
             : LeaseValidator.NormalizeFixedTermDurationMonths(appContext.DurationMonths);
 
+        if (appContext.AuthorityPending || appContext.AuthorityRevision != null && effectiveDurationMonths is < 1 or > 72)
+            throw new InvalidOperationException("Faltam autorizações para este prazo de arrendamento.");
+
         if (appContext.AdvanceRentMonths is < 0 or > 2
             || (!isOpenEnded && appContext.AdvanceRentMonths >= effectiveDurationMonths))
             throw new ArgumentException("As rendas antecipadas não podem exceder dois meses nem incluir o primeiro mês já pago.");
@@ -134,6 +137,7 @@ public class LeaseService : ILeaseService
             LeaseRegime = isOpenEnded ? Shared.Models.LeaseRegime.OpenEnded : appContext.LeaseRegime,
             HousingPurpose = appContext.LeaseRegime,
             TemporaryPurpose = appContext.LeaseRegime == LeaseRegime.NonPermanentHousing ? appContext.NonPermanentReason : null,
+            AuthorityRevision = appContext.AuthorityRevision,
             RentDeclarationId = appContext.RentDeclarationId,
             ContractType = appContext.HasOfficialContract ? "Official" : "Informal",
             CondominiumFeesPaidBy = appContext.CondominiumFeesPaidBy,

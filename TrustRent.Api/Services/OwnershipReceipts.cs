@@ -50,6 +50,7 @@ public sealed class OwnershipReceipts(IDataProtectionProvider provider)
         // Corrections remain editable, but cannot carry over the original match.
         dto.OwnershipReadConfidence = matches ? value.Confidence : null;
         dto.OwnershipReadSource = matches ? (string.IsNullOrWhiteSpace(value.Article) ? "Registry" : "Tax") : null;
+        dto.AdditionalOwners = Math.Max(dto.AdditionalOwners, value.Holders.Length - 1);
         dto.ExtractedHolders = matches ? value.Holders : [];
     }
 }

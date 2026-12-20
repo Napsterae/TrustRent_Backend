@@ -18,6 +18,8 @@ public interface ICatalogAccessService
 
 public class ApplicationContext
 {
+    public Guid? AuthorityRevision { get; set; }
+    public bool AuthorityPending { get; set; }
     public OwnershipVerificationStatus OwnershipStatus { get; set; }
     public DateTime? OwnershipReviewedAt { get; set; }
     public DateTime? OwnershipReadAt { get; set; }

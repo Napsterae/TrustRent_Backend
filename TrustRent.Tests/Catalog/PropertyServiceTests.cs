@@ -949,7 +949,11 @@ public class PropertyServiceTests
         Assert.Equal(2, captured.ExtractedHolderCount);
         Assert.Equal("123456789", captured.CadernetaOwnerNif);
         Assert.Null(captured.OwnershipVerifiedAt);
-        Assert.True(captured.IsPublic);
+        Assert.False(captured.IsPublic);
+        Assert.Equal(1, captured.AdditionalOwners);
+        Assert.True(OwnerAuthority.MatchesHolder(captured, "987654322"));
+        Assert.False(OwnerAuthority.MatchesHolder(captured, "123456789"));
+        Assert.Contains("autorizações", result.ModerationWarning);
     }
 
     [Fact]

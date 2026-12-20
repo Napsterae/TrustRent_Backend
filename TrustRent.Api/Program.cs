@@ -320,6 +320,8 @@ builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.ISigningProviderSe
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.DocumentSigningPinService>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.MutualExitWorkflow>();
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.ExitSigning>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.OwnerSigning>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Services.IOwnerSigningEvents, OwnerSigningEvents>();
 
 /* STRIPE / PAYMENTS */
 builder.Services.AddScoped<TrustRent.Modules.Leasing.Contracts.Interfaces.IStripeAccountService, TrustRent.Modules.Leasing.Services.StripeAccountService>();
@@ -878,6 +880,7 @@ app.MapAuthUserEndpoints();
 app.MapTrustProfiles();
 app.MapApplicationDocuments();
 app.MapPropertyEndpoints();
+app.MapOwnerMandates();
 app.MapApplicationEndpoints();
 app.MapCoTenantInviteEndpoints();
 app.MapGuarantorEndpoints();

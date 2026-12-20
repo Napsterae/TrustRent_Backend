@@ -81,6 +81,7 @@ public class PropertyService : IPropertyService
             }
         }
 
+        var pendingAuthority = OwnerAuthority.Apply(property, dto.AdditionalOwners);
         var tempFolder = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "temp-uploads", property.Id.ToString());
         Directory.CreateDirectory(tempFolder);
 
@@ -108,7 +109,7 @@ public class PropertyService : IPropertyService
             job.ProcessCreationAsync(property.Id, landlordId, savedFilePaths, imageCategories.ToList(), mainImageIndex)
         );
 
-        return new PropertyCreationResult(property.Id, moderationWarning, property.OwnershipVerificationWarning); // Devolvemos o ID para o Frontend poder redirecionar o utilizador
+        return new PropertyCreationResult(property.Id, pendingAuthority ? OwnerAuthority.Pending : moderationWarning, property.OwnershipVerificationWarning); // Devolvemos o ID para o Frontend poder redirecionar o utilizador
     }
 
     public async Task<IEnumerable<PropertySummaryDto>> GetPropertiesByLandlordAsync(Guid landlordId)
@@ -234,6 +235,7 @@ public class PropertyService : IPropertyService
             dto.CadernetaOwnerNif = property.CadernetaOwnerNif;
         }
 
+        var previousScope = OwnerAuthority.Scope(property);
         var previousKey = DeclarationEvidence.PropertyKey(property);
         dto.UpdateEntity(property);
         if (previousKey != DeclarationEvidence.PropertyKey(property)) property.RentDeclarationId = null;
@@ -278,6 +280,9 @@ public class PropertyService : IPropertyService
                 DurationMonths = duration
             });
         }
+
+        if (OwnerAuthority.Apply(property, dto.AdditionalOwners, previousScope, cadernetaChanged))
+            moderationWarning = OwnerAuthority.Pending;
 
         // 5. Gestão de Imagens
         var imagesToRemove = property.Images.Where(img => !retainedImageIds.Contains(img.Id)).ToList();
@@ -461,7 +466,13 @@ public class PropertyService : IPropertyService
             property.OwnershipVerificationWarning = "O nome ou NIF do perfil não coincide com os titulares lidos. Confirma os dados ou indica a representação.";
             return;
         }
-        // Keep only the matching party. Authority to rent requires separate evidence.
+        // Bind invites to complete reads without storing the other parties' raw identifiers here.
+        if (holders.Count > 1 && holders.All(h => NifValidator.IsValid(h.OwnerNif)))
+        {
+            var others = holders.Select(h => NifValidator.Normalize(h.OwnerNif)!).Where(id => id != nif).Distinct().ToList();
+            if (others.Count == holders.Count - 1)
+                property.ExpectedHolderIndexes = string.Join(",", others.Select(id => OwnerAuthority.HolderIndex(property.Id, id)));
+        }
         property.CadernetaOwnerName = matches[0].OwnerName;
         property.CadernetaOwnerNif = nif;
         property.OwnershipVerificationStatus = OwnershipVerificationStatus.IdentityMatched;

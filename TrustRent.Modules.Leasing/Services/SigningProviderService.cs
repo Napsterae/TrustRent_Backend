@@ -43,6 +43,7 @@ public class SigningProviderService : ISigningProviderService
     private readonly MutualExitWorkflow? _exits;
     private readonly ISigningProvider _provider;
     private readonly LeasingDbContext _db;
+    private readonly IOwnerSigningEvents? _mandates;
     private readonly ICatalogAccessService _catalogAccess;
     private readonly IContractGenerationService _contractGenerationService;
     private readonly ISignedPdfVerificationService _verification;
@@ -61,8 +62,10 @@ public class SigningProviderService : ISigningProviderService
         IUserService userService,
         IConfiguration configuration,
         ILogger<SigningProviderService> logger,
-        DocumentArchive? archive = null, IDeliveryGate? delivery = null, MutualExitWorkflow? exits = null)
+        DocumentArchive? archive = null, IDeliveryGate? delivery = null, MutualExitWorkflow? exits = null,
+        IOwnerSigningEvents? mandates = null)
     {
+        _mandates = mandates;
         _exits = exits;
         _delivery = delivery;
         _archive = archive;
@@ -108,6 +111,7 @@ public class SigningProviderService : ISigningProviderService
             .FirstOrDefault(s => s.UserId == userId && s.Role == expectedRole.Value);
         if (signature == null)
             throw new UnauthorizedAccessException("Não és o signatário esperado para esta fase.");
+        await RequireAuthorityAsync(lease);
 
         if (lease.ContractType != "Official" || lease.Signatures.OrderBy(s => s.SequenceOrder).FirstOrDefault(s => !s.Signed) != signature ||
             (lease.SignatureProvider != null && lease.SignatureProvider != _provider.Name))
@@ -273,12 +277,21 @@ public class SigningProviderService : ISigningProviderService
             l.ExternalSigningRequestId == externalRequestId && l.SignatureProvider == _provider.Name);
         if (lease == null)
         {
+            if (_mandates != null && await _mandates.HandleAsync(externalRequestId)) return;
             if (_exits != null) await _exits.ProviderEventAsync(externalRequestId);
             return;
         }
         var next = lease.Signatures.OrderBy(s => s.SequenceOrder).FirstOrDefault(s => !s.Signed);
         if (externalSignerId != null && next != null && next.ExternalSignerId != externalSignerId) return;
         await ReconcileAsync(lease);
+    }
+
+    private async Task RequireAuthorityAsync(Lease lease)
+    {
+        if (lease.AuthorityRevision == null) return;
+        var app = await _catalogAccess.GetApplicationContextAsync(lease.ApplicationId)
+            ?? throw new InvalidOperationException("Falta a candidatura.");
+        LeaseValidator.ValidateDeclaration(lease, app);
     }
 
     private async Task ReconcileAsync(Lease lease)
@@ -293,6 +306,7 @@ public class SigningProviderService : ISigningProviderService
             return;
         }
         if (GetExpectedUploadRole(lease.Status) != current.Role || current.VerificationError is "Expired" or "Rejected") return;
+        await RequireAuthorityAsync(lease);
         var id = lease.ExternalSigningRequestId!;
         var snapshot = await _provider.InspectAsync(id);
         if (snapshot.RequestId != id) throw new InvalidOperationException("Pedido de assinatura inválido.");

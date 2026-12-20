@@ -88,6 +88,7 @@ public class Lease
     /// </summary>
     public Shared.Models.LeaseRegime? HousingPurpose { get; set; }
 
+    public Guid? AuthorityRevision { get; set; }
     public Guid? RentDeclarationId { get; set; }
     public string? AgreementText { get; set; }
     public string ContractType { get; set; } = "Informal"; // "Official" ou "Informal"
