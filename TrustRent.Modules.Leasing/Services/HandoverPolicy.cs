@@ -27,10 +27,22 @@ public static class HandoverPolicy
     {
         if (await db.Payments.AnyAsync(p => p.LeaseId == id && p.Type == PaymentType.DepositRefund))
             return null;
+        // Resolve the original collection before checking eligibility. Filtering out a
+        // disputed duplicate first could make the remaining charge look unambiguous.
         var paid = await db.Payments.Where(p => p.LeaseId == id && p.Type == PaymentType.InitialPayment &&
-            p.Status == PaymentStatus.Succeeded && !p.RequiresReconciliation && p.DepositAmount > 0).Take(2).ToListAsync();
-        return paid.Count == 1 && paid[0].StripePaymentIntentId.StartsWith("pi_", StringComparison.Ordinal) &&
-            paid[0].DepositAmount <= paid[0].Amount ? paid[0] : null;
+            (p.Status == PaymentStatus.Succeeded || p.Status == PaymentStatus.PartiallyRefunded ||
+             p.Status == PaymentStatus.Refunded || p.RequiresReconciliation)).Take(2).ToListAsync();
+        if (paid.Count != 1) return null;
+        var source = paid[0];
+        if (source.Status != PaymentStatus.Succeeded || source.RequiresReconciliation ||
+            source.Currency != "eur" || !source.StripePaymentIntentId.StartsWith("pi_", StringComparison.Ordinal) ||
+            source.DepositAmount <= 0 || source.DepositAmount > source.Amount ||
+            source.AmountReceived is decimal captured && captured != source.Amount ||
+            source.RefundedAmount != 0 || source.TransferReversed != 0 || source.DisputeDebits != 0 ||
+            source.DisputedAmount != 0 || source.DisputeStatus is not (null or "won" or "warning_closed"))
+            return null;
+        return await db.Leases.AnyAsync(l => l.Id == id && l.LandlordId == source.LandlordId &&
+            l.TenantId == source.TenantId) ? source : null;
     }
 
     public static void Pause(Lease lease, DateOnly today)

@@ -2205,6 +2205,51 @@ public class MonthlyRentCollectionTests
         context.Dispose();
     }
 
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("landlord")]
+    [InlineData("tenant")]
+    [InlineData("currency")]
+    [InlineData("capture")]
+    [InlineData("dispute")]
+    [InlineData("reversal")]
+    public async Task RefundDepositAsync_RejectsAmbiguousOrMismatchedSource(string fault)
+    {
+        var lease = CreateTestLease();
+        lease.Status = LeaseStatus.Expired;
+        _leaseAccessMock.Setup(l => l.GetLeaseAccessContextAsync(lease.Id)).ReturnsAsync(new LeaseAccessContext
+        {
+            LeaseId = lease.Id, TenantId = lease.TenantId, LandlordId = lease.LandlordId, PropertyId = lease.PropertyId
+        });
+        var (service, context) = CreateTestableService();
+        using var db = context;
+        var initial = CreateTestPayment(lease.Id, lease.TenantId, lease.LandlordId,
+            PaymentStatus.Succeeded, PaymentType.InitialPayment, stripePiId: $"pi_{lease.Id:N}");
+        initial.DepositAmount = 100;
+        switch (fault)
+        {
+            case "duplicate":
+                var duplicate = CreateTestPayment(lease.Id, lease.TenantId, lease.LandlordId,
+                    PaymentStatus.Succeeded, PaymentType.InitialPayment, stripePiId: $"pi_extra_{lease.Id:N}");
+                duplicate.IdempotencyKey = Guid.NewGuid().ToString();
+                duplicate.DepositAmount = 100;
+                duplicate.RequiresReconciliation = true;
+                db.Add(duplicate);
+                break;
+            case "landlord": initial.LandlordId = Guid.NewGuid(); break;
+            case "tenant": initial.TenantId = Guid.NewGuid(); break;
+            case "currency": initial.Currency = "usd"; break;
+            case "capture": initial.AmountReceived = 50; break;
+            case "dispute": initial.DisputeStatus = "needs_response"; break;
+            case "reversal": initial.TransferReversed = 100; break;
+        }
+        db.AddRange(lease, initial);
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RefundDepositAsync(lease.Id, 100, lease.LandlordId));
+        Assert.Empty(service.CapturedRefundOptions);
+        Assert.False(await db.Payments.AnyAsync(p => p.LeaseId == lease.Id && p.Type == PaymentType.DepositRefund));
+    }
+
     [Fact]
     public async Task RefundDepositAsync_DoesNotRefundApplicationFee()
     {
