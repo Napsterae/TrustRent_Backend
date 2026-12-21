@@ -457,6 +457,50 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.ToTable("ApplicationHistories", "catalog");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.DigestMatch", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("PublishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ClaimedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("SentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("UserId", "PropertyId", "PublishedAt");
+
+                    b.HasIndex("ClaimedAt");
+
+                    b.ToTable("DigestMatches", "catalog");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.DiscoveryPreference", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("LastDigestAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastFailureAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("StatisticsConsentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("DiscoveryPreferences", "catalog");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Catalog.Models.DraftBlob", b =>
                 {
                     b.Property<Guid>("Id")
@@ -658,6 +702,27 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.ToTable("ListingDrafts", "catalog");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.ListingVisit", b =>
+                {
+                    b.Property<Guid>("PropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("Day")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime>("ViewedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("PropertyId", "UserId", "Day");
+
+                    b.HasIndex("Day");
+
+                    b.ToTable("ListingVisits", "catalog");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Catalog.Models.Property", b =>
                 {
                     b.Property<Guid>("Id")
@@ -812,6 +877,9 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<string>("LeaseRegime")
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("ListingCycleStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<double>("Longitude")
                         .HasColumnType("double precision");
 
@@ -898,6 +966,9 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<string>("PropertyType")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<DateTime?>("PublishedInCycleAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("RejectionNotice")
                         .HasMaxLength(1000)
@@ -1297,6 +1368,78 @@ namespace TrustRent.Modules.Catalog.Migrations
                         .IsUnique();
 
                     b.ToTable("Typologies", "catalog");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.SavedHome", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PropertyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("SavedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("UnavailableSince")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("UserId", "PropertyId");
+
+                    b.HasIndex("PropertyId", "SavedAt");
+
+                    b.ToTable("SavedHomes", "catalog");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.SavedSearch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FilterKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Frequency")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("LastCheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("OptedInAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("PausedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("ProtectedFilters")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<Guid>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("UserId", "FilterKey")
+                        .IsUnique();
+
+                    b.ToTable("SavedSearches", "catalog");
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Catalog.Models.TrustExchange", b =>

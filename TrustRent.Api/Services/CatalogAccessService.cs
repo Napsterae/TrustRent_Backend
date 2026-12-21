@@ -246,6 +246,8 @@ public class CatalogAccessService : ICatalogAccessService
 
         property.TenantId = null;
         property.IsPublic = false;
+        property.ListingCycleStartedAt = DateTime.UtcNow;
+        property.PublishedInCycleAt = null;
         property.RentDeclarationId = null;
         property.UpdatedAt = DateTime.UtcNow;
         application.History.Add(new ApplicationHistory

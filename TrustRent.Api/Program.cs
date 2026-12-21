@@ -276,6 +276,7 @@ builder.Services.AddScoped<TrustRent.Api.Services.ApplicationPdfScanner>();
 builder.Services.AddScoped<TrustRent.Api.Services.IApplicationPdfScanner>(sp => sp.GetRequiredService<TrustRent.Api.Services.ApplicationPdfScanner>());
 builder.Services.AddScoped<TrustRent.Api.Services.ListingDraftFiles>();
 builder.Services.AddScoped<TrustRent.Api.Services.ListingDrafts>();
+builder.Services.AddScoped<TrustRent.Api.Services.ListingDiscovery>();
 var documentProvider = builder.Configuration["Storage:Provider"] ?? "Local";
 if (documentProvider == "S3")
 {
@@ -889,6 +890,7 @@ app.MapTrustProfiles();
 app.MapApplicationDocuments();
 app.MapPropertyEndpoints();
 app.MapListingDrafts();
+app.MapDiscovery();
 app.MapOwnerMandates();
 app.MapApplicationEndpoints();
 app.MapCoTenantInviteEndpoints();
@@ -936,6 +938,8 @@ if (migrateOnly)
 }
 
 // Register Hangfire recurring jobs
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Api.Services.ListingDiscovery>(
+    "listing-discovery-cleanup", job => job.SweepAsync(CancellationToken.None), "12 * * * *");
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Api.Services.ListingDrafts>(
     "listing-draft-maintenance", job => job.SweepAsync(CancellationToken.None), "*/15 * * * *");
 if (documentProvider == "S3")

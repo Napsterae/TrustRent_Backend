@@ -21,12 +21,37 @@ public static class AdminSettingsEndpoints
                 ?? ctx.User.FindFirst("sub")!.Value);
 
     public record UpsertSettingRequest(string Key, string? Value, string? Category, string? Description, string? ValueType);
+    public record UpdateDiscoveryRequest(DiscoveryPolicy? Policy, string? Reason);
     public record UpdateTrustRequest(TrustPolicy? Policy, string? Reason);
     public record UpsertFeatureFlagRequest(string Key, bool Enabled, int RolloutPercent, string? Description);
 
     public static void MapAdminSettingsEndpoints(this IEndpointRouteBuilder app)
     {
         var s = app.MapGroup("/api/admin/settings");
+
+        s.MapGet("/discovery", async (AdminDbContext db) => Results.Ok(await DiscoveryPolicy.LoadAsync(db)))
+            .RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
+
+        s.MapPut("/discovery", async (UpdateDiscoveryRequest req, AdminDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        {
+            if (req.Policy == null || string.IsNullOrWhiteSpace(req.Reason) || req.Reason.Length > 500)
+                return Results.BadRequest(new { error = "Indique a configuração e o motivo da alteração." });
+            if (!req.Policy.Valid()) return Results.BadRequest(new { error = "Verifique os limites de interesse e alertas." });
+            var setting = await db.PlatformSettings.SingleOrDefaultAsync(p => p.Key == DiscoveryPolicy.Key);
+            var before = setting?.Value;
+            if (setting == null)
+            {
+                setting = new PlatformSetting { Key = DiscoveryPolicy.Key, Category = "discovery", ValueType = "json" };
+                db.PlatformSettings.Add(setting);
+            }
+            setting.Value = JsonSerializer.Serialize(req.Policy);
+            setting.UpdatedAt = DateTime.UtcNow;
+            setting.UpdatedByAdminId = GetAdminId(ctx);
+            await db.SaveChangesAsync();
+            await audit.WriteAsync(GetAdminId(ctx), "discovery.settings", "PlatformSetting", DiscoveryPolicy.Key,
+                before, setting.Value, req.Reason.Trim(), ctx);
+            return Results.Ok(req.Policy);
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
 
         s.MapGet("/trust", async (AdminDbContext db) => Results.Ok(await TrustPolicy.LoadAsync(db)))
             .RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
@@ -64,6 +89,7 @@ public static class AdminSettingsEndpoints
         s.MapPut("/", async ([FromBody] UpsertSettingRequest req, AdminDbContext db, IAuditLogService audit, HttpContext ctx) =>
         {
             if (string.IsNullOrWhiteSpace(req.Key)) return Results.BadRequest(new { error = "Key obrigatória." });
+            if (string.Equals(req.Key.Trim(), DiscoveryPolicy.Key, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Utilize a área de interesse e alertas." });
             if (req.Key == TrustPolicy.Key) return Results.BadRequest(new { error = "Utilize a área de confiança e documentos." });
             var existing = await db.PlatformSettings.FirstOrDefaultAsync(x => x.Key == req.Key);
             string? before = existing is null ? null : JsonSerializer.Serialize(existing);
@@ -85,6 +111,7 @@ public static class AdminSettingsEndpoints
 
         s.MapDelete("/{key}", async (string key, AdminDbContext db, IAuditLogService audit, HttpContext ctx) =>
         {
+            if (string.Equals(key.Trim(), DiscoveryPolicy.Key, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Utilize a área de interesse e alertas." });
             if (key == TrustPolicy.Key) return Results.BadRequest(new { error = "Utilize a área de confiança e documentos." });
             var existing = await db.PlatformSettings.FirstOrDefaultAsync(x => x.Key == key);
             if (existing is null) return Results.NotFound();

@@ -11,6 +11,34 @@ public class CatalogDbContext : DbContext
 {
     public CatalogDbContext(DbContextOptions<CatalogDbContext> options) : base(options) { }
 
+    public DbSet<SavedHome> SavedHomes => Set<SavedHome>();
+    public DbSet<ListingVisit> ListingVisits => Set<ListingVisit>();
+    public DbSet<DiscoveryPreference> DiscoveryPreferences => Set<DiscoveryPreference>();
+    public DbSet<SavedSearch> SavedSearches => Set<SavedSearch>();
+    public DbSet<DigestMatch> DigestMatches => Set<DigestMatch>();
+
+    public async Task ClearDiscoveryAsync(Guid user, CancellationToken ct)
+    {
+        SavedHomes.RemoveRange(await SavedHomes.Where(x => x.UserId == user).ToListAsync(ct));
+        ListingVisits.RemoveRange(await ListingVisits.Where(x => x.UserId == user).ToListAsync(ct));
+        SavedSearches.RemoveRange(await SavedSearches.Where(x => x.UserId == user).ToListAsync(ct));
+        DigestMatches.RemoveRange(await DigestMatches.Where(x => x.UserId == user).ToListAsync(ct));
+        DiscoveryPreferences.RemoveRange(await DiscoveryPreferences.Where(x => x.Id == user).ToListAsync(ct));
+        ListingDrafts.RemoveRange(await ListingDrafts.Where(x => x.OwnerId == user).ToListAsync(ct));
+        await SaveChangesAsync(ct);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        foreach (var entry in ChangeTracker.Entries<Property>().Where(e => e.State is EntityState.Added or EntityState.Modified))
+        {
+            var property = entry.Entity;
+            if (property.PublishedInCycleAt == null && property.CanShowPublicDetail())
+                property.PublishedInCycleAt = DateTime.UtcNow;
+        }
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
     public DbSet<ListingDraft> ListingDrafts => Set<ListingDraft>();
     public DbSet<DraftBlob> DraftBlobs => Set<DraftBlob>();
     public DbSet<OwnerMandate> OwnerMandates => Set<OwnerMandate>();

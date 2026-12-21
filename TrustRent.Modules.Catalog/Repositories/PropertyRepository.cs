@@ -55,14 +55,10 @@ public class PropertyRepository : IPropertyRepository
     public void RemoveImages(IEnumerable<PropertyImage> images) =>
         _context.PropertyImages.RemoveRange(images);
 
-    public async Task<(IEnumerable<Property> Items, int TotalCount)> SearchAsync(PropertySearchQuery query, IReadOnlyCollection<Guid>? excludedPropertyIds = null)
+    public async Task<IQueryable<Property>> FilteredAsync(PropertySearchQuery query, IReadOnlyCollection<Guid>? excludedPropertyIds = null)
     {
-        var page = query.EffectivePage;
-        var pageSize = query.EffectivePageSize;
-
         // Apenas listamos imóveis públicos, ativos e realmente disponíveis para arrendamento.
-        var q = _context.Properties
-            .Include(p => p.Images)
+        var q = _context.Properties.AsQueryable()
             .Where(p => p.IsPublic && p.ModerationStatus != "flagged" && p.ModerationStatus != "rejected"
                 && (p.AdditionalOwners == 0 || p.AuthorityComplete) && p.RentDeclarationId.HasValue && !p.IsUnderMaintenance && !p.IsBlocked && p.TenantId == null
                 && (p.LeaseRegime != LeaseRegime.NonPermanentHousing || TemporaryHousing.Reasons.Contains(p.NonPermanentReason))
@@ -156,6 +152,17 @@ public class PropertyRepository : IPropertyRepository
         if (query.AllowsPets == true) q = q.Where(p => p.AllowsPets);
         if (query.IsFurnished == true) q = q.Where(p => p.IsFurnished);
         if (query.HasOfficialContract == true) q = q.Where(p => p.HasOfficialContract);
+
+        return q;
+    }
+
+    public async Task<(IEnumerable<Property> Items, int TotalCount)> SearchAsync(PropertySearchQuery query, IReadOnlyCollection<Guid>? excludedPropertyIds = null)
+    {
+        var page = query.EffectivePage;
+        var pageSize = query.EffectivePageSize;
+
+        var q = (await FilteredAsync(query, excludedPropertyIds)).Include(p => p.Images).AsQueryable();
+        var ftsLanguage = Environment.GetEnvironmentVariable("FTS_LANGUAGE") ?? "portuguese";
 
         var totalCount = await q.CountAsync();
 
