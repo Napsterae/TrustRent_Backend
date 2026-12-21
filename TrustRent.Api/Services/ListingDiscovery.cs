@@ -6,6 +6,7 @@ using TrustRent.Modules.Catalog.Contracts.DTOs;
 using TrustRent.Modules.Catalog.Models;
 using TrustRent.Modules.Catalog.Repositories;
 using TrustRent.Modules.Identity.Contracts.Database;
+using TrustRent.Shared.Security;
 
 namespace TrustRent.Api.Services;
 
@@ -29,16 +30,43 @@ public sealed partial class ListingDiscovery(CatalogDbContext db, IdentityDbCont
     {
         var related = (await db.Properties.AsNoTracking().Where(p => ids.Contains(p.Id) && p.LandlordId == member.Id)
             .Select(p => p.Id).ToListAsync(ct)).ToHashSet();
-        // Mandate contacts are encrypted and can only be compared after materialisation.
-        var contacts = await (from m in db.OwnerMandates.AsNoTracking()
-            join p in db.Properties on m.PropertyId equals p.Id
-            where ids.Contains(p.Id) && m.Revision == p.AuthorityRevision && m.ClosedAt == null
-            select new { m.PropertyId, m.Email, m.Nif }).ToListAsync(ct);
-        foreach (var m in contacts)
+        foreach (var m in await ContactsAsync(ids, ct))
             if (string.Equals(m.Email.Trim(), member.Email.Trim(), StringComparison.OrdinalIgnoreCase) ||
                 (!string.IsNullOrWhiteSpace(member.Nif) && member.Nif.Trim() == m.Nif.Trim()))
                 related.Add(m.PropertyId);
         return related;
+    }
+
+    private sealed record Contact(Guid PropertyId, string Email, string Nif);
+
+    private Task<List<Contact>> ContactsAsync(Guid[] ids, CancellationToken ct) =>
+        (from m in db.OwnerMandates.AsNoTracking()
+         join p in db.Properties on m.PropertyId equals p.Id
+         where ids.Contains(p.Id) && m.Revision == p.AuthorityRevision && m.ClosedAt == null
+         select new Contact(m.PropertyId, m.Email, m.Nif)).ToListAsync(ct);
+
+    // A user may already have saved or visited the property before joining the mandate.
+    // Exclude their activity only for the corresponding property, without altering private bookmarks.
+    private async Task<ILookup<Guid, Guid>> CoOwnersAsync(Guid[] ids, CancellationToken ct)
+    {
+        var contacts = (await ContactsAsync(ids, ct)).Select(m => new
+        {
+            m.PropertyId,
+            Email = EncryptionHelperV2.ComputeBlindIndex(EncryptionHelperV2.NormalizeEmail(m.Email)),
+            Nif = EncryptionHelperV2.ComputeBlindIndex(EncryptionHelperV2.NormalizeNif(m.Nif))
+        }).ToArray();
+        if (contacts.Length == 0) return Array.Empty<Guid>().ToLookup(id => id);
+        var emails = contacts.Select(m => m.Email).OfType<string>().ToArray();
+        var nifs = contacts.Select(m => m.Nif).OfType<string>().ToArray();
+        var users = await identity.Users.AsNoTracking().Where(u =>
+                (u.EmailBlindIndex != null && emails.Contains(u.EmailBlindIndex)) ||
+                (u.NifBlindIndex != null && nifs.Contains(u.NifBlindIndex)))
+            .Select(u => new { u.Id, u.EmailBlindIndex, u.NifBlindIndex }).ToListAsync(ct);
+        var byEmail = users.ToLookup(u => u.EmailBlindIndex, u => u.Id);
+        var byNif = users.ToLookup(u => u.NifBlindIndex, u => u.Id);
+        return contacts.SelectMany(m => (m.Email == null ? [] : byEmail[m.Email])
+                .Union(m.Nif == null ? [] : byNif[m.Nif]), (m, id) => (m.PropertyId, id))
+            .ToLookup(x => x.PropertyId, x => x.id);
     }
 
     private static DateTime? Expiry(SavedHome row, DiscoveryPolicy policy)
@@ -51,7 +79,7 @@ public sealed partial class ListingDiscovery(CatalogDbContext db, IdentityDbCont
     private IQueryable<SavedHome> Current(DiscoveryPolicy policy, DateTime now) =>
         from s in db.SavedHomes
         join p in db.Properties on s.PropertyId equals p.Id
-        where (!p.ListingCycleStartedAt.HasValue || s.SavedAt >= p.ListingCycleStartedAt) &&
+        where s.UserId != p.LandlordId && (!p.ListingCycleStartedAt.HasValue || s.SavedAt >= p.ListingCycleStartedAt) &&
               (policy.ActiveDays == 0 || s.SavedAt > now.AddDays(-policy.ActiveDays)) &&
               (!s.UnavailableSince.HasValue || s.UnavailableSince > now.AddDays(-policy.UnavailableDays))
         select s;
@@ -66,8 +94,19 @@ public sealed partial class ListingDiscovery(CatalogDbContext db, IdentityDbCont
         var available = await (await PublicAsync()).Where(p => ids.Contains(p.Id)).Select(p => p.Id).ToListAsync(ct);
         var related = user == null ? [] : await RelatedAsync(user, available.ToArray(), ct);
         var current = Current(policy, DateTime.UtcNow).Where(s => available.Contains(s.PropertyId));
-        var counts = !policy.PublicCounts ? new Dictionary<Guid, int>() : await current.GroupBy(x => x.PropertyId)
-            .Select(g => new { Id = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Id, x => x.Count, ct);
+        var counts = new Dictionary<Guid, int>();
+        if (policy.PublicCounts)
+        {
+            var counted = current;
+            foreach (var group in await CoOwnersAsync(available.ToArray(), ct))
+            {
+                var propertyId = group.Key;
+                var owners = group.ToArray();
+                counted = counted.Where(s => s.PropertyId != propertyId || !owners.Contains(s.UserId));
+            }
+            counts = await counted.GroupBy(x => x.PropertyId)
+                .Select(g => new { Id = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Id, x => x.Count, ct);
+        }
         var mine = user == null ? [] : await current.Where(x => x.UserId == user.Id).Select(x => x.PropertyId).ToListAsync(ct);
         return available.Select(id => new Card(id, mine.Contains(id), user?.Restricted != true && !related.Contains(id),
             CountLabel(policy, counts.GetValueOrDefault(id)))).ToList();
@@ -124,6 +163,9 @@ public sealed partial class ListingDiscovery(CatalogDbContext db, IdentityDbCont
     {
         var policy = await PolicyAsync();
         var now = DateTime.UtcNow;
+        db.SavedSearches.RemoveRange(await db.SavedSearches.Where(s => s.ExpiresAt <= now).ToListAsync(ct));
+        db.DigestMatches.RemoveRange(await db.DigestMatches.Where(m => m.ClaimedAt <= now.AddDays(-8) ||
+            !db.SavedSearches.Any(s => s.UserId == m.UserId && s.ExpiresAt > now)).ToListAsync(ct));
         db.ListingVisits.RemoveRange(await db.ListingVisits.Where(v => v.ViewedAt < now.AddDays(-60) ||
             !db.DiscoveryPreferences.Any(p => p.Id == v.UserId && p.StatisticsConsentAt != null)).ToListAsync(ct));
         var available = await PublicAsync();

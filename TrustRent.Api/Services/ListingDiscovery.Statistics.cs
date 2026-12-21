@@ -49,10 +49,11 @@ public sealed partial class ListingDiscovery
         var now = DateTime.UtcNow;
         var cycle = home.ListingCycleStartedAt ?? home.CreatedAt;
         var since = cycle > now.AddDays(-60) ? cycle : now.AddDays(-60);
-        var saves = Current(policy, now).Where(s => s.PropertyId == id);
+        var owners = (await CoOwnersAsync([id], ct))[id].Append(user).ToArray();
+        var saves = Current(policy, now).Where(s => s.PropertyId == id && !owners.Contains(s.UserId));
         var total = await saves.CountAsync(ct);
         var saved = await saves.Where(s => s.SavedAt >= since).Select(s => new { s.UserId, s.SavedAt }).ToListAsync(ct);
-        var visits = await db.ListingVisits.AsNoTracking().Where(v => v.PropertyId == id && v.ViewedAt >= since &&
+        var visits = await db.ListingVisits.AsNoTracking().Where(v => v.PropertyId == id && !owners.Contains(v.UserId) && v.ViewedAt >= since &&
             db.DiscoveryPreferences.Any(p => p.Id == v.UserId && p.StatisticsConsentAt != null))
             .Select(v => new { v.UserId, v.ViewedAt }).ToListAsync(ct);
         var applications = await db.Applications.AsNoTracking().Where(a => a.PropertyId == id && a.CreatedAt >= since)

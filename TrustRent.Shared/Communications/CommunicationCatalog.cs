@@ -628,6 +628,9 @@ public static class CommunicationCatalog
                 <p style="margin:0 0 10px;font-size:15px;line-height:1.8;color:#475569">Podemos tratar dados de identificação, contacto, autenticação, documentos submetidos, informação contratual, comunicações entre utilizadores, dados de pagamento e registos técnicos necessários para operação e segurança da plataforma.</p>
                 <ul style="margin:0;padding-left:20px;color:#475569;font-size:15px;line-height:1.8">
                     <li>Dados de conta e autenticação</li>
+                    <li>Imóveis e pesquisas que decides guardar. A lista é privada. A página Guardados indica os prazos e permite remover os registos. Quando um imóvel deixa de estar disponível, ocultamos os detalhes. Os anúncios podem mostrar contagens agregadas de favoritos.</li>
+                    <li>Os resumos de novos imóveis por email são opcionais. Podes pausar ou desativar cada alerta em Guardados. Para evitar repetições conservamos referências dos imóveis selecionados por até oito dias.</li>
+                    <li>Com a tua autorização nas definições da conta, associamos visitas a anúncios à conta durante 60 dias para calcular visitantes únicos e taxas de interesse e candidatura. O senhorio recebe apenas estatísticas agregadas. Podes retirar a autorização e eliminar as visitas sem perder favoritos nem candidaturas.</li>
                     <li>Dados de perfil e candidatura</li>
                     <li>Informação contratual e de pagamento</li>
                     <li>Logs técnicos, segurança e prevenção de fraude</li>

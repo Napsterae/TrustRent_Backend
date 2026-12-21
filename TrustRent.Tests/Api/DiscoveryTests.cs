@@ -133,6 +133,26 @@ public sealed partial class DiscoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task EarlierSavesAndVisitsOfNewCoOwnerDoNotInflateStatistics()
+    {
+        users.Users.Single().EmailBlindIndex = TrustRent.Shared.Security.EncryptionHelperV2.ComputeBlindIndex(member.Email);
+        await users.SaveChangesAsync();
+        await service.ConsentAsync(member.Id, true, default);
+        await service.VisitAsync(member, property.Id, policy, default);
+        await service.SaveAsync(member, property.Id, policy, default);
+        for (var i = 0; i < 4; i++)
+            db.SavedHomes.Add(new() { UserId = Guid.NewGuid(), PropertyId = property.Id, SavedAt = DateTime.UtcNow });
+        db.OwnerMandates.Add(new OwnerMandate { PropertyId = property.Id, Revision = property.AuthorityRevision,
+            Nif = "123", Email = member.Email.ToUpperInvariant() });
+        await db.SaveChangesAsync();
+        var stats = await service.PerformanceAsync(property.LandlordId, property.Id, policy, default);
+        Assert.Equal(4, stats!.Saves);
+        Assert.All(stats.Trends, t => Assert.Equal(0, t.Recent.Visitors));
+        Assert.Null(Assert.Single(await service.CardsAsync(null, [property.Id], policy, default)).Count);
+        Assert.Single(await service.BookmarksAsync(member.Id, policy, default));
+    }
+
+    [Fact]
     public void SuggestionsRespectThresholdsExposureAndPause()
     {
         var month = TimeSpan.FromDays(31);
