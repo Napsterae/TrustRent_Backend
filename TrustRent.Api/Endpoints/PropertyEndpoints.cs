@@ -142,7 +142,7 @@ public static class PropertyEndpoints
                     NonPermanentReason = form["nonPermanentReason"].ToString(),
                 };
 
-                if (form.ContainsKey("ownershipReceipt"))
+                if (!form.ContainsKey("draftId") && form.ContainsKey("ownershipReceipt"))
                     request.HttpContext.RequestServices.GetRequiredService<TrustRent.Api.Services.OwnershipReceipts>()
                         .Read(userId, form["ownershipReceipt"].ToString(), dto);
                 if (string.IsNullOrWhiteSpace(dto.LeaseRegime))
@@ -203,6 +203,16 @@ public static class PropertyEndpoints
                 if (!acceptedPeriodicities.Any())
                     return Results.BadRequest(new { Error = "Seleciona pelo menos uma periodicidade de arrendamento." });
 
+                if (form.ContainsKey("draftId") || form.ContainsKey("draftRevision"))
+                {
+                    if (!Guid.TryParse(form["draftId"], out var draftId) || !Guid.TryParse(form["draftRevision"], out var revision))
+                        return Results.BadRequest(new { error = "Rascunho inválido." });
+                    var services = request.HttpContext.RequestServices;
+                    await services.GetRequiredService<ListingDrafts>().PrepareConversionAsync(userId, draftId, revision, dto,
+                        services.GetRequiredService<IDocumentExtractionService>(), services.GetRequiredService<OwnershipReceipts>(),
+                        request.HttpContext.RequestAborted);
+                }
+
                 // 5. Chamar a nossa lógica de negócio (O motor que criámos no Passo 2)
                 var creationResult = await propertyService.CreatePropertyAsync(userId, dto, imageFiles, imageCategories, mainImageIndex, documentFiles, amenityIds, acceptedPeriodicities);
 
@@ -213,6 +223,10 @@ public static class PropertyEndpoints
                     Warning = creationResult.ModerationWarning,
                     OwnershipWarning = creationResult.OwnershipWarning
                 });
+            }
+            catch (Exception e) when (e is DbUpdateConcurrencyException or KeyNotFoundException)
+            {
+                return Results.Conflict(new { error = "O rascunho mudou ou expirou. Confirma os teus imóveis antes de tentar novamente." });
             }
             catch (Exception ex)
             {

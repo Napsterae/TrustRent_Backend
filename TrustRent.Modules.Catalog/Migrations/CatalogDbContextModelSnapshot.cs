@@ -457,6 +457,29 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.ToTable("ApplicationHistories", "catalog");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.DraftBlob", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CleanupAfter")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DraftId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("KeyId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DraftId", "CleanupAfter");
+
+                    b.ToTable("DraftBlobs", "catalog");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Catalog.Models.Guarantor", b =>
                 {
                     b.Property<Guid>("Id")
@@ -595,6 +618,44 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.HasIndex("UserId", "InviteStatus");
 
                     b.ToTable("Guarantors", "catalog");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.ListingDraft", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("ProtectedData")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<Guid>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("SavedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("WarnAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("WarnedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("OwnerId", "ExpiresAt");
+
+                    b.ToTable("ListingDrafts", "catalog");
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Catalog.Models.Property", b =>
@@ -859,7 +920,7 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<NpgsqlTsVector>("SearchVector")
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("tsvector")
-                        .HasComputedColumnSql("setweight(to_tsvector('portuguese', coalesce(\"Title\", '')), 'A') || ' ' ||\r\n                              setweight(to_tsvector('portuguese', coalesce(\"Description\", '')), 'B') || ' ' ||\r\n                              setweight(to_tsvector('portuguese', coalesce(\"Municipality\", '') || ' ' || coalesce(\"District\", '') || ' ' || coalesce(\"Parish\", '')), 'C')", true);
+                        .HasComputedColumnSql("setweight(to_tsvector('portuguese', coalesce(\"Title\", '')), 'A') || ' ' ||\n                              setweight(to_tsvector('portuguese', coalesce(\"Description\", '')), 'B') || ' ' ||\n                              setweight(to_tsvector('portuguese', coalesce(\"Municipality\", '') || ' ' || coalesce(\"District\", '') || ' ' || coalesce(\"Parish\", '')), 'C')", true);
 
                     b.Property<string>("Street")
                         .IsRequired()
@@ -1433,6 +1494,14 @@ namespace TrustRent.Modules.Catalog.Migrations
                         .HasForeignKey("ApplicationId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Catalog.Models.DraftBlob", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Catalog.Models.ListingDraft", null)
+                        .WithMany()
+                        .HasForeignKey("DraftId")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Catalog.Models.Guarantor", b =>

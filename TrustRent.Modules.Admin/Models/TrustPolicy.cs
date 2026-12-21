@@ -23,6 +23,8 @@ public sealed record TrustPolicy
     public int AfterCompletionDays { get; init; } = 7;
     public int InactivityDays { get; init; } = 30;
     public int WarningHours { get; init; } = 48;
+    public int DraftInactivityDays { get; init; } = 30;
+    public int DraftWarningDays { get; init; } = 7;
     public int StorageAlertGb { get; init; } = 10;
     public int MaxPdfMb { get; init; } = 10;
     public int MaxDocuments { get; init; } = 6;
@@ -39,6 +41,8 @@ public sealed record TrustPolicy
         if (AfterCompletionDays is < 1 or > 30 || InactivityDays is < 1 or > 90 ||
             WarningHours < 1 || WarningHours >= Math.Min(AfterCompletionDays, InactivityDays) * 24)
             return "O aviso tem de anteceder ambos os prazos de eliminação.";
+        if (DraftInactivityDays is < 2 or > 90 || DraftWarningDays < 1 || DraftWarningDays >= DraftInactivityDays)
+            return "Escolha entre 2 e 90 dias para o rascunho e um aviso anterior à eliminação.";
         if (StorageAlertGb is < 1 or > 100000) return "Escolha um limite entre 1 e 100 000 GB.";
         if (MaxPdfMb is < 1 or > 20 || MaxDocuments is < 1 or > 20)
             return "O tamanho e o número de documentos têm de estar entre 1 e 20.";

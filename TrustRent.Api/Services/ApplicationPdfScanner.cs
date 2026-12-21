@@ -13,6 +13,8 @@ public interface IApplicationPdfScanner
 
 public sealed class ApplicationPdfScanner(IConfiguration config) : IApplicationPdfScanner
 {
+    public bool Configured => !string.IsNullOrWhiteSpace(config["Documents:ScannerHost"]);
+
     public async Task InspectAsync(byte[] pdf, string? certificateNumber, CancellationToken ct)
     {
         if (pdf.Length is 0 or > 20 * 1024 * 1024 || !pdf.AsSpan().StartsWith("%PDF-"u8))
@@ -21,7 +23,7 @@ public sealed class ApplicationPdfScanner(IConfiguration config) : IApplicationP
         InspectContents(pdf, certificateNumber);
     }
 
-    private async Task<bool> ScanAsync(byte[] bytes, CancellationToken ct)
+    public async Task<bool> ScanAsync(byte[] bytes, CancellationToken ct)
     {
         var host = config["Documents:ScannerHost"];
         if (string.IsNullOrWhiteSpace(host)) throw new IOException("Scanner unavailable.");

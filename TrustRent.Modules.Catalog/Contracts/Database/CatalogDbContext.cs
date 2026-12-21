@@ -11,6 +11,8 @@ public class CatalogDbContext : DbContext
 {
     public CatalogDbContext(DbContextOptions<CatalogDbContext> options) : base(options) { }
 
+    public DbSet<ListingDraft> ListingDrafts => Set<ListingDraft>();
+    public DbSet<DraftBlob> DraftBlobs => Set<DraftBlob>();
     public DbSet<OwnerMandate> OwnerMandates => Set<OwnerMandate>();
     public DbSet<TrustExchange> TrustExchanges => Set<TrustExchange>();
     public DbSet<TrustExchangeEvent> TrustExchangeEvents => Set<TrustExchangeEvent>();
@@ -36,6 +38,8 @@ public class CatalogDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("catalog");
+        modelBuilder.Entity<DraftBlob>().HasOne<ListingDraft>().WithMany()
+            .HasForeignKey(x => x.DraftId).OnDelete(DeleteBehavior.SetNull);
 
         // PostgreSQL extensions for full-text search and fuzzy matching.
         // These are no-ops on InMemory/test providers.
