@@ -88,5 +88,26 @@ public sealed partial class DiscoveryTests : IDisposable
         Assert.Empty(db.SavedHomes);
     }
 
+    [Theory]
+    [InlineData(0, null)]
+    [InlineData(4, null)]
+    [InlineData(5, "5+")]
+    [InlineData(9, "5+")]
+    [InlineData(10, "10")]
+    public async Task OnlyPublicBandsAndNoViewerDataAreShared(int saves, string? expected)
+    {
+        for (var i = 0; i < saves; i++)
+            db.SavedHomes.Add(new() { UserId = Guid.NewGuid(), PropertyId = property.Id, SavedAt = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+        var card = Assert.Single(await service.CardsAsync(null, [property.Id], policy, default));
+        Assert.Equal(expected, card.Count);
+        Assert.False(card.Saved);
+        Assert.Null(ListingDiscovery.CountLabel(policy with { PublicCounts = false }, saves));
+        Assert.False((policy with { PublicMinimum = 1 }).Valid());
+        property.ModerationStatus = "rejected";
+        await db.SaveChangesAsync();
+        Assert.Empty(await service.CardsAsync(null, [property.Id], policy, default));
+    }
+
     public void Dispose() { db.Dispose(); users.Dispose(); admin.Dispose(); }
 }

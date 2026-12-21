@@ -11,6 +11,7 @@ using TrustRent.Modules.Admin.Contracts;
 using TrustRent.Modules.Admin.Contracts.Database;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Admin.Models;
+using TrustRent.Modules.Catalog.Contracts.Database;
 
 namespace TrustRent.Modules.Admin.Endpoints;
 
@@ -28,6 +29,24 @@ public static class AdminSettingsEndpoints
     public static void MapAdminSettingsEndpoints(this IEndpointRouteBuilder app)
     {
         var s = app.MapGroup("/api/admin/settings");
+
+        s.MapGet("/discovery/summary", async (CatalogDbContext catalog, CancellationToken ct) =>
+        {
+            var now = DateTime.UtcNow;
+            var day = now.AddDays(-1);
+            var active = catalog.SavedSearches.Where(s => s.ExpiresAt > now);
+            return Results.Ok(new
+            {
+                Homes = await catalog.SavedHomes.CountAsync(ct),
+                Unavailable = await catalog.SavedHomes.CountAsync(s => s.UnavailableSince != null, ct),
+                Searches = await active.CountAsync(ct),
+                Subscribed = await active.CountAsync(s => s.Frequency != "off" && s.PausedAt == null, ct),
+                Paused = await active.CountAsync(s => s.PausedAt != null, ct),
+                Sent = await catalog.DiscoveryPreferences.CountAsync(p => p.LastDigestAt >= day, ct),
+                Failures = await catalog.DiscoveryPreferences.CountAsync(p => p.LastFailureAt >= day, ct),
+                LastSent = await catalog.DiscoveryPreferences.MaxAsync(p => p.LastDigestAt, ct)
+            });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
 
         s.MapGet("/discovery", async (AdminDbContext db) => Results.Ok(await DiscoveryPolicy.LoadAsync(db)))
             .RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
