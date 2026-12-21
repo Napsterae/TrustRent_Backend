@@ -109,5 +109,28 @@ public sealed partial class DiscoveryTests : IDisposable
         Assert.Empty(await service.CardsAsync(null, [property.Id], policy, default));
     }
 
+    [Fact]
+    public async Task StatisticsArePrivateScopedConsentedAndDeduplicated()
+    {
+        await service.VisitAsync(member, property.Id, policy, default);
+        Assert.Empty(db.ListingVisits);
+        await service.ConsentAsync(member.Id, true, default);
+        await service.VisitAsync(member, property.Id, policy, default);
+        await service.VisitAsync(member, property.Id, policy, default);
+        await service.SaveAsync(member, property.Id, policy, default);
+        Assert.Single(db.ListingVisits);
+        Assert.Null(await service.PerformanceAsync(member.Id, property.Id, policy, default));
+        var performance = await service.PerformanceAsync(property.LandlordId, property.Id, policy, default);
+        Assert.Equal(1, performance!.Saves);
+        Assert.All(performance.Trends, t => {
+            Assert.Equal(1, t.Recent.Visitors);
+            Assert.Null(t.Recent.Interest);
+            Assert.Equal(0, t.Previous.Visitors);
+        });
+        await service.ConsentAsync(member.Id, false, default);
+        Assert.Empty(db.ListingVisits);
+        Assert.Single(db.SavedHomes);
+    }
+
     public void Dispose() { db.Dispose(); users.Dispose(); admin.Dispose(); }
 }

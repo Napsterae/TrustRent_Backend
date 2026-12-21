@@ -24,8 +24,32 @@ public static partial class DiscoveryEndpoints
                 ? await service.MemberAsync(id, ct) : null;
             var policy = await service.PolicyAsync();
             return Results.Ok(new { favourites = policy.Favourites, searches = policy.Searches,
+                measure = policy.Statistics && member != null && await service.ConsentedAsync(member.Id, ct),
                 cards = await service.CardsAsync(member, ids, policy, ct) });
         }).AllowAnonymous();
+        group.MapGet("/statistics", async (HttpContext http, ListingDiscovery service, CancellationToken ct) =>
+            Results.Ok(new { enabled = (await service.PolicyAsync()).Statistics, consent = await service.ConsentedAsync(Actor(http), ct) }));
+        group.MapPut("/statistics", async (bool consent, HttpContext http, ListingDiscovery service, CancellationToken ct) =>
+        {
+            var id = Actor(http);
+            if (consent && (!(await service.PolicyAsync()).Statistics || await service.MemberAsync(id, ct) == null))
+                return Results.Forbid();
+            await service.ConsentAsync(id, consent, ct);
+            return Results.NoContent();
+        });
+        group.MapPost("/visit/{id:guid}", async (Guid id, HttpContext http, ListingDiscovery service, CancellationToken ct) =>
+        {
+            if (await service.MemberAsync(Actor(http), ct) is { } member)
+                await service.VisitAsync(member, id, await service.PolicyAsync(), ct);
+            return Results.NoContent();
+        });
+        group.MapGet("/performance/{id:guid}", async (Guid id, HttpContext http, ListingDiscovery service, CancellationToken ct) =>
+        {
+            var policy = await service.PolicyAsync();
+            if (!policy.Statistics) return Results.NoContent();
+            var result = await service.PerformanceAsync(Actor(http), id, policy, ct);
+            return result == null ? Results.NotFound() : Results.Ok(result);
+        });
         group.MapGet("/homes", async (HttpContext http, ListingDiscovery service, CancellationToken ct) =>
         {
             var member = await service.MemberAsync(Actor(http), ct);

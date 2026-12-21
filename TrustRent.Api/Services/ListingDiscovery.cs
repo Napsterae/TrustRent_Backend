@@ -124,6 +124,8 @@ public sealed partial class ListingDiscovery(CatalogDbContext db, IdentityDbCont
     {
         var policy = await PolicyAsync();
         var now = DateTime.UtcNow;
+        db.ListingVisits.RemoveRange(await db.ListingVisits.Where(v => v.ViewedAt < now.AddDays(-60) ||
+            !db.DiscoveryPreferences.Any(p => p.Id == v.UserId && p.StatisticsConsentAt != null)).ToListAsync(ct));
         var available = await PublicAsync();
         var candidates = db.SavedHomes.Where(s => s.UnavailableSince != null ||
             (policy.ActiveDays > 0 && s.SavedAt <= now.AddDays(-policy.ActiveDays)) ||
