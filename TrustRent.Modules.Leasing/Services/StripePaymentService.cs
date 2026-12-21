@@ -265,6 +265,22 @@ public partial class StripePaymentService : IStripePaymentService
 
         var breakdown = CalculateBreakdown(lease.MonthlyRent, lease.AdvanceRentMonths, lease.Deposit ?? 0);
 
+        if (lease.TenantId == userId && lease.LeaseStatus == "AwaitingPayment")
+        {
+            var attempts = await _db.Payments.AsNoTracking().Where(p => p.LeaseId == leaseId &&
+                p.Type == PaymentType.InitialPayment && (p.Status != PaymentStatus.Failed || p.RequiresReconciliation))
+                .Take(2).ToListAsync();
+            if (attempts.Count > 0)
+            {
+                var current = attempts[0];
+                var review = attempts.Count > 1 || current.TenantId != userId || current.RequiresReconciliation ||
+                    current.Status is PaymentStatus.PartiallyRefunded or PaymentStatus.Refunded ||
+                    current.DisputedAmount > 0 || current.DisputeDebits > 0 || current.Amount != breakdown.Total ||
+                    current.Currency != "eur";
+                breakdown = breakdown with { ExistingInitialPaymentId = current.TenantId == userId ? current.Id : null, NeedsReview = review };
+            }
+        }
+
         // Tenants must not see the platform fee or the landlord net.
         if (lease.TenantId == userId || isCoTenant)
             return breakdown with { PlatformFee = null, LandlordReceives = null };
@@ -285,6 +301,10 @@ public partial class StripePaymentService : IStripePaymentService
 
         if (lease.LeaseStatus != "AwaitingPayment")
             throw new InvalidOperationException($"O lease não está em estado de pagamento pendente. Estado atual: {lease.LeaseStatus}");
+
+        var paymentState = await GetInitialPaymentBreakdownAsync(leaseId, tenantId);
+        if (paymentState.NeedsReview)
+            throw new InvalidOperationException("O pagamento inicial precisa de conferência. Contacta o apoio.");
 
         string? savedCustomer = null;
         if (!string.IsNullOrWhiteSpace(paymentMethodId))

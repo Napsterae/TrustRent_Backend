@@ -66,6 +66,8 @@ public partial class LeaseEndpointsIntegrationTests
         Assert.Empty(await Read(Guid.NewGuid(), "tenant"));
         Assert.Equal(HttpStatusCode.BadRequest, (await h.Client.GetAsync(url + "all")).StatusCode);
         var draft = Assert.Single(await Read(owner, "landlord"));
+        Assert.Empty(await Read(owner, "landlord?applicationId=" + Guid.NewGuid()));
+        Assert.Single(await Read(owner, "landlord?applicationId=" + lease.ApplicationId));
         Assert.Equal("application", draft.GetProperty("target").GetString());
         Assert.Equal(official ? "signing" : "management", draft.GetProperty("next").GetProperty("code").GetString());
         Assert.True(draft.GetProperty("next").GetProperty("mine").GetBoolean());

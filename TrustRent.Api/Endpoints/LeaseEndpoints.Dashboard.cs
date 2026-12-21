@@ -20,7 +20,7 @@ public static partial class LeaseEndpoints
 
     private static async Task<IResult> DashboardAsync(string role, LeasingDbContext db, ClaimsPrincipal user,
         HttpResponse response, [FromServices] ICatalogAccessService catalog, [FromServices] IArrearsService arrears,
-        IConfiguration configuration, CancellationToken ct, [FromServices] IDeliveryGate? gate = null)
+        IConfiguration configuration, CancellationToken ct, [FromServices] IDeliveryGate? gate = null, [FromQuery] Guid? applicationId = null)
     {
         response.Headers.CacheControl = "private, no-store";
         if (!TryGetUserId(user, out var actor)) return Results.Unauthorized();
@@ -28,6 +28,7 @@ public static partial class LeaseEndpoints
         var owner = role == "landlord";
         var today = LeaseDecisionPolicy.Today;
         var leases = await db.Leases.AsNoTracking().Where(l =>
+                (!applicationId.HasValue || l.ApplicationId == applicationId) &&
                 (owner ? l.LandlordId == actor : l.TenantId == actor || l.CoTenantId == actor) &&
                 l.Status != LeaseStatus.TerminatedEarly && l.Status != LeaseStatus.Expired &&
                 l.Status != LeaseStatus.Cancelled && l.Status != LeaseStatus.ManagementEnded && l.ManagementEndedAt == null)
