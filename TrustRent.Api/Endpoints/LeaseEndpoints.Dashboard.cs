@@ -14,7 +14,7 @@ namespace TrustRent.Api.Endpoints;
 
 public static partial class LeaseEndpoints
 {
-    private record DashboardStep(string Actor, string Task, bool Mine = false);
+    private record DashboardStep(string Actor, string Code, string Task, bool Mine = false);
     private record DashboardFees(decimal? Activation, bool Activated, decimal Collection,
         decimal? AvailableDiscount, decimal? ActivationDue);
 
@@ -98,47 +98,47 @@ public static partial class LeaseEndpoints
                     "NeedsReview" => "em análise", _ => "proposta" };
                 notices.Add($"Cessação por acordo {state} · último dia {exit.Through:dd/MM/yyyy}");
             }
-            DashboardStep By(Guid? person, string task) => person == null ? new("WeKaza", "Conferir o estado do processo")
+            DashboardStep By(Guid? person, string code, string task) => person == null ? new("WeKaza", "status", "Conferir o estado do processo")
                 : new(person == lease.LandlordId ? "Senhorio" : person == lease.TenantId ? "Inquilino" :
-                    person == lease.CoTenantId ? "Coinquilino" : "Fiador", task, person == actor);
-            var step = new DashboardStep("WeKaza", "A atualizar o processo");
+                    person == lease.CoTenantId ? "Coinquilino" : "Fiador", code, task, person == actor);
+            var step = new DashboardStep("WeKaza", "status", "A atualizar o processo");
             if (lease.Status == LeaseStatus.Pending)
             {
                 var proposed = lease.History.OrderByDescending(h => h.CreatedAt).FirstOrDefault()?.ActorId;
-                step = By(proposed == lease.TenantId ? lease.LandlordId : lease.TenantId, "Rever a data de início proposta");
+                step = By(proposed == lease.TenantId ? lease.LandlordId : lease.TenantId, "startDate", "Rever a data de início proposta");
             }
-            else if (lease.Status == LeaseStatus.GeneratingContract) step = new("WeKaza", "Preparar a minuta");
+            else if (lease.Status == LeaseStatus.GeneratingContract) step = new("WeKaza", "generating", "Preparar a minuta");
             else if (pending)
-                step = checking ? new("WeKaza", "Conferir o pagamento inicial") : By(lease.TenantId, "Efetuar o pagamento inicial");
+                step = checking ? new("WeKaza", "initialReview", "Conferir o pagamento inicial") : By(lease.TenantId, "initialPayment", "Efetuar o pagamento inicial");
             else if (active)
             {
-                step = new("WeKaza", nextDate != null ? "Acompanhar a próxima cobrança" : "Sem ações pendentes");
+                step = new("WeKaza", nextDate != null ? "nextRent" : "idle", nextDate != null ? "Acompanhar a próxima cobrança" : "Sem ações pendentes");
                 if (owner && lease.TaxDeclaredAt == null && !lease.TaxDocumentSubmitted)
                 {
                     documents.Add("Comunicação inicial à AT por assinalar na WeKaza");
-                    step = By(lease.LandlordId, "Rever o registo nas Finanças");
+                    step = By(lease.LandlordId, "tax", "Rever o registo nas Finanças");
                 }
                 if (lease.ExtensionRequestedBy is Guid proposer)
-                    step = By(proposer == lease.TenantId ? lease.LandlordId : lease.TenantId, "Rever a extensão proposta");
+                    step = By(proposer == lease.TenantId ? lease.LandlordId : lease.TenantId, "extension", "Rever a extensão proposta");
                 if (renewal != null && (owner || actor == lease.TenantId) &&
                     (owner ? renewal.LandlordResponse : renewal.TenantResponse) == null)
-                    step = new(owner ? "Senhorio" : "Inquilino", "Rever o aviso de renovação", true);
-                if (open.Any(x => x.Status == "AwaitingDelivery")) step = By(lease.LandlordId, "Registar a entrega do aviso");
-                if (checking) step = new("WeKaza", "Conferir pagamentos");
-                if (due > 0) step = owner ? new("Inquilinos", "Rever rendas em aberto") : By(actor, "Rever o saldo de rendas");
+                    step = new(owner ? "Senhorio" : "Inquilino", "renewal", "Rever o aviso de renovação", true);
+                if (open.Any(x => x.Status == "AwaitingDelivery")) step = By(lease.LandlordId, "rentNotice", "Registar a entrega do aviso");
+                if (checking) step = new("WeKaza", "reconciliation", "Conferir pagamentos");
+                if (due > 0) step = owner ? new("Inquilinos", "rentBalance", "Rever rendas em aberto") : By(actor, "rentBalance", "Rever o saldo de rendas");
                 if (exit?.State == "Pending")
                 {
                     var waiting = exit.Parties.Where(x => !x.AcceptedAt.HasValue).OrderByDescending(x => x.UserId == actor);
-                    step = By(waiting.FirstOrDefault()?.UserId, "Rever a proposta de cessação");
+                    step = By(waiting.FirstOrDefault()?.UserId, "exitProposal", "Rever a proposta de cessação");
                 }
                 if (exit?.State == "Signing")
                 {
                     documents.Add("Acordo de cessação por assinar");
-                    step = By(exit.Parties.FirstOrDefault(x => !x.SignedAt.HasValue)?.UserId, "Assinar o acordo de cessação");
+                    step = By(exit.Parties.FirstOrDefault(x => !x.SignedAt.HasValue)?.UserId, "exitSigning", "Assinar o acordo de cessação");
                 }
                 if (exit?.State == "NeedsReview" || terminations[id].Any(t => t.Status == "NeedsReview"))
-                    step = new("Apoio", "Conferir a cessação");
-                if (disputed) step = new("Partes", "Rever a contestação");
+                    step = new("Apoio", "exitReview", "Conferir a cessação");
+                if (disputed) step = new("Partes", "dispute", "Rever a contestação");
             }
             else if (lease.Status != LeaseStatus.SignaturesVerified)
             {
@@ -149,24 +149,24 @@ public static partial class LeaseEndpoints
                     documents.Add("Certificado energético · entrega por confirmar");
                     step = requirement switch
                     {
-                        "Share" => By(lease.LandlordId, "Disponibilizar o certificado energético"),
-                        "Confirm" => By(actor, "Confirmar a receção do certificado"),
-                        "Wait" => new("Inquilinos", "Confirmar a receção do certificado"),
-                        _ => new("Apoio", "Verificar a entrega de documentos")
+                        "Share" => By(lease.LandlordId, "shareDocument", "Disponibilizar o certificado energético"),
+                        "Confirm" => By(actor, "confirmDocument", "Confirmar a receção do certificado"),
+                        "Wait" => new("Inquilinos", "confirmDocument", "Confirmar a receção do certificado"),
+                        _ => new("Apoio", "documentReview", "Verificar a entrega de documentos")
                     };
                 }
                 else if (lease.Status == LeaseStatus.AwaitingServiceActivation)
-                    step = By(lease.LandlordId, "Rever as condições e ativar a gestão");
+                    step = By(lease.LandlordId, "serviceActivation", "Rever as condições e ativar a gestão");
                 else if (lease.ContractType == "Informal")
                 {
                     documents.Add("Condições de gestão por confirmar");
-                    step = By(LeaseValidator.NextConfirmation(lease), "Confirmar os dados da gestão");
+                    step = By(LeaseValidator.NextConfirmation(lease), "management", "Confirmar os dados da gestão");
                 }
                 else
                 {
                     documents.Add("Contrato por assinar");
                     step = By(lease.Signatures.OrderBy(x => x.SequenceOrder).FirstOrDefault(x => !x.Signed)?.UserId,
-                        "Assinar o contrato");
+                        "signing", "Assinar o contrato");
                 }
             }
 
@@ -189,7 +189,10 @@ public static partial class LeaseEndpoints
             cards.Add(new
             {
                 id, lease.ApplicationId, lease.PropertyId, Title = (await catalog.GetPropertyContextAsync(lease.PropertyId))?.Title,
-                Active = active, Official = lease.ContractType == "Official", Next = step, Start = DateOnly.FromDateTime(lease.StartDate),
+                Active = active, Official = lease.ContractType == "Official", Next = step,
+                Target = !active ? "application" : step.Code is "rentBalance" or "reconciliation" or "nextRent"
+                    ? "payments" : owner ? "lease" : "contract",
+                Start = DateOnly.FromDateTime(lease.StartDate),
                 End = lease.MutualThrough ?? (lease.IsOpenEnded ? (DateOnly?)null : DateOnly.FromDateTime(lease.EndDate)),
                 LastDay = lease.MutualThrough.HasValue, lease.MonthlyRent, NextRent = nextDate, Initial = pending, PrimaryPayer = actor == lease.TenantId,
                 Due = due, Checking = checking, Held = held, Deposit = received ? initial[0].DepositAmount : active ? null : lease.Deposit,

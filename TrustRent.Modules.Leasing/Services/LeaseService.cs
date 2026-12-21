@@ -815,9 +815,9 @@ public class LeaseService : ILeaseService
             "Aguarda Pagamento",
             "O inquilino deve efetuar o pagamento inicial para ativar a gestão do arrendamento.");
 
-        await _notificationService.SendNotificationAsync(lease.TenantId, "payment",
+        await _notificationService.SendNotificationAsync(lease.TenantId, "lease",
             "Todos os intervenientes concluíram a etapa de confirmação. Efetua o pagamento inicial para ativar a gestão.", lease.Id);
-        await _notificationService.SendNotificationAsync(lease.LandlordId, "payment",
+        await _notificationService.SendNotificationAsync(lease.LandlordId, "lease",
             "Aguarda o pagamento inicial do inquilino para ativar a gestão.", lease.Id);
 
         // Check if tenant has a saved payment method — if not, send a dedicated notification
@@ -827,7 +827,7 @@ public class LeaseService : ILeaseService
         {
             await _notificationService.SendNotificationAsync(
                 lease.TenantId,
-                "payment",
+                "lease",
                 "Adiciona um método de pagamento para que a cobrança da renda mensal seja automática.",
                 lease.Id);
         }
@@ -843,7 +843,7 @@ public class LeaseService : ILeaseService
         await NotifyExtraPartiesAsync(
             lease,
             Guid.Empty,
-            "payment",
+            "lease",
             "O arrendamento passou à fase de pagamento inicial.");
     }
 
