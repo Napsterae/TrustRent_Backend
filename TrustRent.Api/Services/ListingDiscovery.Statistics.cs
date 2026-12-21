@@ -44,7 +44,7 @@ public sealed partial class ListingDiscovery
     {
         if (!policy.Statistics) return null;
         var home = await db.Properties.AsNoTracking().Where(p => p.LandlordId == user && p.Id == id)
-            .Select(p => new { p.ListingCycleStartedAt, p.CreatedAt }).SingleOrDefaultAsync(ct);
+            .Select(p => new { p.ListingCycleStartedAt, p.CreatedAt, p.PublishedInCycleAt, p.IsPublic, p.TenantId }).SingleOrDefaultAsync(ct);
         if (home == null) return null;
         var now = DateTime.UtcNow;
         var cycle = home.ListingCycleStartedAt ?? home.CreatedAt;
@@ -68,6 +68,19 @@ public sealed partial class ListingDiscovery
         }
         var trends = new[] { 7, 30 }.Select(days => new Trend(days, Measure(now.AddDays(-days), now),
             Measure(now.AddDays(-days * 2), now.AddDays(-days)))).ToList();
-        return new(total, trends);
+        var advice = home.IsPublic && home.TenantId == null && home.PublishedInCycleAt.HasValue
+            ? Suggest(trends[1].Recent, policy, now - home.PublishedInCycleAt.Value) : null;
+        return new(total, trends, advice);
+    }
+
+    public static string? Suggest(Period month, DiscoveryPolicy policy, TimeSpan exposure)
+    {
+        if (!policy.Statistics || !policy.Suggestions || exposure.TotalDays < 7) return null;
+        if (month.Visitors < policy.MinimumViews)
+            return exposure.TotalDays >= 30 && month.Visitors >= 10 ? "visibility" : null;
+        if (policy.Favourites && month.Saves >= policy.MinimumSaves &&
+            month.Conversion < policy.LowConversionPercent) return "conditions";
+        if (policy.Favourites && month.Interest < policy.LowInterestPercent) return "presentation";
+        return null;
     }
 }

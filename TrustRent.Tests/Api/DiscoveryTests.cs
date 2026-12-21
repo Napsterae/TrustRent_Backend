@@ -132,5 +132,19 @@ public sealed partial class DiscoveryTests : IDisposable
         Assert.Single(db.SavedHomes);
     }
 
+    [Fact]
+    public void SuggestionsRespectThresholdsExposureAndPause()
+    {
+        var month = TimeSpan.FromDays(31);
+        var demand = new ListingDiscovery.Period(100, 8, 1, 8, 1);
+        Assert.Equal("conditions", ListingDiscovery.Suggest(demand, policy, month));
+        Assert.Equal("presentation", ListingDiscovery.Suggest(new(100, 3, 0, 3, 0), policy, month));
+        Assert.Equal("visibility", ListingDiscovery.Suggest(new(15, 0, 0, null, null), policy, month));
+        Assert.Null(ListingDiscovery.Suggest(new(3, 0, 0, null, null), policy, month));
+        Assert.Null(ListingDiscovery.Suggest(demand, policy, TimeSpan.FromDays(2)));
+        Assert.Null(ListingDiscovery.Suggest(demand, policy with { Suggestions = false }, month));
+        Assert.Null(ListingDiscovery.Suggest(demand, policy with { MinimumSaves = 12 }, month));
+    }
+
     public void Dispose() { db.Dispose(); users.Dispose(); admin.Dispose(); }
 }
