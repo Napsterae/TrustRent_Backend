@@ -5,6 +5,9 @@ namespace TrustRent.Modules.Catalog.Models;
 
 public class Property
 {
+    public DateTime? ListingCycleStartedAt { get; set; }
+    public DateTime? PublishedInCycleAt { get; set; }
+
     public bool CanShowPublicDetail() =>
         IsPublic && ModerationStatus is not ("flagged" or "rejected") && (AdditionalOwners <= 0 || AuthorityComplete)
         && RentDeclarationId.HasValue && !IsBlocked && !IsUnderMaintenance && TenantId == null

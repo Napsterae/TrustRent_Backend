@@ -66,12 +66,18 @@ public partial class LeaseEndpointsIntegrationTests
         Assert.Empty(await Read(Guid.NewGuid(), "tenant"));
         Assert.Equal(HttpStatusCode.BadRequest, (await h.Client.GetAsync(url + "all")).StatusCode);
         var draft = Assert.Single(await Read(owner, "landlord"));
+        Assert.Empty(await Read(owner, "landlord?applicationId=" + Guid.NewGuid()));
+        Assert.Single(await Read(owner, "landlord?applicationId=" + lease.ApplicationId));
+        Assert.Equal("application", draft.GetProperty("target").GetString());
+        Assert.Equal(official ? "signing" : "management", draft.GetProperty("next").GetProperty("code").GetString());
         Assert.True(draft.GetProperty("next").GetProperty("mine").GetBoolean());
         Assert.Contains(official ? "Assinar" : "Confirmar", draft.GetProperty("next").GetProperty("task").GetString());
         lease.Status = LeaseStatus.AwaitingPayment;
         lease.Deposit = 800;
         await db.SaveChangesAsync();
         var initial = Assert.Single(await Read(tenant, "tenant"));
+        Assert.Equal("initialPayment", initial.GetProperty("next").GetProperty("code").GetString());
+        Assert.Equal("application", initial.GetProperty("target").GetString());
         Assert.Equal(1700, initial.GetProperty("due").GetDecimal());
         Assert.True(initial.GetProperty("primaryPayer").GetBoolean());
         var other = Assert.Single(await Read(co, "tenant"));
@@ -93,6 +99,8 @@ public partial class LeaseEndpointsIntegrationTests
         Assert.NotEmpty(total.GetProperty("notices").EnumerateArray());
         Assert.Equal(60, total.GetProperty("fees").GetProperty("activation").GetDecimal());
         var mine = Assert.Single(await Read(tenant, "tenant"));
+        Assert.Equal("payments", mine.GetProperty("target").GetString());
+        Assert.Equal("rentBalance", mine.GetProperty("next").GetProperty("code").GetString());
         Assert.Equal(540, mine.GetProperty("due").GetDecimal());
         Assert.False(mine.GetProperty("checking").GetBoolean());
         Assert.DoesNotContain("activation", mine.GetRawText());

@@ -6,6 +6,7 @@ using TrustRent.Modules.Leasing.Services;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Api.Services;
+using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Catalog.Contracts.DTOs;
 using TrustRent.Modules.Catalog.Contracts.Interfaces;
 using TrustRent.Modules.Identity.Contracts.Interfaces;
@@ -14,12 +15,24 @@ using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
+using TrustRent.Shared.Services;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 
 namespace TrustRent.Api.Endpoints;
 
 public static class PropertyEndpoints
 {
+    private static List<FileDto> ListingPhotos(IFormCollection form)
+    {
+        var photos = form.Files.GetFiles("images");
+        foreach (var photo in photos)
+        {
+            using var header = photo.OpenReadStream();
+            ImageOptimizer.ValidateHeader(header);
+        }
+        return photos.Select(f => new FileDto(f.OpenReadStream(), f.FileName)).ToList();
+    }
+
     private static object? ReviewFor(TrustRent.Modules.Catalog.Models.Property? property, Guid? actor)
     {
         if (property == null || actor != property.LandlordId || property.ModerationStatus is not ("flagged" or "rejected"))
@@ -142,7 +155,7 @@ public static class PropertyEndpoints
                     NonPermanentReason = form["nonPermanentReason"].ToString(),
                 };
 
-                if (form.ContainsKey("ownershipReceipt"))
+                if (!form.ContainsKey("draftId") && form.ContainsKey("ownershipReceipt"))
                     request.HttpContext.RequestServices.GetRequiredService<TrustRent.Api.Services.OwnershipReceipts>()
                         .Read(userId, form["ownershipReceipt"].ToString(), dto);
                 if (string.IsNullOrWhiteSpace(dto.LeaseRegime))
@@ -169,8 +182,7 @@ public static class PropertyEndpoints
                 var mainImageIndex = int.TryParse(form["mainImageIndex"], out var mii) ? mii : 0;
 
                 // 4. Apanhar as listas de ficheiros (Imagens e Documentos)
-                var imageFiles = form.Files.GetFiles("images")
-                    .Select(f => new FileDto(f.OpenReadStream(), f.FileName)).ToList();
+                var imageFiles = ListingPhotos(form);
 
                 var documentFiles = form.Files.GetFiles("documents")
                     .Select(f => new FileDto(f.OpenReadStream(), f.FileName)).ToList();
@@ -203,6 +215,16 @@ public static class PropertyEndpoints
                 if (!acceptedPeriodicities.Any())
                     return Results.BadRequest(new { Error = "Seleciona pelo menos uma periodicidade de arrendamento." });
 
+                if (form.ContainsKey("draftId") || form.ContainsKey("draftRevision"))
+                {
+                    if (!Guid.TryParse(form["draftId"], out var draftId) || !Guid.TryParse(form["draftRevision"], out var revision))
+                        return Results.BadRequest(new { error = "Rascunho inválido." });
+                    var services = request.HttpContext.RequestServices;
+                    await services.GetRequiredService<ListingDrafts>().PrepareConversionAsync(userId, draftId, revision, dto,
+                        services.GetRequiredService<IDocumentExtractionService>(), services.GetRequiredService<OwnershipReceipts>(),
+                        request.HttpContext.RequestAborted);
+                }
+
                 // 5. Chamar a nossa lógica de negócio (O motor que criámos no Passo 2)
                 var creationResult = await propertyService.CreatePropertyAsync(userId, dto, imageFiles, imageCategories, mainImageIndex, documentFiles, amenityIds, acceptedPeriodicities);
 
@@ -214,6 +236,10 @@ public static class PropertyEndpoints
                     OwnershipWarning = creationResult.OwnershipWarning
                 });
             }
+            catch (Exception e) when (e is DbUpdateConcurrencyException or KeyNotFoundException)
+            {
+                return Results.Conflict(new { error = "O rascunho mudou ou expirou. Confirma os teus imóveis antes de tentar novamente." });
+            }
             catch (Exception ex)
             {
                 // Se algo falhar (ex: erro na conversão ou no upload da Cloud), devolvemos o erro ao React
@@ -222,45 +248,31 @@ public static class PropertyEndpoints
         }).DisableAntiforgery(); // Necessário para aceitar multipart/form-data nas Minimal APIs
 
 
-        propertyGroup.MapGet("/my-properties", async (ClaimsPrincipal userClaims, IPropertyService propertyService, LeasingDbContext leasingDb) =>
+        propertyGroup.MapGet("/my-properties", async (ClaimsPrincipal userClaims, IPropertyService propertyService, LeasingDbContext leasingDb,
+            CatalogDbContext catalog, ListingDiscovery discovery, HttpResponse response, CancellationToken ct) =>
         {
             try
             {
+                response.Headers.CacheControl = "private, no-store";
                 var userId = Guid.Parse(userClaims.FindFirstValue(ClaimTypes.NameIdentifier)!);
                 var properties = await propertyService.GetPropertiesByLandlordAsync(userId);
 
-                var occupiedLikeStatuses = new[]
-                {
-                    LeaseStatus.Active,
-                    LeaseStatus.AwaitingPayment,
-                    LeaseStatus.PendingLandlordSignature,
-                    LeaseStatus.PendingTenantSignature,
-                    LeaseStatus.AwaitingSignatures,
-                    LeaseStatus.SignaturesVerified,
-                    LeaseStatus.GeneratingContract
-                };
-
-                // Enriquecer com info de lease ativo
-                var propertyIds = properties.Select(p => p.Id).ToList();
-                var activeLeases = await leasingDb.Leases
-                    .Where(l => propertyIds.Contains(l.PropertyId) && occupiedLikeStatuses.Contains(l.Status))
-                    .Select(l => new { l.PropertyId, l.EndDate, l.Status })
-                    .ToListAsync();
-
+                var ids = properties.Select(p => p.Id).ToArray();
+                var current = await PortfolioOverview.CurrentAsync(leasingDb, userId, ids, ct);
+                var reviews = await PortfolioOverview.ReviewCountsAsync(catalog, userId, ids, ct);
+                var visible = (await (await discovery.PublicAsync()).Where(p => p.LandlordId == userId && ids.Contains(p.Id))
+                    .Select(p => p.Id).ToListAsync(ct)).ToHashSet();
                 var enriched = properties.Select(p =>
                 {
-                    var lease = activeLeases
-                        .Where(l => l.PropertyId == p.Id)
-                        .OrderByDescending(l => l.Status == LeaseStatus.Active)
-                        .ThenByDescending(l => l.EndDate)
-                        .FirstOrDefault();
-
+                    var lease = current.GetValueOrDefault(p.Id);
                     return new
                     {
                         p.Id, p.Title, p.District, p.Municipality, p.Parish,
-                        p.IsPublic, p.IsUnderMaintenance, p.MainImageUrl, p.RequiresDeclaration, p.ListingReviewStatus,
-                        ActiveLeaseEndDate = lease?.EndDate,
-                        ActiveLeaseStatus = lease?.Status.ToString()
+                        p.IsPublic, p.IsUnderMaintenance, p.MainImageUrl,
+                        p.RequiresDeclaration, p.ListingReviewStatus, VisibleInCatalog = visible.Contains(p.Id),
+                        ApplicationsToReview = reviews.GetValueOrDefault(p.Id),
+                        ActiveLeaseEndDate = lease?.EndDate, ActiveLeaseThrough = lease?.Through,
+                        ActiveLeaseOpenEnded = lease?.OpenEnded, ActiveLeaseStatus = lease?.Status.ToString()
                     };
                 });
 
@@ -272,47 +284,24 @@ public static class PropertyEndpoints
             }
         });
 
-        propertyGroup.MapGet("/my-rented-properties", async (ClaimsPrincipal userClaims, IPropertyService propertyService, LeasingDbContext leasingDb) =>
+        propertyGroup.MapGet("/my-rented-properties", async (ClaimsPrincipal userClaims, LeasingDbContext leasingDb,
+            CatalogDbContext catalog, HttpResponse response, CancellationToken ct) =>
         {
             try
             {
+                response.Headers.CacheControl = "private, no-store";
                 var userId = Guid.Parse(userClaims.FindFirstValue(ClaimTypes.NameIdentifier)!);
-                var properties = await propertyService.GetPropertiesByTenantAsync(userId);
-
-                var occupiedLikeStatuses = new[]
-                {
-                    LeaseStatus.Active,
-                    LeaseStatus.AwaitingPayment,
-                    LeaseStatus.PendingLandlordSignature,
-                    LeaseStatus.PendingTenantSignature,
-                    LeaseStatus.AwaitingSignatures,
-                    LeaseStatus.SignaturesVerified,
-                    LeaseStatus.GeneratingContract
-                };
-
-                // Enriquecer com info de lease ativo
-                var propertyIds = properties.Select(p => p.Id).ToList();
-                var activeLeases = await leasingDb.Leases
-                    .Where(l => propertyIds.Contains(l.PropertyId)
-                        && l.TenantId == userId
-                        && occupiedLikeStatuses.Contains(l.Status))
-                    .Select(l => new { l.PropertyId, l.EndDate, l.Status })
-                    .ToListAsync();
-
+                var current = await PortfolioOverview.CurrentAsync(leasingDb, userId, ownedProperties: null, ct);
+                var properties = await PortfolioOverview.RentedHomesAsync(catalog, current, ct);
                 var enriched = properties.Select(p =>
                 {
-                    var lease = activeLeases
-                        .Where(l => l.PropertyId == p.Id)
-                        .OrderByDescending(l => l.Status == LeaseStatus.Active)
-                        .ThenByDescending(l => l.EndDate)
-                        .FirstOrDefault();
-
+                    var lease = current[p.Id];
                     return new
                     {
                         p.Id, p.Title, p.District, p.Municipality, p.Parish,
                         p.IsPublic, p.IsUnderMaintenance, p.MainImageUrl,
-                        ActiveLeaseEndDate = lease?.EndDate,
-                        ActiveLeaseStatus = lease?.Status.ToString()
+                        ActiveLeaseId = lease.LeaseId, ActiveLeaseEndDate = lease.EndDate, ActiveLeaseThrough = lease.Through,
+                        ActiveLeaseOpenEnded = lease.OpenEnded, ActiveLeaseStatus = lease.Status.ToString()
                     };
                 });
 
@@ -456,8 +445,7 @@ public static class PropertyEndpoints
                 }
 
                 // Apanhar apenas as NOVAS imagens adicionadas na edição
-                var newImageFiles = form.Files.GetFiles("images")
-                    .Select(f => new FileDto(f.OpenReadStream(), f.FileName)).ToList();
+                var newImageFiles = ListingPhotos(form);
 
                 var imageCategories = form["imageCategories"]
                     .Where(c => !string.IsNullOrEmpty(c))

@@ -191,7 +191,8 @@ public class ApplicationService : IApplicationService
         if (property == null) throw new KeyNotFoundException("Imóvel não encontrado.");
         if (property.LandlordId != landlordId) throw new UnauthorizedAccessException("Não tem permissão para ver as candidaturas deste imóvel.");
 
-        var apps = await _context.Applications
+        var review = ApplicationReview.ForOwner(_context, landlordId);
+        var rows = await _context.Applications
             .Include(a => a.History)
             .Include(a => a.IncomeRange)
             .Include(a => a.CoTenantIncomeRange)
@@ -199,7 +200,9 @@ public class ApplicationService : IApplicationService
             .Include(a => a.Guarantors).ThenInclude(g => g.IncomeRange)
             .Where(a => a.PropertyId == propertyId)
             .OrderByDescending(a => a.CreatedAt)
+            .Select(a => new { Application = a, RequiresReview = review.Any(r => r.Id == a.Id) })
             .ToListAsync();
+        var apps = rows.Select(row => row.Application).ToList();
 
         var leases = await _leasingAccess.GetLeasesByApplicationIdsAsync(apps.Select(a => a.Id));
         await ReconcileAwaitingPaymentAsync(apps, leases);
@@ -220,9 +223,11 @@ public class ApplicationService : IApplicationService
             );
         }
 
-        var dtos = apps.Select(a =>
+        var dtos = rows.Select(row =>
         {
+            var a = row.Application;
             var dto = a.ToDto(landlordId, leases.GetValueOrDefault(a.Id));
+            dto.RequiresLandlordReview = row.RequiresReview;
             if (tenantInfoById.TryGetValue(a.TenantId, out var tenantInfo))
             {
                 dto.TenantName = tenantInfo.Name;

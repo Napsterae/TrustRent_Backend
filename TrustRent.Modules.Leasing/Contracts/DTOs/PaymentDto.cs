@@ -52,7 +52,9 @@ public record PaymentBreakdownDto(
     decimal Deposit,
     decimal? PlatformFee,
     decimal Total,
-    decimal? LandlordReceives
+    decimal? LandlordReceives,
+    Guid? ExistingInitialPaymentId = null,
+    bool NeedsReview = false
 );
 
 public record ServicePricingDto(string Version, decimal SetupFee, decimal MonthlyFee, decimal MonthlyDiscount,

@@ -11,6 +11,7 @@ using TrustRent.Modules.Admin.Contracts;
 using TrustRent.Modules.Admin.Contracts.Database;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Admin.Models;
+using TrustRent.Modules.Catalog.Contracts.Database;
 
 namespace TrustRent.Modules.Admin.Endpoints;
 
@@ -21,12 +22,87 @@ public static class AdminSettingsEndpoints
                 ?? ctx.User.FindFirst("sub")!.Value);
 
     public record UpsertSettingRequest(string Key, string? Value, string? Category, string? Description, string? ValueType);
+    public record UpdateDiscoveryRequest(DiscoveryPolicy? Policy, string? Reason);
+    public record UpdateImagePreparationRequest(ImagePreparationPolicy? Policy, string? Reason);
     public record UpdateTrustRequest(TrustPolicy? Policy, string? Reason);
     public record UpsertFeatureFlagRequest(string Key, bool Enabled, int RolloutPercent, string? Description);
 
     public static void MapAdminSettingsEndpoints(this IEndpointRouteBuilder app)
     {
         var s = app.MapGroup("/api/admin/settings");
+
+        app.MapGet("/api/image-preparation", async (AdminDbContext db, HttpContext ctx, CancellationToken ct) =>
+        {
+            ctx.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await ImagePreparationPolicy.LoadAsync(db, ct));
+        }).RequireAuthorization();
+
+        s.MapGet("/image-preparation", async (AdminDbContext db, CancellationToken ct) =>
+            Results.Ok(await ImagePreparationPolicy.LoadAsync(db, ct)))
+            .RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
+
+        s.MapPut("/image-preparation", async (UpdateImagePreparationRequest req, AdminDbContext db,
+            IAuditLogService audit, HttpContext ctx, CancellationToken ct) =>
+        {
+            if (req.Policy?.Valid() != true || string.IsNullOrWhiteSpace(req.Reason) || req.Reason.Length > 500)
+                return Results.BadRequest(new { error = "Verifique os limites das fotografias e indique o motivo da alteração." });
+            var setting = await db.PlatformSettings.SingleOrDefaultAsync(p => p.Key == ImagePreparationPolicy.Key, ct);
+            var before = setting?.Value;
+            if (setting == null)
+            {
+                setting = new PlatformSetting { Key = ImagePreparationPolicy.Key, Category = "media", ValueType = "json" };
+                db.PlatformSettings.Add(setting);
+            }
+            setting.Value = JsonSerializer.Serialize(req.Policy);
+            setting.UpdatedAt = DateTime.UtcNow;
+            setting.UpdatedByAdminId = GetAdminId(ctx);
+            await db.SaveChangesAsync(ct);
+            await audit.WriteAsync(GetAdminId(ctx), "images.settings", "PlatformSetting", ImagePreparationPolicy.Key,
+                before, setting.Value, req.Reason.Trim(), ctx);
+            return Results.Ok(req.Policy);
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
+
+        s.MapGet("/discovery/summary", async (CatalogDbContext catalog, CancellationToken ct) =>
+        {
+            var now = DateTime.UtcNow;
+            var day = now.AddDays(-1);
+            var active = catalog.SavedSearches.Where(s => s.ExpiresAt > now);
+            return Results.Ok(new
+            {
+                Homes = await catalog.SavedHomes.CountAsync(ct),
+                Unavailable = await catalog.SavedHomes.CountAsync(s => s.UnavailableSince != null, ct),
+                Searches = await active.CountAsync(ct),
+                Subscribed = await active.CountAsync(s => s.Frequency != "off" && s.PausedAt == null, ct),
+                Paused = await active.CountAsync(s => s.PausedAt != null, ct),
+                Sent = await catalog.DiscoveryPreferences.CountAsync(p => p.LastDigestAt >= day, ct),
+                Failures = await catalog.DiscoveryPreferences.CountAsync(p => p.LastFailureAt >= day, ct),
+                LastSent = await catalog.DiscoveryPreferences.MaxAsync(p => p.LastDigestAt, ct)
+            });
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
+
+        s.MapGet("/discovery", async (AdminDbContext db) => Results.Ok(await DiscoveryPolicy.LoadAsync(db)))
+            .RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
+
+        s.MapPut("/discovery", async (UpdateDiscoveryRequest req, AdminDbContext db, IAuditLogService audit, HttpContext ctx) =>
+        {
+            if (req.Policy == null || string.IsNullOrWhiteSpace(req.Reason) || req.Reason.Length > 500)
+                return Results.BadRequest(new { error = "Indique a configuração e o motivo da alteração." });
+            if (!req.Policy.Valid()) return Results.BadRequest(new { error = "Verifique os limites de interesse e alertas." });
+            var setting = await db.PlatformSettings.SingleOrDefaultAsync(p => p.Key == DiscoveryPolicy.Key);
+            var before = setting?.Value;
+            if (setting == null)
+            {
+                setting = new PlatformSetting { Key = DiscoveryPolicy.Key, Category = "discovery", ValueType = "json" };
+                db.PlatformSettings.Add(setting);
+            }
+            setting.Value = JsonSerializer.Serialize(req.Policy);
+            setting.UpdatedAt = DateTime.UtcNow;
+            setting.UpdatedByAdminId = GetAdminId(ctx);
+            await db.SaveChangesAsync();
+            await audit.WriteAsync(GetAdminId(ctx), "discovery.settings", "PlatformSetting", DiscoveryPolicy.Key,
+                before, setting.Value, req.Reason.Trim(), ctx);
+            return Results.Ok(req.Policy);
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
 
         s.MapGet("/trust", async (AdminDbContext db) => Results.Ok(await TrustPolicy.LoadAsync(db)))
             .RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
@@ -57,13 +133,16 @@ public static class AdminSettingsEndpoints
 
         s.MapGet("/", async (AdminDbContext db) =>
         {
-            var items = await db.PlatformSettings.OrderBy(x => x.Category).ThenBy(x => x.Key).AsNoTracking().ToListAsync();
+            var items = await db.PlatformSettings.Where(x => x.Key != ImagePreparationPolicy.Key)
+                .OrderBy(x => x.Category).ThenBy(x => x.Key).AsNoTracking().ToListAsync();
             return Results.Ok(items);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
 
         s.MapPut("/", async ([FromBody] UpsertSettingRequest req, AdminDbContext db, IAuditLogService audit, HttpContext ctx) =>
         {
             if (string.IsNullOrWhiteSpace(req.Key)) return Results.BadRequest(new { error = "Key obrigatória." });
+            if (string.Equals(req.Key.Trim(), ImagePreparationPolicy.Key, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Utilize a área de fotografias." });
+            if (string.Equals(req.Key.Trim(), DiscoveryPolicy.Key, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Utilize a área de interesse e alertas." });
             if (req.Key == TrustPolicy.Key) return Results.BadRequest(new { error = "Utilize a área de confiança e documentos." });
             var existing = await db.PlatformSettings.FirstOrDefaultAsync(x => x.Key == req.Key);
             string? before = existing is null ? null : JsonSerializer.Serialize(existing);
@@ -85,6 +164,8 @@ public static class AdminSettingsEndpoints
 
         s.MapDelete("/{key}", async (string key, AdminDbContext db, IAuditLogService audit, HttpContext ctx) =>
         {
+            if (string.Equals(key.Trim(), ImagePreparationPolicy.Key, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Utilize a área de fotografias." });
+            if (string.Equals(key.Trim(), DiscoveryPolicy.Key, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Utilize a área de interesse e alertas." });
             if (key == TrustPolicy.Key) return Results.BadRequest(new { error = "Utilize a área de confiança e documentos." });
             var existing = await db.PlatformSettings.FirstOrDefaultAsync(x => x.Key == key);
             if (existing is null) return Results.NotFound();

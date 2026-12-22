@@ -515,7 +515,7 @@ public class ApplicationServiceTests
 
         context.Applications.AddRange(
             new Application { Id = Guid.NewGuid(), PropertyId = property.Id, TenantId = Guid.NewGuid(), Message = "App 1", DurationMonths = 12, Status = ApplicationStatus.Pending },
-            new Application { Id = Guid.NewGuid(), PropertyId = property.Id, TenantId = Guid.NewGuid(), Message = "App 2", DurationMonths = 6, Status = ApplicationStatus.Pending }
+            new Application { Id = Guid.NewGuid(), PropertyId = property.Id, TenantId = Guid.NewGuid(), Message = "App 2", DurationMonths = 6, Status = ApplicationStatus.GuarantorRequested }
         );
         await context.SaveChangesAsync();
 
@@ -525,6 +525,7 @@ public class ApplicationServiceTests
         var result = (await service.GetApplicationsForPropertyAsync(property.Id, property.LandlordId)).ToList();
 
         Assert.Equal(2, result.Count);
+        Assert.Equal("App 1", Assert.Single(result.Where(a => a.RequiresLandlordReview)).Message);
 
         context.Dispose();
     }

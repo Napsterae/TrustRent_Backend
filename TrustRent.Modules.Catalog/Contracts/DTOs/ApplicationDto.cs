@@ -5,6 +5,7 @@ namespace TrustRent.Modules.Catalog.Contracts.DTOs;
 public class ApplicationDto
 {
     public Guid Id { get; set; }
+    public bool RequiresLandlordReview { get; set; }
     public Guid PropertyId { get; set; }
     public string PropertyTitle { get; set; } = string.Empty;
     public string? PropertyImageUrl { get; set; }

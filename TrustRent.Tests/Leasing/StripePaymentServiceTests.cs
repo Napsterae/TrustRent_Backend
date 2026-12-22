@@ -420,6 +420,18 @@ public class StripePaymentServiceTests
         Assert.Equal(1600m, result.Deposit);
         Assert.Equal(4000m, result.Total);
 
+        var attempt = new Payment { Id = Guid.NewGuid(), LeaseId = leaseId, TenantId = tenantId,
+            Amount = 4000, Type = PaymentType.InitialPayment, Status = PaymentStatus.Processing };
+        context.Payments.Add(attempt);
+        await context.SaveChangesAsync();
+        var resumed = await service.GetInitialPaymentBreakdownAsync(leaseId, tenantId);
+        Assert.Equal(attempt.Id, resumed.ExistingInitialPaymentId);
+        Assert.False(resumed.NeedsReview);
+        attempt.RequiresReconciliation = true;
+        await context.SaveChangesAsync();
+        Assert.True((await service.GetInitialPaymentBreakdownAsync(leaseId, tenantId)).NeedsReview);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateInitialPaymentAsync(leaseId, tenantId, null));
+
         context.Dispose();
     }
 

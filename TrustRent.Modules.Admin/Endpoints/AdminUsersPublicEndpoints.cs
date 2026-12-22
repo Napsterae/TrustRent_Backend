@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -136,6 +137,8 @@ public static partial class AdminUsersPublicEndpoints
             if (string.IsNullOrWhiteSpace(req.Reason)) return Results.BadRequest(new { error = "Indica o motivo." });
             if (await ReviewBeforeRemovalAsync(id, admin, leasing, audit, ctx) is { } review) return review;
             var before = JsonSerializer.Serialize(new { u.IsSuspended, u.IsIdentityVerified, u.IsPhoneNumberVerified });
+            var catalog = ctx.RequestServices.GetRequiredService<CatalogDbContext>();
+            await catalog.ClearDiscoveryAsync(id, ctx.RequestAborted);
             var anonId = $"deleted-{id:N}";
             u.Name = "Utilizador Anónimo";
             u.Email = $"{anonId}@removed.invalid";

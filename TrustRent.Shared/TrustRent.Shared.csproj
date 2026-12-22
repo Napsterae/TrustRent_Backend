@@ -12,7 +12,8 @@
     <PackageReference Include="CloudinaryDotNet" Version="1.28.0" />
 <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.5" />
 <PackageReference Include="Microsoft.Extensions.Logging" Version="8.0.1" />
-    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.159.0" />
   </ItemGroup>
 
 </Project>
