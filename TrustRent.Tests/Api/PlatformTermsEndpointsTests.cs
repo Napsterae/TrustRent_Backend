@@ -91,6 +91,42 @@ public class PlatformTermsEndpointsTests
     }
 
     [Fact]
+    public async Task RentedHomesMatchBothTenantsButExcludeGuarantorsAndFormerOccupants()
+    {
+        await using var app = await StartAsync();
+        using var scope = app.Services.CreateScope();
+        var catalog = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
+        var leasing = scope.ServiceProvider.GetRequiredService<LeasingDbContext>();
+        var home = new TrustRent.Modules.Catalog.Models.Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), TenantId = Guid.NewGuid()
+        };
+        var lease = new TrustRent.Modules.Leasing.Models.Lease
+        {
+            Id = Guid.NewGuid(), PropertyId = home.Id, LandlordId = home.LandlordId, TenantId = home.TenantId.Value,
+            CoTenantId = Guid.NewGuid(), GuarantorUserId = Guid.NewGuid(), Status = TrustRent.Shared.Models.LeaseStatus.Active
+        };
+        catalog.Properties.Add(home);
+        leasing.Leases.Add(lease);
+        await catalog.SaveChangesAsync();
+        await leasing.SaveChangesAsync();
+        async Task<JsonElement> Homes(Guid? actor)
+        {
+            using var client = app.GetTestClient();
+            client.DefaultRequestHeaders.Add("TestAccount", actor.ToString());
+            return await client.GetFromJsonAsync<JsonElement>("/api/properties/my-rented-properties");
+        }
+
+        Assert.Equal(lease.Id, (await Homes(lease.CoTenantId))[0].GetProperty("activeLeaseId").GetGuid());
+        Assert.Equal(1, (await Homes(lease.TenantId)).GetArrayLength());
+        Assert.Equal(0, (await Homes(lease.GuarantorUserId)).GetArrayLength());
+        home.TenantId = Guid.NewGuid();
+        await catalog.SaveChangesAsync();
+        Assert.Equal(0, (await Homes(lease.CoTenantId)).GetArrayLength());
+        Assert.Equal(0, (await Homes(lease.TenantId)).GetArrayLength());
+    }
+
+    [Fact]
     public async Task OwnerPortfolioUsesCatalogVisibilityAndReturnsPrivateReviewCounts()
     {
         await using var app = await StartAsync();

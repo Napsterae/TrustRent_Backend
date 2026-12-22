@@ -50,12 +50,12 @@ public class PortfolioOverviewTests
         db.Leases.Add(new Lease { PropertyId = Guid.NewGuid(), LandlordId = Guid.NewGuid(), Status = LeaseStatus.Active });
         await db.SaveChangesAsync();
         var ids = await db.Leases.Select(l => l.PropertyId).ToArrayAsync();
-        var rows = await PortfolioOverview.CurrentAsync(db, actor, ids, true, default);
+        var rows = await PortfolioOverview.CurrentAsync(db, actor, ids, default);
         Assert.Equal(4, rows.Count);
         Assert.Equal(LeaseStatus.Active, rows[active.PropertyId].Status);
         Assert.True(rows[active.PropertyId].OpenEnded);
         Assert.Null(rows[active.PropertyId].EndDate);
-        Assert.Empty(await PortfolioOverview.CurrentAsync(db, coTenant, ids, true, default));
-        Assert.Single(await PortfolioOverview.CurrentAsync(db, coTenant, ids, false, default));
+        Assert.Empty(await PortfolioOverview.CurrentAsync(db, coTenant, ids, default));
+        Assert.Single(await PortfolioOverview.CurrentAsync(db, coTenant, null, default));
     }
 }

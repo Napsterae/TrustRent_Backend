@@ -258,7 +258,7 @@ public static class PropertyEndpoints
                 var properties = await propertyService.GetPropertiesByLandlordAsync(userId);
 
                 var ids = properties.Select(p => p.Id).ToArray();
-                var current = await PortfolioOverview.CurrentAsync(leasingDb, userId, ids, owner: true, ct);
+                var current = await PortfolioOverview.CurrentAsync(leasingDb, userId, ids, ct);
                 var reviews = await PortfolioOverview.ReviewCountsAsync(catalog, userId, ids, ct);
                 var visible = (await (await discovery.PublicAsync()).Where(p => p.LandlordId == userId && ids.Contains(p.Id))
                     .Select(p => p.Id).ToListAsync(ct)).ToHashSet();
@@ -284,26 +284,24 @@ public static class PropertyEndpoints
             }
         });
 
-        propertyGroup.MapGet("/my-rented-properties", async (ClaimsPrincipal userClaims, IPropertyService propertyService, LeasingDbContext leasingDb,
-            HttpResponse response, CancellationToken ct) =>
+        propertyGroup.MapGet("/my-rented-properties", async (ClaimsPrincipal userClaims, LeasingDbContext leasingDb,
+            CatalogDbContext catalog, HttpResponse response, CancellationToken ct) =>
         {
             try
             {
                 response.Headers.CacheControl = "private, no-store";
                 var userId = Guid.Parse(userClaims.FindFirstValue(ClaimTypes.NameIdentifier)!);
-                var properties = await propertyService.GetPropertiesByTenantAsync(userId);
-
-                var ids = properties.Select(p => p.Id).ToArray();
-                var current = await PortfolioOverview.CurrentAsync(leasingDb, userId, ids, owner: false, ct);
+                var current = await PortfolioOverview.CurrentAsync(leasingDb, userId, ownedProperties: null, ct);
+                var properties = await PortfolioOverview.RentedHomesAsync(catalog, current, ct);
                 var enriched = properties.Select(p =>
                 {
-                    var lease = current.GetValueOrDefault(p.Id);
+                    var lease = current[p.Id];
                     return new
                     {
                         p.Id, p.Title, p.District, p.Municipality, p.Parish,
                         p.IsPublic, p.IsUnderMaintenance, p.MainImageUrl,
-                        ActiveLeaseEndDate = lease?.EndDate, ActiveLeaseThrough = lease?.Through,
-                        ActiveLeaseOpenEnded = lease?.OpenEnded, ActiveLeaseStatus = lease?.Status.ToString()
+                        ActiveLeaseId = lease.LeaseId, ActiveLeaseEndDate = lease.EndDate, ActiveLeaseThrough = lease.Through,
+                        ActiveLeaseOpenEnded = lease.OpenEnded, ActiveLeaseStatus = lease.Status.ToString()
                     };
                 });
 
