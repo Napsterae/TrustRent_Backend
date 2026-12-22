@@ -108,4 +108,13 @@ No real customer document or hosted environment was migrated. The application do
 
 The Release publish was run from a separate output directory. With additional synthetic runs, the published commands verified 50 ready document records and six migrated lease references with zero unresolved records. An invalid provider blocked startup before database migration and returned exit code 1. A simulated recovery outage left the version unavailable until a successful retry. These tests are separate from the hosted acceptance checklist.
 
-Backend tests passed 1,004 cases. The external Stripe reconciliation test was skipped. Backoffice passed 60 tests, lint and the production build. Resolve the existing ImageSharp dependency advisory in the backend build and review the Backoffice bundle warning separately. Full end-to-end QA is deferred.
+Backend tests passed 1,004 cases. The external Stripe reconciliation test was skipped. Backoffice passed 60 tests, lint and the production build. Review the Backoffice bundle warning separately. Full end-to-end QA is deferred.
+
+## Image processing
+
+On 22 December 2026 SkiaSharp replaced ImageSharp. Keep the SkiaSharp and SkiaSharp.NativeAssets.Linux.NoDependencies versions aligned. The API container includes the native Linux library through NuGet. No Six Labors license variable is required.
+
+- New listing photos, avatars and ticket images use the shared optimiser. It renders the first frame upright, limits display width to 1920 pixels without enlarging small images and encodes WebP at quality 80. The output excludes original EXIF and GPS metadata. Existing files, private draft originals and document uploads are unchanged.
+- The optimiser allows up to 20 MiB per file, 12,000 pixels per side and 50 million input pixels. Stricter endpoint limits still apply. Listing creation and editing check headers before queuing uploads. Full decoding happens in the worker. One conversion runs at a time per process to limit peak memory.
+- Verify a rotated JPEG, transparent PNG and existing WebP with synthetic files on staging. Check orientation, aspect ratio, deletion and the absence of source metadata. Check the property upload queue and memory during a batch upload. Confirm a rejected oversize photo leaves the listing unchanged.
+- Local verification covered the API Release build, Linux container build and conversion of a 4032 × 3024 JPEG to a 1920 × 1440 WebP inside the published container. No hosted storage calls were made.

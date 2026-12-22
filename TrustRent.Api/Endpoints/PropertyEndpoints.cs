@@ -14,12 +14,24 @@ using TrustRent.Modules.Leasing.Contracts.Database;
 using TrustRent.Modules.Leasing.Models;
 using TrustRent.Shared.Contracts.Interfaces;
 using TrustRent.Shared.Models;
+using TrustRent.Shared.Services;
 using TrustRent.Modules.Leasing.Contracts.Interfaces;
 
 namespace TrustRent.Api.Endpoints;
 
 public static class PropertyEndpoints
 {
+    private static List<FileDto> ListingPhotos(IFormCollection form)
+    {
+        var photos = form.Files.GetFiles("images");
+        foreach (var photo in photos)
+        {
+            using var header = photo.OpenReadStream();
+            ImageOptimizer.ValidateHeader(header);
+        }
+        return photos.Select(f => new FileDto(f.OpenReadStream(), f.FileName)).ToList();
+    }
+
     private static object? ReviewFor(TrustRent.Modules.Catalog.Models.Property? property, Guid? actor)
     {
         if (property == null || actor != property.LandlordId || property.ModerationStatus is not ("flagged" or "rejected"))
@@ -169,8 +181,7 @@ public static class PropertyEndpoints
                 var mainImageIndex = int.TryParse(form["mainImageIndex"], out var mii) ? mii : 0;
 
                 // 4. Apanhar as listas de ficheiros (Imagens e Documentos)
-                var imageFiles = form.Files.GetFiles("images")
-                    .Select(f => new FileDto(f.OpenReadStream(), f.FileName)).ToList();
+                var imageFiles = ListingPhotos(form);
 
                 var documentFiles = form.Files.GetFiles("documents")
                     .Select(f => new FileDto(f.OpenReadStream(), f.FileName)).ToList();
@@ -470,8 +481,7 @@ public static class PropertyEndpoints
                 }
 
                 // Apanhar apenas as NOVAS imagens adicionadas na edição
-                var newImageFiles = form.Files.GetFiles("images")
-                    .Select(f => new FileDto(f.OpenReadStream(), f.FileName)).ToList();
+                var newImageFiles = ListingPhotos(form);
 
                 var imageCategories = form["imageCategories"]
                     .Where(c => !string.IsNullOrEmpty(c))

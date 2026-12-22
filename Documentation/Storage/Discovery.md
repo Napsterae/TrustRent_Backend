@@ -4,7 +4,7 @@ These features use Catalog PostgreSQL, existing application keys, Hangfire and e
 
 ## Before enabling traffic
 
-1. Verify a Release build in the deployment environment. The local API Release check on 21 December 2026 failed because the SixLabors.ImageSharp 3.2.1 build target could not find a license. Use an authorised build credential through the secure build configuration. Keep it out of source control and logs.
+1. Verify a Release build in the deployment environment. The image processing dependency was replaced with SkiaSharp on 22 December 2026. The API Release build and the published Linux container passed locally. Check a synthetic property photo upload using the [image processing checklist](Railway.md#image-processing).
 2. Back up the database. Run the existing API migration step (`--migrate-only`) before running new API instances. Check Catalog migration `20261221200340_ListingDiscovery`. Existing public listings get an initial publication timestamp. Confirm current listing eligibility, hidden properties and cycle resets using synthetic records.
 3. Keep the existing Data Protection key store and blind-index key stable across workers, deployments and restores. Check that a search saved before a restart can be read and deleted after it. Use the same HTTPS web origin for all workers via `Frontend__BaseUrl` or `App__FrontendBaseUrl`. Check the public property and authenticated Guardados links.
 4. Review the privacy seed in `CommunicationCatalog`. The seeder skips existing document types. Publish the reviewed privacy revision separately for existing installations and check both the notice and user preferences. Resolve small-count and unsubscribe questions before enabling those parts.

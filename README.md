@@ -18,7 +18,7 @@
 - Registo e login com JWT (Bearer Token)
 - Perfis de utilizador com Trust Score
 - Verificação KYC: Cartão de Cidadão e Certidão de Não Dívida via Gemini AI (extração de NIF, nome, validade)
-- Upload de avatar via Cloudinary com conversão automática para WebP (ImageSharp)
+- Conversão de fotografias de imóveis, avatares e imagens de pedidos de reparação para WebP com SkiaSharp antes do envio para o Cloudinary
 
 ### 🏡 Catálogo de Imóveis
 - CRUD completo de imóveis com imagens, comodidades e periodicidades
@@ -98,7 +98,7 @@ Cada módulo tem o seu próprio `DbContext`, `Migrations`, `Models`, `Services` 
 | IA / OCR | Google Gemini API |
 | Pagamentos | Stripe (PaymentIntents + Connect) |
 | Storage de Imagens | Cloudinary + Cloudflare R2 |
-| Processamento de Imagem | SixLabors.ImageSharp |
+| Processamento de Imagem | SkiaSharp e SkiaSharp.NativeAssets.Linux.NoDependencies |
 | Autenticação | JWT Bearer |
 
 ---
