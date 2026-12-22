@@ -23,12 +23,44 @@ public static class AdminSettingsEndpoints
 
     public record UpsertSettingRequest(string Key, string? Value, string? Category, string? Description, string? ValueType);
     public record UpdateDiscoveryRequest(DiscoveryPolicy? Policy, string? Reason);
+    public record UpdateImagePreparationRequest(ImagePreparationPolicy? Policy, string? Reason);
     public record UpdateTrustRequest(TrustPolicy? Policy, string? Reason);
     public record UpsertFeatureFlagRequest(string Key, bool Enabled, int RolloutPercent, string? Description);
 
     public static void MapAdminSettingsEndpoints(this IEndpointRouteBuilder app)
     {
         var s = app.MapGroup("/api/admin/settings");
+
+        app.MapGet("/api/image-preparation", async (AdminDbContext db, HttpContext ctx, CancellationToken ct) =>
+        {
+            ctx.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await ImagePreparationPolicy.LoadAsync(db, ct));
+        }).RequireAuthorization();
+
+        s.MapGet("/image-preparation", async (AdminDbContext db, CancellationToken ct) =>
+            Results.Ok(await ImagePreparationPolicy.LoadAsync(db, ct)))
+            .RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
+
+        s.MapPut("/image-preparation", async (UpdateImagePreparationRequest req, AdminDbContext db,
+            IAuditLogService audit, HttpContext ctx, CancellationToken ct) =>
+        {
+            if (req.Policy?.Valid() != true || string.IsNullOrWhiteSpace(req.Reason) || req.Reason.Length > 500)
+                return Results.BadRequest(new { error = "Verifique os limites das fotografias e indique o motivo da alteração." });
+            var setting = await db.PlatformSettings.SingleOrDefaultAsync(p => p.Key == ImagePreparationPolicy.Key, ct);
+            var before = setting?.Value;
+            if (setting == null)
+            {
+                setting = new PlatformSetting { Key = ImagePreparationPolicy.Key, Category = "media", ValueType = "json" };
+                db.PlatformSettings.Add(setting);
+            }
+            setting.Value = JsonSerializer.Serialize(req.Policy);
+            setting.UpdatedAt = DateTime.UtcNow;
+            setting.UpdatedByAdminId = GetAdminId(ctx);
+            await db.SaveChangesAsync(ct);
+            await audit.WriteAsync(GetAdminId(ctx), "images.settings", "PlatformSetting", ImagePreparationPolicy.Key,
+                before, setting.Value, req.Reason.Trim(), ctx);
+            return Results.Ok(req.Policy);
+        }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsEdit));
 
         s.MapGet("/discovery/summary", async (CatalogDbContext catalog, CancellationToken ct) =>
         {
@@ -101,13 +133,15 @@ public static class AdminSettingsEndpoints
 
         s.MapGet("/", async (AdminDbContext db) =>
         {
-            var items = await db.PlatformSettings.OrderBy(x => x.Category).ThenBy(x => x.Key).AsNoTracking().ToListAsync();
+            var items = await db.PlatformSettings.Where(x => x.Key != ImagePreparationPolicy.Key)
+                .OrderBy(x => x.Category).ThenBy(x => x.Key).AsNoTracking().ToListAsync();
             return Results.Ok(items);
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.SettingsRead));
 
         s.MapPut("/", async ([FromBody] UpsertSettingRequest req, AdminDbContext db, IAuditLogService audit, HttpContext ctx) =>
         {
             if (string.IsNullOrWhiteSpace(req.Key)) return Results.BadRequest(new { error = "Key obrigatória." });
+            if (string.Equals(req.Key.Trim(), ImagePreparationPolicy.Key, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Utilize a área de fotografias." });
             if (string.Equals(req.Key.Trim(), DiscoveryPolicy.Key, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Utilize a área de interesse e alertas." });
             if (req.Key == TrustPolicy.Key) return Results.BadRequest(new { error = "Utilize a área de confiança e documentos." });
             var existing = await db.PlatformSettings.FirstOrDefaultAsync(x => x.Key == req.Key);
@@ -130,6 +164,7 @@ public static class AdminSettingsEndpoints
 
         s.MapDelete("/{key}", async (string key, AdminDbContext db, IAuditLogService audit, HttpContext ctx) =>
         {
+            if (string.Equals(key.Trim(), ImagePreparationPolicy.Key, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Utilize a área de fotografias." });
             if (string.Equals(key.Trim(), DiscoveryPolicy.Key, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Utilize a área de interesse e alertas." });
             if (key == TrustPolicy.Key) return Results.BadRequest(new { error = "Utilize a área de confiança e documentos." });
             var existing = await db.PlatformSettings.FirstOrDefaultAsync(x => x.Key == key);

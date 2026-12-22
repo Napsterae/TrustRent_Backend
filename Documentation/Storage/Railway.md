@@ -118,3 +118,11 @@ On 22 December 2026 SkiaSharp replaced ImageSharp. Keep the SkiaSharp and SkiaSh
 - The optimiser allows up to 20 MiB per file, 12,000 pixels per side and 50 million input pixels. Stricter endpoint limits still apply. Listing creation and editing check headers before queuing uploads. Full decoding happens in the worker. One conversion runs at a time per process to limit peak memory.
 - Verify a rotated JPEG, transparent PNG and existing WebP with synthetic files on staging. Check orientation, aspect ratio, deletion and the absence of source metadata. Check the property upload queue and memory during a batch upload. Confirm a rejected oversize photo leaves the listing unchanged.
 - Local verification covered the API Release build, Linux container build and conversion of a 4032 × 3024 JPEG to a 1920 × 1440 WebP inside the published container. No hosted storage calls were made.
+
+### Browser preparation
+
+Deploy the API before the web client. The authenticated web client reads `GET /api/image-preparation` for each selection. If the policy cannot be retrieved, the user must select the photos again. The existing Admin platform settings table stores `web.image-preparation.v1`. No new migrations, environment variables or image service are needed.
+
+Backoffice **Definições da plataforma → Fotografias** controls the original file size (default 50 MB), longest side (2560 px), WebP quality (90%) and parallel conversions (one, optionally two). The switch pauses resizing while keeping the original size check. Changes require settings edit permission and a reason, recorded as `images.settings`. Check with a read-only account as well.
+
+The browser keeps files that fit both the longest side and upload limits. For larger photos it prepares a new file locally, with a PNG fallback if WebP encoding is unavailable. The prepared file is used for preview, draft and publication. Existing drafts and documents are unaffected. The browser caps inputs at 210 million pixels and 24,000 px per side. Devices may fail to decode smaller files too. Test a rotated phone photo on target devices before rollout. The web upload limits after preparation are 20 MB for listings, 5 MB for avatars and 10 MB per ticket image. Total request limits and independent server validation still apply.
