@@ -59,13 +59,15 @@ public static class TicketEndpoints
 
         // GET /api/tickets/{ticketId} - Get ticket details
         group.MapGet("/{ticketId:guid}",
-            async (Guid ticketId, ITicketService service, ClaimsPrincipal user) =>
+            async (Guid ticketId, ITicketService service, ClaimsPrincipal user, IConfiguration config) =>
             {
                 if (!TryGetUserId(user, out var userId)) return Results.Unauthorized();
                 try
                 {
                     var ticket = await service.GetTicketByIdAsync(ticketId, userId);
-                    return ticket is null ? Results.NotFound() : Results.Ok(ticket);
+                    if (ticket is null) return Results.NotFound();
+                    ticket.RepairUrl = Services.RepairMail.WebLink(config, "/reparacoes/" + ticketId);
+                    return Results.Ok(ticket);
                 }
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
             }).RequireAuthorization();
@@ -81,6 +83,7 @@ public static class TicketEndpoints
                     var ticket = await service.UpdateTicketStatusAsync(ticketId, userId, dto);
                     return Results.Ok(ticket);
                 }
+                catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException) { return Results.Conflict("O pedido mudou. Atualiza antes de continuar."); }
                 catch (KeyNotFoundException e) { return Results.NotFound(e.Message); }
                 catch (UnauthorizedAccessException) { return Results.Forbid(); }
                 catch (InvalidOperationException e) { return Results.BadRequest(e.Message); }

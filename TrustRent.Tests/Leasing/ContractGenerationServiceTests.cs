@@ -12,6 +12,44 @@ namespace TrustRent.Tests.Leasing;
 
 public class ContractGenerationServiceTests
 {
+    private static string ExtractText(byte[] bytes)
+    {
+        using var document = new iText.Kernel.Pdf.PdfDocument(new iText.Kernel.Pdf.PdfReader(new MemoryStream(bytes)));
+        return Regex.Replace(string.Join(" ", Enumerable.Range(1, document.GetNumberOfPages())
+            .Select(i => iText.Kernel.Pdf.Canvas.Parser.PdfTextExtractor.GetTextFromPage(document.GetPage(i)))), @"\s+", " ");
+    }
+
+    [Fact]
+    public async Task ConcurrentMandatesAndExitsPreserveExtractableTextAndSignatureAreas()
+    {
+        var documents = new byte[32][];
+        await Parallel.ForEachAsync(Enumerable.Range(0, documents.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = 4 }, (i, _) =>
+            {
+                var name = $"João Martins {i:D2}";
+                var terms = $"Condições do arrendamento {i:D2}";
+                documents[i] = i % 2 == 0
+                    ? ContractGenerationService.MandateDocument(
+                        new OwnerMandate { Name = name, Nif = "123456789", Revision = Guid.NewGuid() },
+                        "Representante", "Rua de Teste", terms)
+                    : ContractGenerationService.ExitDocument(new Lease { ContractFileHash = "original" },
+                        new MutualExit { Terms = terms, Through = new DateOnly(2027, 1, 31) },
+                        [name, "Ana Costa", "Rita Silva"]);
+                return ValueTask.CompletedTask;
+            });
+
+        // Read sequentially to isolate concurrent rendering from PDF parsing.
+        for (var i = 0; i < documents.Length; i++)
+        {
+            var text = ExtractText(documents[i]);
+            Assert.DoesNotContain('\0', text);
+            Assert.Contains($"João Martins {i:D2}", text);
+            Assert.Contains($"Condições do arrendamento {i:D2}", text);
+            var expected = i % 2 == 0 ? 1 : 3;
+            Assert.Equal(expected, SignaturePlacement.Find(documents[i], expected).Count);
+        }
+    }
+
     [Fact]
     public async Task GenerateContractPdfAsync_OpenEndedLease_OmitsSentinelAndPrintsIndeterminateLabels()
     {
@@ -280,9 +318,7 @@ public class ContractGenerationServiceTests
                         "Titular de teste " + i, i.ToString("D9"), i == 1 ? null : "Braga", i == 1)).ToList()
                 });
             var bytes = await File.ReadAllBytesAsync(file);
-            using var document = new iText.Kernel.Pdf.PdfDocument(new iText.Kernel.Pdf.PdfReader(new MemoryStream(bytes)));
-            var text = Regex.Replace(string.Join(" ", Enumerable.Range(1, document.GetNumberOfPages())
-                .Select(i => iText.Kernel.Pdf.Canvas.Parser.PdfTextExtractor.GetTextFromPage(document.GetPage(i)))), @"\s+", " ");
+            var text = ExtractText(bytes);
             if (Environment.GetEnvironmentVariable("WK_RENDER_TEST") is string render)
                 File.WriteAllBytes(Path.Combine(render, "lease-extra-owners.pdf"), bytes);
             Assert.Contains("assentimento escrito", text);

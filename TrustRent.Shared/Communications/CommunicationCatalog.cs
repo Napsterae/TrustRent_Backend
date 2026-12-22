@@ -58,6 +58,12 @@ public static class CommunicationEmailTemplateKeys
     public const string LeaseRentIncreaseNotice = "leases.rent_increase_notice";
     public const string LeaseRentIncreaseContestation = "leases.rent_increase_contestation";
     public const string LegalDocumentUpdated = "legal.document_updated";
+    public const string PartnerRequest = "partners.request";
+    public const string PartnerVisit = "partners.visit";
+    public const string PartnerScheduled = "partners.scheduled";
+    public const string PartnerUpdate = "partners.update";
+    public const string LegalRequest = "partners.legal_request";
+    public const string LegalUpdate = "partners.legal_update";
     public const string DocumentSigningCode = "leases.document_signing_code";
 
     public static readonly IReadOnlyList<string> All =
@@ -84,6 +90,12 @@ public static class CommunicationEmailTemplateKeys
         LeaseRentIncreaseNotice,
         LeaseRentIncreaseContestation,
         LegalDocumentUpdated,
+        PartnerRequest,
+        PartnerVisit,
+        PartnerScheduled,
+        PartnerUpdate,
+        LegalRequest,
+        LegalUpdate,
         DocumentSigningCode
     ];
 }
@@ -148,12 +160,30 @@ public static class CommunicationCatalog
         new("DocumentTypeLabel", "Tipo do documento", "Tipo legível do documento legal.", "legal", false, null, "Política de privacidade", [CommunicationEmailTemplateKeys.LegalDocumentUpdated]),
         new("DocumentVersion", "Versão do documento", "Versão publicada do documento legal.", "legal", false, null, "1.0.1", [CommunicationEmailTemplateKeys.LegalDocumentUpdated]),
         new("DocumentUrl", "URL do documento", "Link público para a versão publicada.", "legal", false, null, "https://app.wekaza.pt/politica-de-privacidade?version=1.0.1", [CommunicationEmailTemplateKeys.LegalDocumentUpdated]),
+        new("PartnerUrl", "Ligação para o pedido", "Acesso autenticado ao pedido.", "Parceiros", false, null, "https://wekaza.pt/parceiros", [CommunicationEmailTemplateKeys.PartnerRequest, CommunicationEmailTemplateKeys.PartnerVisit, CommunicationEmailTemplateKeys.PartnerScheduled, CommunicationEmailTemplateKeys.PartnerUpdate, CommunicationEmailTemplateKeys.LegalRequest, CommunicationEmailTemplateKeys.LegalUpdate]),
+        new("PartnerMessage", "Mensagem do pedido", "Resumo sem dados pessoais.", "Parceiros", false, null, "Há uma atualização.", [CommunicationEmailTemplateKeys.PartnerRequest, CommunicationEmailTemplateKeys.PartnerVisit, CommunicationEmailTemplateKeys.PartnerScheduled, CommunicationEmailTemplateKeys.PartnerUpdate, CommunicationEmailTemplateKeys.LegalRequest, CommunicationEmailTemplateKeys.LegalUpdate]),
         new("SigningCode", "Código de assinatura", "O código de 6 dígitos para confirmar a assinatura do documento.", "Contratos", false, null, "482915", [CommunicationEmailTemplateKeys.DocumentSigningCode]),
         new("SigningCodeExpiresMinutes", "Minutos de validade do código", "Tempo até o código de assinatura expirar.", "Contratos", false, null, "10", [CommunicationEmailTemplateKeys.DocumentSigningCode])
     ];
 
+    private static EmailTemplateSeedDefinition PartnerTemplate(string key, string title) =>
+        new(key, title, "Parceiros", "Aviso individual com ligação para o pedido autenticado.", "1.0.0", title,
+            $"{title} · {Token("AppName")}",
+            $"""
+            <h2 style="font-size:22px;color:#14333b">{title}</h2>
+            <p style="font-size:16px;line-height:1.6">{Token("PartnerMessage")}</p>
+            <p><a style="display:inline-block;background:#096b62;color:white;border-radius:10px;padding:14px 22px;text-decoration:none" href="{Token("PartnerUrl")}">Abrir na WeKaza</a></p>
+            <p>Entra com o email desta conta para consultar os detalhes.</p>
+            """, $"{Token("PartnerMessage")} {Token("PartnerUrl")}", ["AppName", "PartnerUrl", "PartnerMessage"]);
+
     public static readonly IReadOnlyList<EmailTemplateSeedDefinition> EmailTemplates =
     [
+        PartnerTemplate(CommunicationEmailTemplateKeys.PartnerRequest, "Novo pedido de orçamento"),
+        PartnerTemplate(CommunicationEmailTemplateKeys.PartnerVisit, "Proposta de horário"),
+        PartnerTemplate(CommunicationEmailTemplateKeys.PartnerScheduled, "Intervenção confirmada"),
+        PartnerTemplate(CommunicationEmailTemplateKeys.PartnerUpdate, "Atualização do pedido"),
+        PartnerTemplate(CommunicationEmailTemplateKeys.LegalRequest, "Novo pedido privado"),
+        PartnerTemplate(CommunicationEmailTemplateKeys.LegalUpdate, "Atualização do pedido privado"),
         new(
             CommunicationEmailTemplateKeys.AuthLoginCode,
             "Código de login",

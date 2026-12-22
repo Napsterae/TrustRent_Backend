@@ -58,8 +58,8 @@ public class TicketRepository : ITicketRepository
 
     public async Task UpdateAsync(Ticket ticket)
     {
+        await _context.CloseRepairBidsAsync(ticket);
         _context.Tickets.Update(ticket);
-        await Task.CompletedTask;
     }
 
     public async Task AddCommentAsync(TicketComment comment)

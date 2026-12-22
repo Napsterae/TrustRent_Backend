@@ -165,6 +165,9 @@ public class TicketService : ITicketService
         if (!isLandlord && !isTenant)
             throw new UnauthorizedAccessException("Apenas o senhorio ou inquilino podem atualizar o status do ticket.");
 
+        if (ticket.AwardedInvitationId.HasValue)
+            throw new InvalidOperationException("Usa as ações da intervenção para atualizar este pedido.");
+
         // Parse new status
         var newStatus = Enum.TryParse<TicketStatus>(dto.Status, true, out var parsedStatus)
             ? parsedStatus

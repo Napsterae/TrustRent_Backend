@@ -10,6 +10,7 @@ public static class TicketMappers
         return new TicketDto
         {
             Id = ticket.Id,
+            HasRepairPartner = ticket.AwardedInvitationId.HasValue,
             LeaseId = ticket.LeaseId,
             TenantId = ticket.TenantId,
             LandlordId = ticket.LandlordId,

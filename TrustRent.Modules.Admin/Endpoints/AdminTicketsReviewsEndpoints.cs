@@ -38,7 +38,7 @@ public static class AdminTicketsReviewsEndpoints
             var total = await q.CountAsync();
             var items = await q.OrderByDescending(t => t.CreatedAt)
                 .Skip((page - 1) * pageSize).Take(pageSize)
-                .Select(t => new { t.Id, t.LeaseId, t.TenantId, t.LandlordId, t.Title, t.Priority, t.Status, t.CreatedAt, t.ResolvedAt })
+                .Select(t => new { t.Id, t.LeaseId, t.TenantId, t.LandlordId, t.Title, t.Priority, t.Status, t.CreatedAt, t.ResolvedAt, hasRepairPartner = t.AwardedInvitationId.HasValue })
                 .ToListAsync();
             return Results.Ok(new { items, page, pageSize, totalCount = total });
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.TicketsMaintenanceRead));
@@ -49,11 +49,15 @@ public static class AdminTicketsReviewsEndpoints
                 return Results.BadRequest(new { error = "Status inválido." });
             var t = await db.Tickets.FirstOrDefaultAsync(x => x.Id == id);
             if (t is null) return Results.NotFound();
+            if (t.AwardedInvitationId.HasValue)
+                return Results.Conflict(new { error = "O pedido tem uma intervenção adjudicada." });
             var before = JsonSerializer.Serialize(new { t.Status });
             t.Status = s;
             if (s == TicketStatus.Resolved || s == TicketStatus.Closed) t.ResolvedAt = DateTime.UtcNow;
             t.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync();
+            await db.CloseRepairBidsAsync(t);
+            try { await db.SaveChangesAsync(); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new { error = "O pedido mudou. Atualiza antes de continuar." }); }
             await audit.WriteAsync(GetAdminId(ctx), "ticket.maintenance.update_status", "Ticket", id.ToString(), before, JsonSerializer.Serialize(new { t.Status }), null, ctx);
             return Results.NoContent();
         }).RequireAuthorization(AdminAuthorizationExtensions.PolicyName(PermissionCodes.TicketsMaintenanceIntervene));

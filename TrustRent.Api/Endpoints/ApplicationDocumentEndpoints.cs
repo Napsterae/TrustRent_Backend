@@ -77,7 +77,7 @@ public static class ApplicationDocumentEndpoints
     private static Guid Actor(HttpContext ctx) => Guid.Parse(ctx.User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
     // Keep an untrusted upload in bounded memory until the private scanner accepts it.
-    private static async Task<byte[]> ParsePdfAsync(HttpRequest request, int limit, CancellationToken ct)
+    internal static async Task<byte[]> ParsePdfAsync(HttpRequest request, int limit, CancellationToken ct)
     {
         const string message = "Envia apenas um ficheiro PDF dentro do limite indicado.";
         if (!MediaTypeHeaderValue.TryParse(request.ContentType, out var type) ||

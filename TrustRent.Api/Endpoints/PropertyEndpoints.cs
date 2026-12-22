@@ -22,6 +22,11 @@ namespace TrustRent.Api.Endpoints;
 
 public static class PropertyEndpoints
 {
+    private static double Coordinate(string? value) =>
+        double.TryParse(value?.Replace(',', '.'), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var coordinate) && double.IsFinite(coordinate)
+            ? coordinate : 0;
+
     private static List<FileDto> ListingPhotos(IFormCollection form)
     {
         var photos = form.Files.GetFiles("images");
@@ -105,8 +110,8 @@ public static class PropertyEndpoints
                     Area = decimal.TryParse(form["area"], out var a) ? a : 0,
                     Rooms = int.TryParse(form["rooms"], out var r) ? r : 0,
                     Bathrooms = int.TryParse(form["bathrooms"], out var b) ? b : 0,
-                    Latitude = double.TryParse(form["latitude"], out var lat) ? lat : 0,
-                    Longitude = double.TryParse(form["longitude"], out var lon) ? lon : 0,
+                    Latitude = Coordinate(form["latitude"]),
+                    Longitude = Coordinate(form["longitude"]),
 
                     // Conversões de booleanos (o React envia como strings "true" ou "false")
                     HasElevator = form["hasElevator"] == "true",
@@ -360,8 +365,8 @@ public static class PropertyEndpoints
                     Area = decimal.TryParse(form["area"], out var a) ? a : 0,
                     Rooms = int.TryParse(form["rooms"], out var r) ? r : 0,
                     Bathrooms = int.TryParse(form["bathrooms"], out var b) ? b : 0,
-                    Latitude = double.TryParse(form["latitude"], out var lat) ? lat : 0,
-                    Longitude = double.TryParse(form["longitude"], out var lon) ? lon : 0,
+                    Latitude = Coordinate(form["latitude"]),
+                    Longitude = Coordinate(form["longitude"]),
                     HasElevator = form["hasElevator"] == "true",
                     HasAirConditioning = form["hasAirConditioning"] == "true",
                     HasGarage = form["hasGarage"] == "true",

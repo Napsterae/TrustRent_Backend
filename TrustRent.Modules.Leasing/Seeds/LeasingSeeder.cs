@@ -112,7 +112,7 @@ public static class LeasingSeeder
             TenantSignatureCertSubject = "CN=Ana Ferreira",
             LandlordSignatureVerified = true,
             TenantSignatureVerified = true,
-            ContractFileHash = "seed-hash-contract-lease1",
+            ContractFileHash = ContractEvidence.Hash(await File.ReadAllBytesAsync(lease1ContractPath)),
             LandlordSignedFileHash = "seed-hash-landlord-lease1",
             RequiredSignaturesCount = 2,
             Status = LeaseStatus.Active,
@@ -196,7 +196,7 @@ public static class LeasingSeeder
             GasPaidBy = "Inquilino",
             ContractFilePath = lease3ContractPath,
             ContractGeneratedAt = DateTime.UtcNow.AddDays(-4),
-            ContractFileHash = "seed-hash-contract-lease3",
+            ContractFileHash = ContractEvidence.Hash(await File.ReadAllBytesAsync(lease3ContractPath)),
             RequiredSignaturesCount = 2,
             Status = LeaseStatus.PendingLandlordSignature,
             CreatedAt = DateTime.UtcNow.AddDays(-5)
