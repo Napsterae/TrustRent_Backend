@@ -19,7 +19,9 @@ using TrustRent.Modules.Admin.Contracts;
 using TrustRent.Modules.Admin.Contracts.Database;
 using TrustRent.Modules.Admin.Contracts.Interfaces;
 using TrustRent.Modules.Admin.Endpoints;
+using TrustRent.Modules.Catalog.Contracts.Database;
 using TrustRent.Modules.Catalog.Contracts.DTOs;
+using TrustRent.Modules.Identity.Contracts.Database;
 using TrustRent.Modules.Catalog.Contracts.Interfaces;
 using TrustRent.Modules.Communications.Contracts.Database;
 using TrustRent.Modules.Communications.Endpoints;
@@ -43,6 +45,9 @@ public class PlatformTermsEndpointsTests
         services.AddDbContext<CommunicationsDbContext>(o => o.UseInMemoryDatabase("comms-" + id));
         services.AddDbContext<AdminDbContext>(o => o.UseInMemoryDatabase("admin-" + id));
         services.AddDbContext<LeasingDbContext>(o => o.UseInMemoryDatabase("leases-" + id));
+        services.AddDbContext<CatalogDbContext>(o => o.UseInMemoryDatabase("catalog-" + id));
+        services.AddDbContext<IdentityDbContext>(o => o.UseInMemoryDatabase("identity-" + id));
+        services.AddScoped<ListingDiscovery>();
         services.AddScoped<PlatformTermsService>();
         services.AddScoped<ICommunicationContentService, CommunicationContentService>();
         services.AddSingleton(Mock.Of<IApplicationStatusValidator>());
@@ -83,6 +88,33 @@ public class PlatformTermsEndpointsTests
         app.MapApplicationEndpoints();
         await app.StartAsync();
         return app;
+    }
+
+    [Fact]
+    public async Task OwnerPortfolioUsesCatalogVisibilityAndReturnsPrivateReviewCounts()
+    {
+        await using var app = await StartAsync();
+        var property = new TrustRent.Modules.Catalog.Models.Property
+        {
+            Id = Guid.NewGuid(), LandlordId = Guid.NewGuid(), IsPublic = true, ModerationStatus = "rejected"
+        };
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
+        db.Properties.Add(property);
+        db.Applications.Add(new TrustRent.Modules.Catalog.Models.Application { PropertyId = property.Id });
+        await db.SaveChangesAsync();
+        Mock.Get(app.Services.GetRequiredService<IPropertyService>())
+            .Setup(x => x.GetPropertiesByLandlordAsync(property.LandlordId))
+            .ReturnsAsync(new[] { new PropertySummaryDto(property.Id, "Casa", "", "", "", true, false, "") });
+        var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("TestAccount", property.LandlordId.ToString());
+        var response = await client.GetAsync("/api/properties/my-properties");
+        response.EnsureSuccessStatusCode();
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.True(response.Headers.CacheControl?.Private);
+        var row = (await response.Content.ReadFromJsonAsync<JsonElement>())[0];
+        Assert.False(row.GetProperty("visibleInCatalog").GetBoolean());
+        Assert.Equal(1, row.GetProperty("applicationsToReview").GetInt32());
     }
 
     [Theory]
