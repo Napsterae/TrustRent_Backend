@@ -279,6 +279,13 @@ builder.Services.AddScoped<TrustRent.Api.Services.ListingDrafts>();
 builder.Services.AddScoped<TrustRent.Api.Services.ListingDiscovery>();
 builder.Services.AddScoped<TrustRent.Api.Services.SavedSearches>();
 builder.Services.AddScoped<TrustRent.Api.Services.SearchDigests>();
+builder.Services.AddHttpClient("repair-photos", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(15);
+    client.MaxResponseContentBufferSize = 10 * 1024 * 1024;
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddScoped<RepairPartners>();
+builder.Services.AddScoped<RepairMail>();
 var documentProvider = builder.Configuration["Storage:Provider"] ?? "Local";
 if (documentProvider == "S3")
 {
@@ -899,6 +906,7 @@ app.MapCoTenantInviteEndpoints();
 app.MapGuarantorEndpoints();
 app.MapLeaseEndpoints();
 app.MapTicketEndpoints();
+app.MapRepairEndpoints();
 app.MapStripeEndpoints();
 app.MapReviewEndpoints();
 app.MapCommunicationsEndpoints();

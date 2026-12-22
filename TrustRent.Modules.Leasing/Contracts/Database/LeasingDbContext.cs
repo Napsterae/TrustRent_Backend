@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using TrustRent.Modules.Leasing.Models;
 using TrustRent.Modules.Leasing.Storage;
+using TrustRent.Shared.Security;
 
 namespace TrustRent.Modules.Leasing.Contracts.Database;
 
@@ -12,6 +13,12 @@ public class LeasingDbContext : DbContext
     public DbSet<DocumentReceipt> DocumentReceipts => Set<DocumentReceipt>();
     public DbSet<DocumentRecord> Documents => Set<DocumentRecord>();
     public DbSet<Ticket> Tickets { get; set; }
+    public DbSet<LegalRequest> LegalRequests => Set<LegalRequest>();
+    public DbSet<LegalAccess> LegalAccesses => Set<LegalAccess>();
+    public DbSet<RepairPartner> RepairPartners => Set<RepairPartner>();
+    public DbSet<RepairInvitation> RepairInvitations => Set<RepairInvitation>();
+    public DbSet<RepairEvent> RepairEvents => Set<RepairEvent>();
+    public DbSet<RepairPdf> RepairPdfs => Set<RepairPdf>();
     public DbSet<TicketComment> TicketComments { get; set; }
     public DbSet<TicketAttachment> TicketAttachments { get; set; }
     public DbSet<Payment> Payments { get; set; }
@@ -35,9 +42,59 @@ public class LeasingDbContext : DbContext
     public DbSet<LeaseSignature> LeaseSignatures { get; set; }
     public DbSet<LeaseTermAcceptance> LeaseTermAcceptances { get; set; }
 
+    // Closing a ticket outside the partner workflow permanently ends outstanding access.
+    public async Task CloseRepairBidsAsync(Ticket ticket)
+    {
+        if (ticket.RepairVersion == null || ticket.AwardedInvitationId != null ||
+            ticket.Status is not (TicketStatus.Resolved or TicketStatus.Closed)) return;
+        var bids = await RepairInvitations.Where(j => j.TicketId == ticket.Id &&
+            (j.Stage == RepairStage.Suggested || j.Stage == RepairStage.Invited || j.Stage == RepairStage.Quoted))
+            .ToListAsync();
+        foreach (var bid in bids)
+        {
+            bid.Stage = RepairStage.NotSelected;
+            bid.UpdatedAt = DateTime.UtcNow;
+        }
+        if (bids.Count > 0) ticket.RepairVersion = Guid.NewGuid();
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("leasing");
+        modelBuilder.Entity<LegalRequest>(b =>
+        {
+            b.HasOne<Lease>().WithMany().HasForeignKey(x => x.LeaseId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<RepairPartner>().WithMany().HasForeignKey(x => x.LawyerId).OnDelete(DeleteBehavior.Restrict);
+            b.Property(x => x.Status).HasConversion<string>();
+            b.Property(x => x.Brief).HasConversion(v => EncryptionHelperV2.Encrypt(v), v => EncryptionHelperV2.Decrypt(v)!);
+            b.HasIndex(x => new { x.LeaseId, x.LawyerId }).IsUnique().HasFilter("\"ClosedAt\" IS NULL");
+        });
+        modelBuilder.Entity<LegalAccess>().HasOne<LegalRequest>().WithMany().HasForeignKey(x => x.RequestId);
+        modelBuilder.Entity<RepairPartner>(b =>
+        {
+            b.Property(p => p.Status).HasConversion<string>();
+            b.Property(p => p.TaxNumber).HasConversion(v => EncryptionHelperV2.Encrypt(v), v => EncryptionHelperV2.Decrypt(v)!);
+            b.HasIndex(p => p.Status);
+            b.HasIndex(p => p.Revision).IsUnique().HasFilter("\"ListedAt\" IS NOT NULL");
+        });
+        modelBuilder.Entity<RepairInvitation>(b =>
+        {
+            b.Property(i => i.Stage).HasConversion<string>();
+            b.HasOne<Ticket>().WithMany().HasForeignKey(i => i.TicketId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<RepairPartner>().WithMany().HasForeignKey(i => i.PartnerId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(i => new { i.TicketId, i.PartnerId }).IsUnique();
+            b.HasIndex(i => i.TicketId).IsUnique().HasFilter("\"AwardedAt\" IS NOT NULL");
+            b.HasMany(i => i.Files).WithOne().HasForeignKey(f => f.InvitationId);
+        });
+        modelBuilder.Entity<RepairEvent>().HasOne<RepairInvitation>().WithMany().HasForeignKey(e => e.InvitationId);
+        modelBuilder.Entity<RepairFile>(b =>
+        {
+            b.Property(f => f.Total).HasPrecision(12, 2);
+            b.Property(f => f.Kind).HasConversion<string>();
+            b.HasOne<RepairPdf>().WithOne().HasForeignKey<RepairPdf>(p => p.Id);
+        });
+        modelBuilder.Entity<RepairPdf>().Property(p => p.Content)
+            .HasConversion(v => EncryptionHelperV2.Encrypt(v), v => EncryptionHelperV2.Decrypt(v)!);
         modelBuilder.Entity<MutualExit>(b =>
         {
             b.HasIndex(x => x.EnvelopeId).IsUnique();
@@ -116,6 +173,8 @@ public class LeasingDbContext : DbContext
         modelBuilder.Entity<Ticket>(builder =>
         {
             builder.HasKey(t => t.Id);
+            builder.Property(t => t.RepairVersion).IsConcurrencyToken();
+            builder.Property(t => t.Status).IsConcurrencyToken();
 
             builder.Property(t => t.Title)
                    .IsRequired()

@@ -3,6 +3,8 @@ namespace TrustRent.Modules.Leasing.Contracts.DTOs;
 public class TicketDto
 {
     public Guid Id { get; set; }
+    public string? RepairUrl { get; set; }
+    public bool HasRepairPartner { get; set; }
     public Guid LeaseId { get; set; }
     public Guid TenantId { get; set; }
     public Guid LandlordId { get; set; }
