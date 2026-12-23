@@ -175,6 +175,7 @@ public class PropertyRepository : IPropertyRepository
                 .Select(p => new { Property = p, Rank = p.SearchVector!.Rank(EF.Functions.WebSearchToTsQuery(ftsLanguage, query.SearchTerm!)) })
                 .OrderByDescending(x => x.Rank)
                 .ThenByDescending(x => x.Property.CreatedAt)
+                .ThenBy(x => x.Property.Id)
                 .Select(x => x.Property);
 
             var items = await orderedQuery
@@ -192,7 +193,7 @@ public class PropertyRepository : IPropertyRepository
             _ => q.OrderByDescending(p => p.CreatedAt)
         };
 
-        var results = await sortedQuery.Skip((page - 1) * pageSize)
+        var results = await sortedQuery.ThenBy(p => p.Id).Skip((page - 1) * pageSize)
                                        .Take(pageSize)
                                        .ToListAsync();
 

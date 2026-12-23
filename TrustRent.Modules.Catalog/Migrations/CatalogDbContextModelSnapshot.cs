@@ -959,6 +959,9 @@ namespace TrustRent.Modules.Catalog.Migrations
                     b.Property<decimal>("Price")
                         .HasColumnType("numeric");
 
+                    b.Property<string>("PriceHistoryJson")
+                        .HasColumnType("text");
+
                     b.Property<string>("PropertyFraction")
                         .HasMaxLength(10)
                         .HasColumnType("character varying(10)");

@@ -3,8 +3,18 @@ using TrustRent.Shared.Models;
 
 namespace TrustRent.Modules.Catalog.Models;
 
+public record PublicPrice(DateTime ChangedAt, decimal Price);
+
 public class Property
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? PriceHistoryJson { get; set; }
+
+    public IReadOnlyList<PublicPrice> PublicPrices() =>
+        CanShowPublicDetail() && PublishedInCycleAt.HasValue && PriceHistoryJson != null
+            ? System.Text.Json.JsonSerializer.Deserialize<PublicPrice[]>(PriceHistoryJson)!
+                .Where(x => x.ChangedAt >= PublishedInCycleAt && (!ListingCycleStartedAt.HasValue || x.ChangedAt >= ListingCycleStartedAt)).ToList()
+            : [];
     public DateTime? ListingCycleStartedAt { get; set; }
     public DateTime? PublishedInCycleAt { get; set; }
 

@@ -38,6 +38,26 @@ public sealed partial class DiscoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task PriceHistoryOmitsPrivateChangesAndResetsForNewListings()
+    {
+        property.Price = 920;
+        await db.SaveChangesAsync();
+        Assert.Equal(920m, Assert.Single(property.PublicPrices()).Price);
+        property.IsPublic = false;
+        property.Price = 700;
+        await db.SaveChangesAsync();
+        Assert.Empty(property.PublicPrices());
+        property.IsPublic = true;
+        property.Price = 890;
+        await db.SaveChangesAsync();
+        Assert.Equal(new decimal[] { 920, 890 }, property.PublicPrices().Select(p => p.Price));
+        property.PublishedInCycleAt = null;
+        property.Price = 950;
+        await db.SaveChangesAsync();
+        Assert.Equal(950m, Assert.Single(property.PublicPrices()).Price);
+    }
+
+    [Fact]
     public async Task IsolatedIdempotentAndUnavailable()
     {
         Assert.True(await service.SaveAsync(member, property.Id, policy, default));
