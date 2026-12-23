@@ -260,6 +260,84 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("DepositSettlements", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.FinanceEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AcceptedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("AcceptedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
+
+                    b.Property<Guid>("AuthorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ClosedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("HasProof")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("OccurredOn")
+                        .HasColumnType("date");
+
+                    b.Property<Guid?>("PayerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("RentPeriod")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AuthorId", "OccurredOn");
+
+                    b.HasIndex("LeaseId", "PayerId", "RentPeriod")
+                        .IsUnique()
+                        .HasFilter("\"RentPeriod\" IS NOT NULL AND \"ClosedAt\" IS NULL");
+
+                    b.ToTable("FinanceEntry", "leasing");
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.FinanceEvidence", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("FinanceEvidence", "leasing");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.Lease", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1018,6 +1096,20 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("LegalAccesses", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LegalAttachment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("LegalAttachments", "leasing");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LegalCommunicationLog", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1113,10 +1205,52 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.ToTable("LegalCommunicationLogs", "leasing");
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LegalEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ConsultationAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("FeeCents")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("FromLawyer")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("ProposalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequestId", "CreatedAt");
+
+                    b.ToTable("LegalEntries", "leasing");
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LegalRequest", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AgreedFeeId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("Brief")
@@ -1126,11 +1260,17 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<DateTime?>("ClosedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("ConsultationAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Historical")
+                        .HasColumnType("boolean");
 
                     b.Property<bool>("IncludeContract")
                         .HasColumnType("boolean");
@@ -1143,6 +1283,15 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<Guid>("LeaseId")
                         .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PendingConsultationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PendingFeeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Progress")
+                        .HasColumnType("text");
 
                     b.Property<Guid>("RequesterId")
                         .HasColumnType("uuid");
@@ -1474,6 +1623,10 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<decimal?>("ProcessorCost")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
                     b.Property<DateTime?>("ProviderConfirmedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1487,6 +1640,10 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<DateOnly?>("RentDueOn")
                         .HasColumnType("date");
+
+                    b.Property<decimal>("RepairOffset")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
 
                     b.Property<bool>("RequiresReconciliation")
                         .HasColumnType("boolean");
@@ -1667,6 +1824,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid>("InvitationId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Note")
+                        .HasColumnType("text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("InvitationId");
@@ -1718,6 +1878,9 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("ConfirmedBy")
                         .HasColumnType("uuid");
 
@@ -1726,6 +1889,21 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<Guid?>("InvoiceId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("Issue")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("IssueOpenedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("IssueOpenedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("LandlordRating")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MissedVisits")
+                        .HasColumnType("integer");
 
                     b.Property<Guid>("PartnerId")
                         .HasColumnType("uuid");
@@ -1746,6 +1924,13 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid?>("QuoteId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTime?>("RemindedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("RentCredit")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)");
+
                     b.Property<DateTime?>("ScheduledAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -1755,6 +1940,12 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<string>("Stage")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<bool>("TenantPays")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("TenantRating")
+                        .HasColumnType("integer");
 
                     b.Property<Guid>("TicketId")
                         .HasColumnType("uuid");
@@ -1769,13 +1960,18 @@ namespace TrustRent.Modules.Leasing.Migrations
                     b.Property<Guid?>("VisitRevision")
                         .HasColumnType("uuid");
 
+                    b.Property<DateOnly?>("WarrantyUntil")
+                        .HasColumnType("date");
+
                     b.HasKey("Id");
 
                     b.HasIndex("PartnerId");
 
                     b.HasIndex("TicketId")
                         .IsUnique()
-                        .HasFilter("\"AwardedAt\" IS NOT NULL");
+                        .HasFilter("\"AwardedAt\" IS NOT NULL AND \"CancelledAt\" IS NULL");
+
+                    b.HasIndex("Stage", "UpdatedAt");
 
                     b.HasIndex("TicketId", "PartnerId")
                         .IsUnique();
@@ -1805,6 +2001,9 @@ namespace TrustRent.Modules.Leasing.Migrations
 
                     b.Property<double>("Latitude")
                         .HasColumnType("double precision");
+
+                    b.Property<bool>("LegalIntakePaused")
+                        .HasColumnType("boolean");
 
                     b.Property<DateTime?>("ListedAt")
                         .HasColumnType("timestamp with time zone");
@@ -2474,6 +2673,24 @@ namespace TrustRent.Modules.Leasing.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.FinanceEntry", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
+                        .WithMany()
+                        .HasForeignKey("LeaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.FinanceEvidence", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.FinanceEntry", null)
+                        .WithOne()
+                        .HasForeignKey("TrustRent.Modules.Leasing.Models.FinanceEvidence", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LeaseDispute", b =>
                 {
                     b.HasOne("TrustRent.Modules.Leasing.Models.Lease", null)
@@ -2517,6 +2734,24 @@ namespace TrustRent.Modules.Leasing.Migrations
                 });
 
             modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LegalAccess", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.LegalRequest", null)
+                        .WithMany()
+                        .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LegalAttachment", b =>
+                {
+                    b.HasOne("TrustRent.Modules.Leasing.Models.LegalEntry", null)
+                        .WithOne()
+                        .HasForeignKey("TrustRent.Modules.Leasing.Models.LegalAttachment", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("TrustRent.Modules.Leasing.Models.LegalEntry", b =>
                 {
                     b.HasOne("TrustRent.Modules.Leasing.Models.LegalRequest", null)
                         .WithMany()

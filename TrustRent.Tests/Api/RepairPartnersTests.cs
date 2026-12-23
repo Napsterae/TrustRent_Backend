@@ -24,7 +24,7 @@ using static TrustRent.Modules.Leasing.Models.RepairStage;
 
 namespace TrustRent.Tests.Api;
 
-public sealed class RepairPartnersTests : IDisposable
+public sealed partial class RepairPartnersTests : IDisposable
 {
     private static DbContextOptions<T> Options<T>() where T : DbContext =>
         new DbContextOptionsBuilder<T>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
@@ -156,7 +156,7 @@ public sealed class RepairPartnersTests : IDisposable
         await Upload(first, owner, RepairFileKind.Proof, 120, first.InvoiceId);
         await Decide(first, a, "received", first.ProofId);
         Assert.Equal(TicketStatus.Closed, ticket.Status);
-        Assert.Empty(db.Payments);
+        Assert.False(await db.Payments.AnyAsync(p => p.LeaseId == ticket.LeaseId));
         Assert.Equal(new byte[] { 1, 2, 3 }, await service.DownloadAsync(first.Id, first.InvoiceId!.Value, owner, default));
     }
 

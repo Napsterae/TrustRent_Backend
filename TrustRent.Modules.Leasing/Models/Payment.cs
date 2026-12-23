@@ -17,6 +17,8 @@ public class Payment
     // Provider totals are snapshots of the original charge, never additional receipts.
     public string? StripeDestination { get; set; }
     public decimal RefundedAmount { get; set; }
+    // The processor cost is unknown until Stripe provides the charge's balance transaction.
+    public decimal? ProcessorCost { get; set; }
     public decimal FeeRefunded { get; set; }
     public decimal TransferReversed { get; set; }
     public string? DisputeStatus { get; set; }
@@ -37,6 +39,8 @@ public class Payment
     public decimal? AmountReceived { get; set; }
 
     // Valores (em euros)
+    // Verified repair costs offset against this share, excluded from Stripe cash totals.
+    public decimal RepairOffset { get; set; }
     public decimal Amount { get; set; }          // Total cobrado ao inquilino
     public decimal ActivationDiscount { get; set; }
     public decimal PlatformFee { get; set; }     // Taxa da plataforma

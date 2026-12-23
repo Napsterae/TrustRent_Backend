@@ -41,6 +41,7 @@ public static class ExitSettlement
             var due = RentSchedule.BillingPeriod(row) == month
                 ? RentSchedule.GetExpectedPayers(lease, quote.FinalRent).SingleOrDefault(x => x.TenantId == row.TenantId).Amount
                 : 0m;
+            due -= row.RepairOffset;
             if (row.RentAmount > due) result.Add(new(row.Id, row.TenantId, row.RentAmount - due, false));
         }
         return result.ToArray();

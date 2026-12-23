@@ -67,11 +67,13 @@ public static class MutualExitBilling
         foreach (var group in monthly)
         {
             if (group.Key < month) continue;
+            // A future offset cannot be refunded as cash by reversing a Stripe charge.
+            if (group.Key > month && group.Any(p => p.RepairOffset > 0)) throw new InvalidOperationException(review);
             if (group.Select(p => p.TenantId).Distinct().Count() != group.Count() ||
-                group.Sum(p => p.RentAmount) > lease.MonthlyRent ||
+                group.Sum(p => p.RentAmount + p.RepairOffset) > lease.MonthlyRent ||
                 !RentSchedule.IsBillable(lease, group.Key.ToDateTime(TimeOnly.MinValue)))
                 throw new InvalidOperationException(review);
-            if (group.Key == month) paid += group.Sum(p => p.RentAmount);
+            if (group.Key == month) paid += group.Sum(p => p.RentAmount + p.RepairOffset);
             else later += group.Sum(p => p.RentAmount);
         }
         if (rent <= 0 || paid > rent || rule.MutualExitMode != "AgreedAmount" && agreedRent.HasValue)
@@ -93,7 +95,9 @@ public static class MutualExitBilling
         if (finalCharges.Length > 0)
         {
             var shares = RentSchedule.GetExpectedPayers(lease, due);
-            excess = finalCharges.Sum(p => Math.Max(0, p.RentAmount -
+            if (finalCharges.Any(p => p.RepairOffset > shares.SingleOrDefault(x => x.TenantId == p.TenantId).Amount))
+                throw new InvalidOperationException(review);
+            excess = finalCharges.Sum(p => Math.Max(0, p.RentAmount + p.RepairOffset -
                 shares.SingleOrDefault(x => x.TenantId == p.TenantId).Amount));
         }
 

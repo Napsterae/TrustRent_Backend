@@ -76,7 +76,7 @@ public static partial class LeaseEndpoints
             Latest = DateOnly.FromDateTime(lease.EndDate).AddDays(-1), lease.MonthlyRent, Quote = quote,
             History = payments.Where(p => p.Status != PaymentStatus.Failed).Select(p => new
             {
-                p.RentDueOn, p.RentAmount, p.AdvanceRentAmount, p.FirstAdvanceMonth, p.AdvanceMonths,
+                p.RentDueOn, p.RentAmount, p.RepairOffset, p.AdvanceRentAmount, p.FirstAdvanceMonth, p.AdvanceMonths,
                 Confirmed = p.Status == PaymentStatus.Succeeded && !p.RequiresReconciliation
             })
         });

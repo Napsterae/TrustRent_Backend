@@ -608,7 +608,10 @@ public partial class StripePaymentService : IStripePaymentService
                 _logger.LogWarning("Found orphaned Stripe PaymentIntent {PiId} for lease {LeaseId} period {Period} — reconciling",
                     stripePi.Id, leaseId, billingPeriod.ToString("yyyy-MM"));
 
-                if (stripePi.Currency != "eur" || stripePi.Amount != share.Amount * 100 ||
+                var offsetText = stripePi.Metadata?.GetValueOrDefault("repair_offset_cents") ?? "0";
+                if (!long.TryParse(offsetText, NumberStyles.None, CultureInfo.InvariantCulture, out var offsetCents) ||
+                    stripePi.Currency != "eur" || stripePi.Amount <= 0 ||
+                    (decimal)stripePi.Amount + offsetCents != share.Amount * 100 ||
                     (stripePi.Status == "succeeded" && stripePi.AmountReceived != stripePi.Amount) ||
                     stripePi.Metadata?.GetValueOrDefault("trustrent_lease_id") != leaseId.ToString() ||
                     stripePi.Metadata?.GetValueOrDefault("trustrent_tenant_id") != tenantId.ToString() ||
@@ -618,6 +621,8 @@ public partial class StripePaymentService : IStripePaymentService
                 var known = await _db.Payments.SingleOrDefaultAsync(p => p.StripePaymentIntentId == stripePi.Id);
                 if (known != null)
                 {
+                    if (known.RepairOffset != offsetCents / 100m)
+                        throw new InvalidOperationException("Confirma a dedução de reparação da cobrança original.");
                     ValidateIntent(known, stripePi);
                     if (stripePi.Status == "succeeded")
                     {
@@ -634,6 +639,14 @@ public partial class StripePaymentService : IStripePaymentService
                     (!Guid.TryParse(reservationId, out originalId) || originalId == Guid.Empty ||
                      await _db.Payments.AnyAsync(p => p.Id == originalId)))
                     throw new InvalidOperationException("Verifica a reserva original antes de reconciliar a cobrança.");
+                var recoveredOffset = offsetCents / 100m;
+                if (recoveredOffset > 0)
+                {
+                    if (stripePi.ApplicationFeeAmount > stripePi.Amount ||
+                        await RepairCredit.ForCollectionAsync(_db, leaseId, tenantId, recoveredOffset) != recoveredOffset)
+                        throw new InvalidOperationException("O crédito de reparação exige reconciliação.");
+                    lease.BillingVersion = Guid.NewGuid();
+                }
                 var reconciledPayment = new Payment
                 {
                     Id = originalId,
@@ -648,7 +661,8 @@ public partial class StripePaymentService : IStripePaymentService
                         ? Math.Clamp(cents / 100m, 0m, ServicePricing.StandardFee) : 0m,
                     PlatformFee = stripePi.ApplicationFeeAmount.HasValue ? (decimal)stripePi.ApplicationFeeAmount.Value / 100m : 0m,
                     LandlordAmount = (decimal)stripePi.Amount / 100m - (stripePi.ApplicationFeeAmount.HasValue ? (decimal)stripePi.ApplicationFeeAmount.Value / 100m : 0m),
-                    RentAmount = share.Amount,
+                    RentAmount = stripePi.Amount / 100m,
+                    RepairOffset = recoveredOffset,
                     Currency = "eur",
                     Status = stripePi.Status switch
                     {
@@ -707,6 +721,13 @@ public partial class StripePaymentService : IStripePaymentService
         if (feeInCents > amountInCents)
             throw new InvalidOperationException("A taxa não pode exceder a quota da renda.");
 
+        // Keep the approved amount on manually confirmed held rents. Carry any excess
+        // to the next automatic share and preserve the provider minimum and the service fee.
+        var offset = voluntary ? 0m : await RepairCredit.ForCollectionAsync(_db, leaseId, tenantId,
+            rent - Math.Max(0.50m, feeInCents / 100m));
+        rent -= offset;
+        amountInCents = checked((long)(rent * 100));
+
         var user = await _userService!.GetProfileAsync(tenantId);
         if (user == null || string.IsNullOrWhiteSpace(user.StripeCustomerId))
             throw new InvalidOperationException("Inquilino não tem conta Stripe configurada.");
@@ -738,6 +759,7 @@ public partial class StripePaymentService : IStripePaymentService
             PlatformFee = feeInCents / 100m,
             LandlordAmount = rent - (feeInCents / 100m),
             RentAmount = rent,
+            RepairOffset = offset,
             Currency = "eur",
             Status = PaymentStatus.Processing,
             RetryAttempt = voluntary ? 0 : attempt,
@@ -786,6 +808,7 @@ public partial class StripePaymentService : IStripePaymentService
                     ["trustrent_tenant_id"] = tenantId.ToString(),
                     ["type"] = "monthly_rent",
                     ["wekaza_payment_id"] = payment.Id.ToString(),
+                    ["repair_offset_cents"] = ((long)(offset * 100)).ToString(CultureInfo.InvariantCulture),
                     ["activation_discount_cents"] = ((int)(discount * 100)).ToString(CultureInfo.InvariantCulture),
                     ["billing_period"] = billingPeriod.ToString("yyyy-MM")
                 }
@@ -993,7 +1016,7 @@ public partial class StripePaymentService : IStripePaymentService
         // duplicate charges if a prior attempt already succeeded.
         // Pass the original payment's RentAmount as customAmount so split payments charge the correct share.
         var nextAttempt = Math.Max(1, recentPayment.RetryAttempt + 1);
-        var customAmount = recentPayment.RentAmount > 0 ? (decimal?)recentPayment.RentAmount : null;
+        var customAmount = recentPayment.RentAmount > 0 ? recentPayment.RentAmount + (decimal?)recentPayment.RepairOffset : null;
 
         _logger.LogInformation("Tenant {UserId} initiating on-demand retry for lease {LeaseId} (attempt {Attempt})",
             userId, leaseId, nextAttempt);
@@ -1098,6 +1121,11 @@ public partial class StripePaymentService : IStripePaymentService
                     });
                     col.Item().LineHorizontal(1).LineColor(Colors.Grey.Lighten2);
 
+                    if (payment.RepairOffset > 0)
+                    {
+                        col.Item().Text($"Quota de renda · {FormatCurrency(payment.Amount + payment.RepairOffset)}");
+                        col.Item().Text($"Dedução por reparações · −{FormatCurrency(payment.RepairOffset)}");
+                    }
                     if (payment.Type == PaymentType.InitialPayment &&
                         payment.RentAmount + payment.AdvanceRentAmount + payment.DepositAmount == payment.Amount)
                     {
@@ -1229,7 +1257,7 @@ public partial class StripePaymentService : IStripePaymentService
             // Schedule the retry via Hangfire — pass the attempt number and the original
             // payment's RentAmount as customAmount so split payments charge the correct share
             _backgroundJobs.Schedule<MonthlyRentCollectionJob>(
-                job => job.RetryRentAsync(payment.LeaseId, payment.TenantId, retryMonth, nextAttempt, payment.RentAmount > 0 ? payment.RentAmount : null),
+                job => job.RetryRentAsync(payment.LeaseId, payment.TenantId, retryMonth, nextAttempt, payment.RentAmount > 0 ? payment.RentAmount + payment.RepairOffset : null),
                 delay);
 
             _logger.LogInformation(
@@ -1845,7 +1873,7 @@ public partial class StripePaymentService : IStripePaymentService
         RentDueOn: p.RentDueOn, FirstAdvanceMonth: p.FirstAdvanceMonth, AdvanceMonths: p.AdvanceMonths,
         AmountReceived: p.AmountReceived,
         InitiatedAt: p.InitiatedAt, ProviderConfirmedAt: p.ProviderConfirmedAt, WebhookReceivedAt: p.WebhookReceivedAt,
-        RecordedAt: p.PaidAt,
+        RecordedAt: p.PaidAt, RepairOffset: p.RepairOffset,
         ActivationDiscount: includeFee ? p.ActivationDiscount : null,
         RefundedAmount: p.RefundedAmount, FeeRefunded: includeFee ? p.FeeRefunded : null,
         TransferReversed: includeFee ? p.TransferReversed : null, DisputeStatus: p.DisputeStatus,

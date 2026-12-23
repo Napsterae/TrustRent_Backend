@@ -645,6 +645,7 @@ public static class PropertyEndpoints
                 property.Title,
                 property.Description,
                 property.Price,
+                priceHistory = property.PublicPrices(),
                 property.PropertyType,
                 property.Typology,
                 property.Area,
@@ -658,6 +659,7 @@ public static class PropertyEndpoints
                 property.IsFurnished,
                 property.FurnishedDescription,
                 IsPublic = property.IsPublic && property.ModerationStatus is not ("flagged" or "rejected"),
+                CanSharePublicly = property.CanShowPublicDetail() && !MarketplaceAccess.Restricted(landlord),
                 ListingReview = ReviewFor(property, currentUserId),
                 
                 // Dados Sensíveis (Mascarados se não tiver permissão)

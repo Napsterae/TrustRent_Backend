@@ -40,7 +40,8 @@ public record PaymentDto(
     DateTime? InitiatedAt = null,
     DateTime? ProviderConfirmedAt = null,
     DateTime? WebhookReceivedAt = null,
-    DateTime? RecordedAt = null
+    DateTime? RecordedAt = null,
+    decimal RepairOffset = 0
 );
 
 // PlatformFee/LandlordReceives are role-filtered: null for tenant callers,

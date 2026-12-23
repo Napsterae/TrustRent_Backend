@@ -33,8 +33,14 @@ public class CatalogDbContext : DbContext
         foreach (var entry in ChangeTracker.Entries<Property>().Where(e => e.State is EntityState.Added or EntityState.Modified))
         {
             var property = entry.Entity;
-            if (property.PublishedInCycleAt == null && property.CanShowPublicDetail())
-                property.PublishedInCycleAt = DateTime.UtcNow;
+            if (property.PublishedInCycleAt == null) property.PriceHistoryJson = null;
+            if (!property.CanShowPublicDetail()) continue;
+            var now = DateTime.UtcNow;
+            property.PublishedInCycleAt ??= now;
+            var history = property.PublicPrices();
+            if (history.LastOrDefault()?.Price != property.Price)
+                property.PriceHistoryJson = System.Text.Json.JsonSerializer.Serialize(
+                    history.TakeLast(59).Append(new PublicPrice(now, property.Price)));
         }
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }

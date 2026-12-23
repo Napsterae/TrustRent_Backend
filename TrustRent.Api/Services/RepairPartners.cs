@@ -16,7 +16,8 @@ public sealed record PartnerApplication(string Name, string TaxNumber, string[] 
     string Phone, string CompanyName, string? Website = null, string? Logo = null,
     bool IsLawyer = false, string? Registration = null, Guid? Revision = null, bool ListInDirectory = false);
 public sealed record RepairSelection(Guid[] Partners, string Trade, string? Brief, Guid[]? Photos);
-public sealed record RepairDecision(string Action, Guid? FileId, DateTimeOffset? Visit = null, Guid? VisitRevision = null);
+public sealed record RepairDecision(string Action, Guid? FileId, DateTimeOffset? Visit = null, Guid? VisitRevision = null,
+    Guid? Revision = null, string? Note = null, int? Rating = null, DateOnly? WarrantyUntil = null);
 public sealed record RepairReview(Guid Revision, string Status, string? Note, bool RegistrationChecked = false);
 public sealed record RepairContext(Ticket Ticket, Lease Lease, Property Home, List<RepairInvitation> Jobs);
 
@@ -120,13 +121,16 @@ public sealed partial class RepairPartners(LeasingDbContext db, CatalogDbContext
                               lease.Status == LeaseStatus.Active && lease.ManagementEndedAt == null
                           orderby job.UpdatedAt descending
                           select new { job.Id, job.Trade, job.Stage, job.UpdatedAt, job.ScheduledAtUtc, job.ProposedAtUtc, job.ProposedByPartner }).ToListAsync(ct);
+        var performance = profile is { IsLawyer: false, Status: PartnerStatus.Approved }
+            ? await PerformanceAsync([user], ct) : [];
         var legal = await (from r in db.LegalRequests.AsNoTracking()
                            join l in db.Leases on r.LeaseId equals l.Id
                            where LegalEnabled && r.LawyerId == user && r.ClosedAt == null && r.ExpiresAt > DateTime.UtcNow &&
-                               l.Status == LeaseStatus.Active && l.ManagementEndedAt == null
+                               (r.Historical ? l.Status == LeaseStatus.Expired || l.Status == LeaseStatus.TerminatedEarly :
+                                   l.Status == LeaseStatus.Active && l.ManagementEndedAt == null)
                            orderby r.CreatedAt descending select r)
             .Select(r => new { r.Id, r.Status, r.CreatedAt, r.ExpiresAt }).ToListAsync(ct);
-        return new { email, profile, trades = Trades, legalEnabled = LegalEnabled, topics = LegalTopics,
+        return new { email, profile, performance = performance.GetValueOrDefault(user), trades = Trades, legalEnabled = LegalEnabled, topics = LegalTopics,
             legal = profile is { IsLawyer: true, Status: PartnerStatus.Approved } ? legal : [],
             jobs = profile?.Status == PartnerStatus.Approved ? jobs : [] };
     }
@@ -224,6 +228,7 @@ public sealed partial class RepairPartners(LeasingDbContext db, CatalogDbContext
                 District = p.District, Municipality = p.Municipality, Trades = p.Trades,
                 Latitude = p.Latitude, Longitude = p.Longitude, RadiusKm = p.RadiusKm }).ToListAsync(ct);
         var emails = await EmailsAsync(profiles.Select(p => p.Id).ToArray(), ct);
+        var performance = await PerformanceAsync(profiles.Select(p => p.Id).ToArray(), ct);
         var partners = profiles.Where(p => bidding && (landlord || !known.Contains(p.Id)) &&
             p.Status == PartnerStatus.Approved && emails.ContainsKey(p.Id) &&
             p.Id != user && p.Id != ticket.TenantId && p.Id != ticket.LandlordId && p.Id != lease.CoTenantId && p.Id != lease.GuarantorUserId)
@@ -234,14 +239,18 @@ public sealed partial class RepairPartners(LeasingDbContext db, CatalogDbContext
             .OrderBy(p => p.crossing).ThenBy(p => p.km ?? (p.sameTown ? 0 : p.nearDistrict ? 1 : 2))
             .ThenBy(p => p.Name).ThenBy(p => p.Id)
             .Select(p => new { p.Id, p.Name, p.Phone, p.Website, p.CompanyName, p.Logo, p.Trades, p.Terms, p.Municipality, p.RadiusKm, p.email,
+                rating = performance.GetValueOrDefault(p.Id)?.Rating, reviews = performance.GetValueOrDefault(p.Id)?.Reviews ?? 0,
                 p.crossing, p.sameTown, km = p.km.HasValue ? Math.Round(p.km.Value, 1) : (double?)null }).ToList();
         var list = jobs.Where(i => landlord || i.Stage == Suggested || i.AwardedAt.HasValue)
             .Select(i => new { i.Id, i.PartnerId, i.Trade, i.Stage, i.UpdatedAt, i.ShareContact,
+                revision = ticket.RepairVersion, i.CancelledAt, i.MissedVisits, i.Issue, i.IssueOpenedAt,
+                canResolve = i.IssueOpenedBy == user, i.WarrantyUntil, i.TenantPays, i.RentCredit,
+                myRating = landlord ? i.LandlordRating : i.TenantRating,
                 i.ProposedAtUtc, i.ProposedByPartner, i.ScheduledAtUtc, i.VisitRevision,
                 phone = i.AwardedAt.HasValue ? profiles.Single(p => p.Id == i.PartnerId).Phone : null,
                 name = profiles.Single(p => p.Id == i.PartnerId).Name,
                 email = i.AwardedAt.HasValue ? emails.GetValueOrDefault(i.PartnerId) : null, i.QuoteId, i.InvoiceId, i.ProofId,
-                files = landlord ? i.Files.ToArray() : [] });
+                files = landlord ? i.Files.ToArray() : i.Files.Where(f => TenantFile(i, f)).ToArray() });
         return new { landlord, bidding, ticket.Status, trades = Trades, partners, invitations = list,
             ticket.AwardedInvitationId, ticket.RepairVersion };
     }
@@ -258,7 +267,7 @@ public sealed partial class RepairPartners(LeasingDbContext db, CatalogDbContext
         var job = room.Jobs.Single(i => i.Id == id);
         if (user == job.PartnerId)
         {
-            if (job.Stage is Declined or NotSelected or Settled ||
+            if (job.Stage is Declined or NotSelected or Settled or Cancelled ||
                 !await db.RepairPartners.AnyAsync(p => p.Id == user && p.Status == PartnerStatus.Approved, ct))
                 throw new UnauthorizedAccessException();
             Check(room.Ticket.AwardedInvitationId == id || (room.Ticket.AwardedInvitationId == null &&
@@ -271,6 +280,7 @@ public sealed partial class RepairPartners(LeasingDbContext db, CatalogDbContext
     {
         var (room, job) = await JobAsync(id, user, ct);
         if (job.PartnerId != user || !job.PhotoIds.Contains(photo)) throw new UnauthorizedAccessException();
+        await ConfirmFileAccessAsync(room, job, user, ct);
         return room.Ticket.Attachments.SingleOrDefault(a => a.Id == photo)?.StorageUrl ?? throw new KeyNotFoundException();
     }
 
@@ -286,6 +296,8 @@ public sealed partial class RepairPartners(LeasingDbContext db, CatalogDbContext
         return new { job.Id, job.Stage, job.Trade, job.Brief, home.Municipality, room.Ticket.Priority,
             photos = room.Ticket.Attachments.Where(a => job.PhotoIds.Contains(a.Id)).Select(a => a.Id),
             job.ProposedAtUtc, job.ProposedByPartner, job.ScheduledAtUtc, job.VisitRevision,
+            revision = room.Ticket.RepairVersion, job.Issue, job.IssueOpenedAt, job.MissedVisits,
+            canResolve = job.IssueOpenedBy == user, job.WarrantyUntil, job.TenantPays,
             contact, job.QuoteId, job.InvoiceId, job.ProofId, job.Files };
     }
 }

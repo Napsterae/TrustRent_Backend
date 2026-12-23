@@ -11,7 +11,7 @@ using TrustRent.Modules.Leasing.Services;
 
 namespace TrustRent.Api.Endpoints;
 
-public static class RepairEndpoints
+public static partial class RepairEndpoints
 {
     private static Guid Actor(HttpContext context) => Guid.Parse(context.User.FindFirstValue(ClaimTypes.NameIdentifier)
         ?? context.User.FindFirstValue("sub")!);
@@ -34,6 +34,7 @@ public static class RepairEndpoints
     public static void MapRepairEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api").RequireAuthorization().AddEndpointFilter(Guard);
+        group.MapLegalWorkspace();
         group.MapGet("/partner-capabilities", (IConfiguration configuration) =>
             Results.Ok(new { legal = configuration.GetValue<bool>("Partners:LegalEnabled") }));
         group.MapGet("/leases/{lease:guid}/legal-requests", (Guid lease, HttpContext ctx, RepairPartners service, CancellationToken ct) =>
@@ -91,7 +92,17 @@ public static class RepairEndpoints
                 if (!result.IsSuccessStatusCode) return Results.NotFound();
                 await using var source = await result.Content.ReadAsStreamAsync(ct);
                 var preview = await TrustRent.Shared.Services.ImageOptimizer.OptimizeAsync(source, 1280);
-                return Results.Stream(preview, "image/webp");
+                try
+                {
+                    if (await service.PhotoSourceAsync(id, photo, Actor(ctx), ct) != url)
+                        throw new UnauthorizedAccessException();
+                    return Results.Stream(preview, "image/webp");
+                }
+                catch
+                {
+                    await preview.DisposeAsync();
+                    throw;
+                }
             }
             catch (InvalidDataException) { return Results.NotFound(); }
             catch (HttpRequestException) { return Results.StatusCode(502); }

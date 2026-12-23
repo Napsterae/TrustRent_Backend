@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using TrustRent.Shared.Models;
 using TrustRent.Shared.Communications;
 using TrustRent.Modules.Leasing.Models;
 using static TrustRent.Modules.Leasing.Models.RepairStage;
@@ -8,12 +9,13 @@ namespace TrustRent.Api.Services;
 
 public sealed partial class RepairPartners
 {
-    private void Record(Ticket ticket, RepairInvitation job, Guid actor, string action, Guid? file = null)
+    private void Record(Ticket ticket, RepairInvitation job, Guid actor, string action, Guid? file = null, string? note = null)
     {
         ticket.RepairVersion = Guid.NewGuid();
+        job.RemindedAt = null;
         job.UpdatedAt = DateTime.UtcNow;
         ticket.UpdatedAt = job.UpdatedAt;
-        db.RepairEvents.Add(new RepairEvent { ActorId = actor, Action = action, FileId = file,
+        db.RepairEvents.Add(new RepairEvent { ActorId = actor, Action = action, FileId = file, Note = note,
             InvitationId = job.Id, CreatedAt = job.UpdatedAt });
     }
 
@@ -43,7 +45,12 @@ public sealed partial class RepairPartners
                 job = new RepairInvitation { TicketId = ticket.Id, PartnerId = partner };
                 db.Add(job);
             }
-            else Check(landlord && job.Stage == Suggested, "Este parceiro já foi sugerido ou convidado.");
+            else
+            {
+                Check(landlord && job.Stage is Suggested or NotSelected, "Este parceiro já foi sugerido ou convidado.");
+                CheckVersionCapacity(job, RepairFileKind.Quote);
+                job.QuoteId = null;
+            }
             job.Trade = input.Trade;
             job.Stage = landlord ? Invited : Suggested;
             if (landlord)
@@ -86,6 +93,7 @@ public sealed partial class RepairPartners
             else if (input.Action == "revision" && user == ticket.LandlordId && job.Stage == Quoted)
             {
                 Check(input.FileId == job.QuoteId);
+                CheckVersionCapacity(job, RepairFileKind.Quote);
                 job.Stage = Invited;
                 job.QuoteId = null;
             }
@@ -93,9 +101,23 @@ public sealed partial class RepairPartners
                 job.Stage = Declined;
             else throw new UnauthorizedAccessException();
         }
+        else if (HandleFollowUp(ticket, job, user, input, now))
+        {
+            Record(ticket, job, user, input.Action, input.FileId, input.Note?.Trim());
+            await db.SaveChangesAsync(ct);
+            if (input.Action != "rate") await NotifyChangeAsync(ticket, job, user);
+            return;
+        }
         else if (input.Action is "proposeVisit" or "acceptVisit")
             ArrangeVisit(ticket, job, user, input.Action, input.Visit, input.VisitRevision, now);
         else Proceed(ticket, job, user, input.Action, input.FileId, now);
+        if (input.Action == "received" && job.TenantPays)
+        {
+            var lease = await db.Leases.SingleAsync(l => l.Id == ticket.LeaseId, ct);
+            Check(lease.Status == LeaseStatus.Active && lease.ManagementEndedAt == null && lease.TenantId == ticket.TenantId);
+            lease.BillingVersion = Guid.NewGuid();
+            job.RentCredit = job.Files.Single(f => f.Id == job.InvoiceId).Total;
+        }
         Record(ticket, job, user, input.Action, input.FileId);
         await db.SaveChangesAsync(ct);
         if (input.Action is "proposeVisit" or "acceptVisit")
@@ -124,9 +146,25 @@ public sealed partial class RepairPartners
             await mail.NotifyAsync([ticket.LandlordId], "Há uma atualização no pedido de reparação.", "/reparacoes/" + ticket.Id);
         if (actor != job.PartnerId)
             await mail.NotifyAsync([job.PartnerId], "Há uma atualização na tua intervenção.",
-                job.Stage == Declined ? "/parceiros" : "/parceiros?pedido=" + job.Id);
+                job.Stage is Declined or Cancelled or Settled ? "/parceiros" : "/parceiros?pedido=" + job.Id);
         if (actor != ticket.TenantId && job.AwardedAt.HasValue)
             await mail.NotifyAsync([ticket.TenantId], "Há uma atualização na reparação do teu imóvel.", "/reparacoes/" + ticket.Id);
+    }
+
+    // The scan or remote image fetch may outlive the permission checked at the start of the request.
+    private async Task ConfirmFileAccessAsync(RepairContext room, RepairInvitation job, Guid user, CancellationToken ct)
+    {
+        await EmailAsync(user, ct);
+        if (!await (from t in db.Tickets.AsNoTracking()
+                    join lease in db.Leases on t.LeaseId equals lease.Id
+                    where t.Id == room.Ticket.Id && t.RepairVersion == room.Ticket.RepairVersion &&
+                        t.LandlordId == room.Ticket.LandlordId && t.TenantId == room.Ticket.TenantId &&
+                        lease.Id == room.Lease.Id && lease.Status == LeaseStatus.Active && lease.ManagementEndedAt == null &&
+                        lease.LandlordId == t.LandlordId && lease.TenantId == t.TenantId &&
+                        (user == t.LandlordId || user == t.TenantId || user == job.PartnerId &&
+                            db.RepairPartners.Any(p => p.Id == user && p.Status == PartnerStatus.Approved))
+                    select t.Id).AnyAsync(ct))
+            throw new UnauthorizedAccessException();
     }
 
     public async Task UploadAsync(Guid id, Guid user, RepairFileKind kind, decimal total, string? note, Guid? expected,
@@ -138,6 +176,7 @@ public sealed partial class RepairPartners
         Attach(room.Ticket, job, user, file, expected);
         var bytes = await read();
         await scanner.InspectAsync(bytes, null, ct);
+        await ConfirmFileAccessAsync(room, job, user, ct);
         db.Add(file);
         db.RepairPdfs.Add(new RepairPdf { Id = file.Id, Content = Convert.ToBase64String(bytes) });
         Record(room.Ticket, job, user, kind.ToString(), file.Id);
@@ -148,10 +187,14 @@ public sealed partial class RepairPartners
     public async Task<byte[]> DownloadAsync(Guid id, Guid file, Guid user, CancellationToken ct)
     {
         var (room, job) = await JobAsync(id, user, ct);
-        if (user != job.PartnerId && user != room.Ticket.LandlordId || !job.Files.Any(f => f.Id == file))
+        var info = job.Files.SingleOrDefault(f => f.Id == file);
+        if (info == null || user != job.PartnerId && user != room.Ticket.LandlordId &&
+            !(user == room.Ticket.TenantId && TenantFile(job, info)))
             throw new UnauthorizedAccessException();
         var content = await db.RepairPdfs.AsNoTracking().Where(p => p.Id == file).Select(p => p.Content)
             .SingleOrDefaultAsync(ct) ?? throw new KeyNotFoundException();
-        return Convert.FromBase64String(content);
+        var bytes = Convert.FromBase64String(content);
+        await ConfirmFileAccessAsync(room, job, user, ct);
+        return bytes;
     }
 }

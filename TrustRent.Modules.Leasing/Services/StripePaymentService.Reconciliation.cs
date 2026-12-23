@@ -93,7 +93,7 @@ public partial class StripePaymentService
     protected virtual Task<Charge> ReadChargeAsync(string id) =>
         new ChargeService().GetAsync(id, new ChargeGetOptions
         {
-            Expand = new() { "transfer", "application_fee" }
+            Expand = new() { "transfer", "application_fee", "balance_transaction" }
         });
 
     protected virtual async Task<List<Refund>> ReadRefundsAsync(string chargeId)
@@ -132,6 +132,10 @@ public partial class StripePaymentService
             payment.InitiatedAt ??= charge.Created;
         payment.AmountReceived = charge.AmountCaptured / 100m;
         payment.StripeTransferId = charge.TransferId;
+        if (charge.BalanceTransaction is { } balance)
+            payment.ProcessorCost = balance.Currency == "eur" && balance.Currency == charge.Currency &&
+                balance.Amount == charge.Amount && balance.Fee >= 0 && balance.Amount - balance.Fee == balance.Net
+                    ? balance.Fee / 100m : null;
         payment.TransferReversed = charge.Transfer.AmountReversed / 100m;
         payment.FeeRefunded = (charge.ApplicationFee?.AmountRefunded ?? 0) / 100m;
         var localReturns = await _db.Payments.Where(p => p.StripePaymentIntentId == $"refund_{payment.Id:N}" ||
