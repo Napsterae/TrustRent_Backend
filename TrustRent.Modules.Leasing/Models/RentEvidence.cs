@@ -34,15 +34,16 @@ public static class RentEvidence
             var receipt = receipts[0];
             var observed = RentTiming.ReceiptAt(receipt);
             if (receipt.Status != PaymentStatus.Succeeded || receipt.RefundedAmount != 0 ||
-                receipt.TransferReversed != 0 || receipt.Currency != "eur" || receipt.Amount != amount ||
+                receipt.TransferReversed != 0 || receipt.Currency != "eur" || receipt.RepairOffset < 0 ||
+                receipt.Amount + receipt.RepairOffset != amount || receipt.Amount <= 0 ||
                 receipt.DepositAmount != 0 || receipt.AdvanceRentAmount != 0 ||
-                (receipt.RentAmount != 0 && receipt.RentAmount != amount) ||
-                (receipt.AmountReceived.HasValue && receipt.AmountReceived != amount) ||
+                (receipt.RentAmount != 0 && receipt.RentAmount != receipt.Amount) ||
+                (receipt.AmountReceived.HasValue && receipt.AmountReceived != receipt.Amount) ||
                 (receipt.RentDueOn.HasValue && receipt.RentDueOn != DateOnly.FromDateTime(dueDate)) ||
                 observed == null || observed.Value.Date > asOf.Date)
                 return review;
 
-            if (receipt.TenantId != id || receipt.AmountReceived == null || receipt.RentAmount != amount ||
+            if (receipt.TenantId != id || receipt.AmountReceived == null || receipt.RentAmount != receipt.Amount ||
                 string.IsNullOrWhiteSpace(receipt.StripePaymentIntentId))
                 return new RentShare(id, amount, RentShareState.Covered, observed);
 

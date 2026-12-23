@@ -285,6 +285,7 @@ builder.Services.AddHttpClient("repair-photos", client =>
     client.MaxResponseContentBufferSize = 10 * 1024 * 1024;
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddScoped<RepairPartners>();
+builder.Services.AddScoped<TrustRent.Modules.Leasing.Jobs.FinanceReviewJob>();
 builder.Services.AddScoped<RepairMail>();
 var documentProvider = builder.Configuration["Storage:Provider"] ?? "Local";
 if (documentProvider == "S3")
@@ -907,6 +908,7 @@ app.MapGuarantorEndpoints();
 app.MapLeaseEndpoints();
 app.MapTicketEndpoints();
 app.MapRepairEndpoints();
+app.MapFinanceEndpoints();
 app.MapStripeEndpoints();
 app.MapReviewEndpoints();
 app.MapCommunicationsEndpoints();
@@ -966,6 +968,10 @@ app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Ap
     "recover-management-activation", job => job.ExecuteAsync(), "*/5 * * * *");
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.ActivationRefundJob>(
     "activation-credit-refunds", job => job.ExecuteAsync(), "*/5 * * * *");
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.FinanceReviewJob>(
+    "finance-review", job => job.ExecuteAsync(CancellationToken.None), Cron.Daily(8));
+app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<RepairPartners>(
+    "repair-reminders", job => job.RemindAsync(CancellationToken.None), Cron.Hourly());
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.ManagementEmailJob>(
     "management-receipts", job => job.RetryAsync(), Cron.Minutely());
 app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<TrustRent.Modules.Leasing.Jobs.SigningDeliveryJob>(

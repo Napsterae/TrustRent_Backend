@@ -10,6 +10,7 @@ public sealed class RepairPartner
     public Guid Id { get; set; }
     public string Name { get; set; } = "";
     public DateTime? ListedAt { get; set; }
+    public bool LegalIntakePaused { get; set; }
     public bool IsLawyer { get; set; }
     public string Registration { get; set; } = "";
     public string Phone { get; set; } = "";
@@ -33,7 +34,7 @@ public sealed class RepairPartner
 public enum RepairStage
 {
     Suggested, Invited, Quoted, Declined, NotSelected, AwaitingContact, Scheduling,
-    Working, AwaitingVerification, Confirmed, Invoiced, PaymentReported, Settled
+    Working, AwaitingVerification, Confirmed, Invoiced, PaymentReported, Settled, Cancelled, AwaitingTenantPayment
 }
 
 public sealed class RepairInvitation
@@ -56,6 +57,17 @@ public sealed class RepairInvitation
     public Guid? VisitRevision { get; set; }
     public bool ShareContact { get; set; }
     public DateTime? AwardedAt { get; set; }
+    public DateTime? CancelledAt { get; set; }
+    public DateTime? RemindedAt { get; set; }
+    public int MissedVisits { get; set; }
+    public DateTime? IssueOpenedAt { get; set; }
+    public Guid? IssueOpenedBy { get; set; }
+    public string? Issue { get; set; }
+    public DateOnly? WarrantyUntil { get; set; }
+    public int? TenantRating { get; set; }
+    public int? LandlordRating { get; set; }
+    public bool TenantPays { get; set; }
+    public decimal RentCredit { get; set; }
     public Guid? ConfirmedBy { get; set; }
     public List<RepairFile> Files { get; set; } = [];
 }
@@ -84,6 +96,7 @@ public sealed class RepairEvent
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid InvitationId { get; set; }
     public Guid ActorId { get; set; }
+    public string? Note { get; set; }
     public string Action { get; set; } = "";
     public DateTime CreatedAt { get; set; }
     public Guid? FileId { get; set; }

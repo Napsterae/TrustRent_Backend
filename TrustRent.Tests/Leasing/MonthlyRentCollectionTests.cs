@@ -159,6 +159,8 @@ public class MonthlyRentCollectionTests
         Assert.Equal(PaymentStatus.Succeeded, original.Status);
 
         var charge = service.ChargeResult = Collected(original);
+        charge.BalanceTransaction = new BalanceTransaction { Currency = "eur", Amount = charge.Amount,
+            Fee = 310, Net = charge.Amount - 310 };
         charge.Transfer.AmountReversed = 14000;
         refund.Status = "succeeded";
         refund.Created = DateTime.UtcNow;
@@ -167,6 +169,8 @@ public class MonthlyRentCollectionTests
         await service.ReconcileChargeAsync(charge.Id);
         Assert.Equal(PaymentStatus.PartiallyRefunded, original.Status);
         Assert.Equal(140, original.RefundedAmount);
+        Assert.Equal(3.10m, original.ProcessorCost);
+        charge.BalanceTransaction.Currency = "usd";
         Assert.False(original.RequiresReconciliation);
         Assert.NotNull(row.PaidAt);
         service.Refunds.Add(new Refund { Id = "re_dashboard", Amount = 71000, Currency = "eur",
@@ -175,6 +179,7 @@ public class MonthlyRentCollectionTests
         Assert.Equal(PaymentStatus.Refunded, original.Status);
         Assert.True(original.RequiresReconciliation);
         Assert.Equal(850, original.RefundedAmount);
+        Assert.Null(original.ProcessorCost);
         Assert.Equal(2, db.Payments.Count());
     }
 
@@ -379,6 +384,33 @@ public class MonthlyRentCollectionTests
     // ===================================================================
     // A. Monthly rent creation tests
     // ===================================================================
+
+    [Fact]
+    public async Task ConfirmedRepairReducesOnlyThePayersCashAndCoversTheFullRentOnce()
+    {
+        var lease = CreateTestLease();
+        _stripeAccountMock.Setup(s => s.GetAccountForPropertyAsync(lease.PropertyId))
+            .ReturnsAsync(new StripeAccountDto(Guid.NewGuid(), lease.LandlordId, lease.PropertyId,
+                "acct_test_123", true, true, true, true, DateTime.UtcNow));
+        _userServiceMock.Setup(u => u.GetProfileAsync(lease.TenantId))
+            .ReturnsAsync(new User { Id = lease.TenantId, StripeCustomerId = "cus_test_123" });
+        var (service, context) = CreateTestableService();
+        var ticket = new Ticket { Id = Guid.NewGuid(), LeaseId = lease.Id, TenantId = lease.TenantId };
+        context.AddRange(lease, ticket, CreateTestPaymentMethod(lease.TenantId),
+            new RepairInvitation { TicketId = ticket.Id, Stage = RepairStage.Settled, RentCredit = 90, TenantPays = true });
+        await context.SaveChangesAsync();
+        service.SetCreateResult(CreateSucceededPaymentIntent(76000));
+        var today = DateTime.UtcNow;
+        var result = await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, today);
+        Assert.Equal(760m, result!.Amount);
+        Assert.Equal(90m, result.RepairOffset);
+        Assert.Equal(0m, await RepairCredit.ForCollectionAsync(context, lease.Id, lease.TenantId, 500));
+        var payment = await context.Payments.SingleAsync();
+        var share = Assert.Single(RentEvidence.Evaluate(lease, RentSchedule.DueDate(lease, today),
+            lease.MonthlyRent, [payment], today, today));
+        Assert.Equal(RentShareState.Verified, share.State);
+        Assert.Null(await service.CreateMonthlyRentPaymentAsync(lease.Id, lease.TenantId, today, 1));
+    }
 
     [Fact]
     public async Task CreateMonthlyRentPaymentAsync_Success_SavesPaymentAndNotifies()
@@ -876,8 +908,10 @@ public class MonthlyRentCollectionTests
         context.Dispose();
     }
 
-    [Fact]
-    public async Task CreateMonthlyRentPaymentAsync_OrphanedStripePayment_Reconciles()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(9000)]
+    public async Task CreateMonthlyRentPaymentAsync_OrphanedStripePayment_Reconciles(int creditCents)
     {
         // Arrange
         var lease = CreateTestLease();
@@ -898,6 +932,14 @@ public class MonthlyRentCollectionTests
         context.TenantPaymentMethods.Add(CreateTestPaymentMethod(tenantId));
         await context.SaveChangesAsync();
 
+        if (creditCents > 0)
+        {
+            var ticket = new Ticket { Id = Guid.NewGuid(), LeaseId = lease.Id, TenantId = tenantId };
+            context.AddRange(ticket, new RepairInvitation { TicketId = ticket.Id, Stage = RepairStage.Settled,
+                TenantPays = true, RentCredit = creditCents / 100m });
+            await context.SaveChangesAsync();
+        }
+
         // Stripe Search finds an orphaned succeeded PaymentIntent
         service.SetSearchResult(new StripeSearchResult<PaymentIntent>
         {
@@ -906,13 +948,14 @@ public class MonthlyRentCollectionTests
                 new PaymentIntent
                 {
                     Id = "pi_orphan_123",
-                    AmountReceived = 85000,
-                    Amount = 85000,
+                    AmountReceived = 85000 - creditCents,
+                    Amount = 85000 - creditCents,
                     Currency = "eur",
                     Status = "succeeded",
                     ApplicationFeeAmount = 3000,
                     Metadata = new Dictionary<string, string>
                     {
+                        ["repair_offset_cents"] = creditCents.ToString(),
                         ["trustrent_lease_id"] = lease.Id.ToString(),
                         ["type"] = "monthly_rent",
                         ["billing_period"] = billingPeriod.ToString("yyyy-MM"),
@@ -930,6 +973,8 @@ public class MonthlyRentCollectionTests
         Assert.Equal(PaymentStatus.Succeeded, result!.Status);
         Assert.NotNull(result.PaidAt);
 
+        Assert.Equal(creditCents / 100m, result.RepairOffset);
+        Assert.Equal(850m - creditCents / 100m, result.Amount);
         // Verify the reconciled payment was saved
         var reconciledPayment = await context.Payments
             .FirstOrDefaultAsync(p => p.StripePaymentIntentId == "pi_orphan_123");

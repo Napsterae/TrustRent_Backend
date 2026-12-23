@@ -9,7 +9,7 @@ using static TrustRent.Modules.Leasing.Models.LegalStatus;
 
 namespace TrustRent.Api.Services;
 
-public sealed record LegalInvitation(Guid ListingId, string Topic, string Brief, bool Confirmed);
+public sealed record LegalInvitation(Guid ListingId, string Topic, string Brief, bool Confirmed, bool Historical = false);
 public sealed record LegalDecision(string Action, Guid Revision, bool Contract = false, bool Payments = false);
 
 public sealed partial class RepairPartners
@@ -17,13 +17,17 @@ public sealed partial class RepairPartners
     private static Guid[] Parties(Lease l) => new Guid?[] { l.LandlordId, l.TenantId, l.CoTenantId, l.GuarantorUserId }
         .Concat(l.Signatures.Select(x => (Guid?)x.UserId)).OfType<Guid>().Distinct().ToArray();
 
-    private async Task<Lease> LegalLeaseAsync(Guid id, Guid requester, CancellationToken ct)
+    private async Task<Lease> LegalLeaseAsync(Guid id, Guid requester, CancellationToken ct, bool? historical = null)
     {
         if (!LegalEnabled) throw new KeyNotFoundException();
         await EmailAsync(requester, ct);
-        return await db.Leases.AsNoTracking().Include(l => l.Signatures).SingleOrDefaultAsync(l =>
+        var lease = await db.Leases.AsNoTracking().Include(l => l.Signatures).SingleOrDefaultAsync(l =>
             l.Id == id && (l.LandlordId == requester || l.TenantId == requester) &&
-            l.Status == LeaseStatus.Active && l.ManagementEndedAt == null, ct) ?? throw new KeyNotFoundException();
+            (l.Status == LeaseStatus.Active && l.ManagementEndedAt == null ||
+             l.Status == LeaseStatus.Expired || l.Status == LeaseStatus.TerminatedEarly), ct) ?? throw new KeyNotFoundException();
+        if (historical.HasValue && historical.Value != (lease.Status != LeaseStatus.Active))
+            throw new KeyNotFoundException();
+        return lease;
     }
 
     private static bool Signed(Lease lease) => lease.ContractSignedAt != null && !string.IsNullOrEmpty(lease.ContractFilePath);
@@ -33,12 +37,13 @@ public sealed partial class RepairPartners
     {
         var excluded = Parties(lease);
         return db.RepairPartners.AsNoTracking().Where(p => p.Status == PartnerStatus.Approved &&
-            p.IsLawyer && p.ListedAt != null && p.Registration != "" && !excluded.Contains(p.Id));
+            p.IsLawyer && !p.LegalIntakePaused && p.ListedAt != null && p.Registration != "" && !excluded.Contains(p.Id));
     }
 
     public async Task<object> CasesAsync(Guid leaseId, Guid requester, CancellationToken ct)
     {
         var lease = await LegalLeaseAsync(leaseId, requester, ct);
+        var historical = lease.Status != LeaseStatus.Active;
         var listings = await DirectoryFor(lease).Select(p => new
         {
             p.Id, p.Revision, p.Name, p.CompanyName, p.Registration, p.Trades, p.Terms, p.District,
@@ -49,11 +54,11 @@ public sealed partial class RepairPartners
                               where r.LeaseId == leaseId && r.RequesterId == requester
                               orderby r.CreatedAt descending
                               select new { r.Id, r.LawyerId, r.Revision, r.Topic, r.Brief, r.Status, r.ExpiresAt, r.CreatedAt,
-                                  r.IncludeContract, r.IncludePayments, p.Name, p.CompanyName, p.Phone, p.Registration,
+                                  r.IncludeContract, r.IncludePayments, r.Historical, r.Progress, p.Name, p.CompanyName, p.Registration,
                                   available = p.Status == PartnerStatus.Approved }).ToListAsync(ct);
         var emails = await EmailsAsync(listings.Select(p => p.Id).Concat(requests.Select(r => r.LawyerId)).Distinct().ToArray(), ct);
         var now = DateTime.UtcNow;
-        var active = requests.Where(r => r.Status != Closed && r.ExpiresAt > now)
+        var active = requests.Where(r => r.Status != Closed && r.ExpiresAt > now && r.Historical == historical)
             .Select(r => r.LawyerId).ToHashSet();
         var lawyers = listings.Where(p => emails.ContainsKey(p.Id))
             .OrderBy(p => p.Name, StringComparer.Create(System.Globalization.CultureInfo.GetCultureInfo("pt-PT"), true))
@@ -64,11 +69,12 @@ public sealed partial class RepairPartners
                 p.Municipality, p.District, p.Phone, p.Website, p.Logo, email = emails[p.Id],
                 hasRequest = active.Contains(p.Id)
             });
-        return new { topics = LegalTopics, signed = Signed(lease), lawyers,
+        return new { topics = LegalTopics, signed = Signed(lease), historical, lawyers,
             requests = requests.Select(r => new
             {
-                r.Id, r.Revision, r.Topic, r.Brief, status = r.ExpiresAt <= now ? Closed : r.Status, r.ExpiresAt, r.CreatedAt,
-                r.IncludeContract, r.IncludePayments, r.Name, r.CompanyName, r.Phone, r.Registration,
+                r.Id, r.Revision, r.Topic, r.Brief, r.Progress,
+                status = r.ExpiresAt <= now || r.Historical != historical ? Closed : r.Status, r.ExpiresAt, r.CreatedAt,
+                r.IncludeContract, r.IncludePayments, r.Name, r.CompanyName, r.Registration,
                 available = r.available && emails.ContainsKey(r.LawyerId)
             }) };
     }
@@ -78,7 +84,7 @@ public sealed partial class RepairPartners
 
     public async Task InviteLawyerAsync(Guid leaseId, Guid user, LegalInvitation input, CancellationToken ct)
     {
-        var lease = await LegalLeaseAsync(leaseId, user, ct);
+        var lease = await LegalLeaseAsync(leaseId, user, ct, input.Historical);
         Check(input.Confirmed && LegalTopics.Contains(input.Topic) && input.Brief?.Trim().Length is >= 5 and <= 2000 &&
               input.ListingId != Guid.Empty, "Revê o pedido e confirma a partilha dos nomes.");
         const string unavailable = "Não é possível enviar o pedido a este profissional. Atualiza a lista ou escolhe outro advogado.";
@@ -91,13 +97,13 @@ public sealed partial class RepairPartners
             r.ClosedAt == null).ToListAsync(ct);
         foreach (var old in existing)
         {
-            Check(old.ExpiresAt <= now, unavailable);
+            Check(old.ExpiresAt <= now || old.Historical != input.Historical, unavailable);
             old.ClosedAt = now;
             old.Status = Closed;
             old.Revision = Guid.NewGuid();
         }
         var row = new LegalRequest { LeaseId = leaseId, RequesterId = user, LawyerId = lawyer.Id,
-            Topic = input.Topic, Brief = input.Brief!.Trim(), ExpiresAt = now.AddDays(30) };
+            Topic = input.Topic, Brief = input.Brief!.Trim(), ExpiresAt = now.AddDays(30), Historical = input.Historical };
         db.LegalRequests.Add(row);
         Audit(row, user, "invite");
         await db.SaveChangesAsync(ct);
@@ -117,6 +123,21 @@ public sealed partial class RepairPartners
         return row;
     }
 
+    // Reads can span several queries or object storage. Do not rely on the request
+    // already tracked by EF if consent or participant eligibility changed meanwhile.
+    private async Task ConfirmLegalAccessAsync(LegalRequest row, CancellationToken ct)
+    {
+        await EmailAsync(row.LawyerId, ct);
+        var current = await LegalLeaseAsync(row.LeaseId, row.RequesterId, ct, row.Historical);
+        if (Parties(current).Contains(row.LawyerId) ||
+            !await (from r in db.LegalRequests.AsNoTracking()
+                    join p in db.RepairPartners on r.LawyerId equals p.Id
+                    where r.Id == row.Id && r.Revision == row.Revision && r.ClosedAt == null &&
+                        r.ExpiresAt > DateTime.UtcNow && p.IsLawyer && p.Status == PartnerStatus.Approved
+                    select r.Id).AnyAsync(ct))
+            throw new KeyNotFoundException();
+    }
+
     public async Task DecideLegalAsync(Guid id, Guid user, LegalDecision input, CancellationToken ct)
     {
         var row = await CaseAsync(id, user, ct);
@@ -129,7 +150,7 @@ public sealed partial class RepairPartners
         }
         else
         {
-            var lease = await LegalLeaseAsync(row.LeaseId, row.RequesterId, ct);
+            var lease = await LegalLeaseAsync(row.LeaseId, row.RequesterId, ct, row.Historical);
             Check(!Parties(lease).Contains(row.LawyerId));
             if (!requester && row.Status == ConflictCheck && input.Action == "clear") row.Status = AwaitingRelease;
             else if (requester && row.Status == AwaitingRelease && input.Action == "release")
@@ -156,7 +177,7 @@ public sealed partial class RepairPartners
     {
         var row = await CaseAsync(id, user, ct);
         if (row.LawyerId != user) throw new UnauthorizedAccessException();
-        var lease = await LegalLeaseAsync(row.LeaseId, row.RequesterId, ct);
+        var lease = await LegalLeaseAsync(row.LeaseId, row.RequesterId, ct, row.Historical);
         var ids = Parties(lease);
         Check(!ids.Contains(user));
         var names = await identity.Users.AsNoTracking().Where(u => ids.Contains(u.Id))
@@ -167,13 +188,22 @@ public sealed partial class RepairPartners
         var shared = row.Status == LegalStatus.Shared;
         var payments = shared && row.IncludePayments ? await db.Payments.AsNoTracking().Where(p =>
             p.LeaseId == lease.Id && (p.Type == PaymentType.MonthlyRent || p.Type == PaymentType.InitialPayment))
-            .OrderByDescending(p => p.CreatedAt).Select(p => new { p.RentDueOn, p.RentAmount, p.Status, p.PaidAt, p.CreatedAt })
+            .OrderByDescending(p => p.CreatedAt).Select(p => new { p.RentDueOn, p.RentAmount, p.AdvanceRentAmount, p.FirstAdvanceMonth, p.AdvanceMonths,
+                p.RepairOffset, p.RefundedAmount, p.Status, p.PaidAt, p.CreatedAt })
             .ToListAsync(ct) : null;
+        DateTime? endDate = lease.MutualThrough?.ToDateTime(TimeOnly.MinValue);
+        if (shared && endDate == null && lease.Status == LeaseStatus.TerminatedEarly)
+            endDate = await db.LeaseTerminationRequests.Where(r => r.LeaseId == lease.Id && r.Status == "Completed")
+                .MaxAsync(r => (DateTime?)r.ProposedTerminationDate, ct);
+        if (endDate == null && !lease.IsOpenEnded && lease.Status != LeaseStatus.TerminatedEarly)
+            endDate = lease.EndDate;
+        var email = shared ? await EmailAsync(row.RequesterId, ct) : null;
+        await ConfirmLegalAccessAsync(row, ct);
         Audit(row, user, shared ? "openShared" : "openNames");
         await db.SaveChangesAsync(ct);
         return new { row.Id, row.Revision, row.Status, row.ExpiresAt, names,
-            details = shared ? new { row.Topic, row.Brief, email = await EmailAsync(row.RequesterId, ct),
-                lease.StartDate, endDate = lease.IsOpenEnded ? (DateTime?)null : lease.EndDate,
+            details = shared ? new { row.Topic, row.Brief, email,
+                row.Historical, lease.StartDate, endDate,
                 lease.MonthlyRent, lease.Status, lease.ContractType, payments, contract = row.IncludeContract && Signed(lease) } : null };
     }
 
@@ -181,11 +211,10 @@ public sealed partial class RepairPartners
     {
         var row = await CaseAsync(id, user, ct);
         if (row.LawyerId != user || !row.IncludeContract || row.Status != LegalStatus.Shared) throw new UnauthorizedAccessException();
-        var lease = await LegalLeaseAsync(row.LeaseId, row.RequesterId, ct);
+        var lease = await LegalLeaseAsync(row.LeaseId, row.RequesterId, ct, row.Historical);
         Check(Signed(lease) && !Parties(lease).Contains(user));
         var bytes = await leases.GenerateContractAsync(lease.Id, row.RequesterId);
-        Check(await db.LegalRequests.AsNoTracking().AnyAsync(r => r.Id == id && r.Revision == row.Revision &&
-            r.ClosedAt == null && r.ExpiresAt > DateTime.UtcNow, ct));
+        await ConfirmLegalAccessAsync(row, ct);
         Audit(row, user, "downloadContract");
         await db.SaveChangesAsync(ct);
         return bytes;

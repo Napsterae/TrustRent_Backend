@@ -39,12 +39,14 @@ public static partial class LeaseEndpoints
         var rows = await db.Leases.AsNoTracking().Where(l =>
             (role == "landlord" ? l.LandlordId == actor : l.TenantId == actor || l.CoTenantId == actor) &&
             (l.Status == LeaseStatus.Expired || l.Status == LeaseStatus.TerminatedEarly))
-            .OrderByDescending(l => l.EndDate).Select(l => new { l.Id, l.PropertyId, l.EndDate, l.MutualThrough, Status = l.Status.ToString() })
+            .OrderByDescending(l => l.EndDate).Select(l => new { l.Id, l.PropertyId, l.EndDate, l.MutualThrough,
+                CanRequestLegal = l.LandlordId == actor || l.TenantId == actor, Status = l.Status.ToString() })
             .ToListAsync();
         var titles = new Dictionary<Guid, string?>();
         foreach (var id in rows.Select(r => r.PropertyId).Distinct())
             titles[id] = (await catalog.GetPropertyContextAsync(id))?.Title;
-        return Results.Ok(rows.Select(r => new { r.Id, r.PropertyId, r.Status, EndDate = r.MutualThrough?.ToDateTime(TimeOnly.MinValue) ?? r.EndDate, Title = titles[r.PropertyId] }));
+        return Results.Ok(rows.Select(r => new { r.Id, r.PropertyId, r.Status, r.CanRequestLegal,
+            EndDate = r.MutualThrough?.ToDateTime(TimeOnly.MinValue) ?? r.EndDate, Title = titles[r.PropertyId] }));
     }
 
     private static async Task<IResult> GetLifecycleAsync(Guid leaseId, LeasingDbContext db,

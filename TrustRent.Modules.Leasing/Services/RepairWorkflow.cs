@@ -9,12 +9,16 @@ public static class RepairWorkflow
 {
     public static bool Bidding(RepairStage stage) => stage is Suggested or Invited or Quoted;
     public static bool CanSeeContact(RepairInvitation job) =>
-        job.ShareContact && job.Stage is Scheduling or Working or AwaitingVerification;
+        job.IssueOpenedAt == null && job.ShareContact && job.Stage is Scheduling or Working or AwaitingVerification;
 
     public static void Check(bool allowed, string message = "O pedido mudou. Atualiza antes de continuar.")
     {
         if (!allowed) throw new RepairRuleException(message);
     }
+
+    public static void CheckVersionCapacity(RepairInvitation job, RepairFileKind kind) =>
+        Check(job.Files.Count(f => f.Kind == kind) < 30,
+            "Atingiste o limite de versões deste documento. Contacta o apoio.");
 
     public static void Award(Ticket ticket, IReadOnlyList<RepairInvitation> bids, RepairInvitation chosen,
         Guid actor, Guid? quoteId, DateTime now)
@@ -37,7 +41,7 @@ public static class RepairWorkflow
     public static void ArrangeVisit(Ticket ticket, RepairInvitation job, Guid actor, string action,
         DateTimeOffset? visit, Guid? revision, DateTime now)
     {
-        Check(ticket.AwardedInvitationId == job.Id && ticket.Id == job.TicketId &&
+        Check(job.IssueOpenedAt == null && ticket.AwardedInvitationId == job.Id && ticket.Id == job.TicketId &&
               ticket.Status == TicketStatus.InProgress && job.Stage is Scheduling or Working);
         var partner = job.PartnerId == actor;
         if (!partner && actor != ticket.TenantId) throw new UnauthorizedAccessException();
@@ -62,7 +66,7 @@ public static class RepairWorkflow
 
     public static void Proceed(Ticket ticket, RepairInvitation job, Guid actor, string action, Guid? fileId, DateTime now)
     {
-        Check(ticket.AwardedInvitationId == job.Id && ticket.Id == job.TicketId && ticket.Status != TicketStatus.Closed);
+        Check(job.IssueOpenedAt == null && ticket.AwardedInvitationId == job.Id && ticket.Id == job.TicketId && ticket.Status != TicketStatus.Closed);
         var owner = actor == ticket.LandlordId;
         var resident = actor == ticket.TenantId;
         var supplier = actor == job.PartnerId;
@@ -87,7 +91,8 @@ public static class RepairWorkflow
                 ticket.Status = TicketStatus.Resolved;
                 ticket.ResolvedAt = now;
                 break;
-            case (Invoiced, "correctInvoice") when owner && fileId == job.InvoiceId:
+            case (Invoiced, "correctInvoice") when owner && !job.TenantPays && fileId == job.InvoiceId:
+                CheckVersionCapacity(job, RepairFileKind.Invoice);
                 job.InvoiceId = null;
                 job.Stage = Confirmed;
                 break;
@@ -96,6 +101,7 @@ public static class RepairWorkflow
                 ticket.Status = TicketStatus.Closed;
                 break;
             case (PaymentReported, "checkProof") when supplier && fileId == job.ProofId:
+                CheckVersionCapacity(job, RepairFileKind.Proof);
                 job.ProofId = null;
                 job.Stage = Invoiced;
                 break;
@@ -106,7 +112,9 @@ public static class RepairWorkflow
 
     public static void Attach(Ticket ticket, RepairInvitation job, Guid actor, RepairFile file, Guid? expected)
     {
-        Check(ticket.Id == job.TicketId && file.InvitationId == job.Id && job.Files.Count < 30);
+        Check(job.IssueOpenedAt == null && ticket.Id == job.TicketId && file.InvitationId == job.Id);
+        // Keep separate limits so quote revisions cannot exhaust invoice and receipt capacity.
+        CheckVersionCapacity(job, file.Kind);
         Check(file.Total > 0 && file.Total <= 9999999 && decimal.Round(file.Total, 2) == file.Total,
             "Indica o valor total com IVA, até duas casas decimais.");
         switch (job.Stage, file.Kind)
@@ -122,7 +130,8 @@ public static class RepairWorkflow
                 job.InvoiceId = file.Id;
                 job.Stage = Invoiced;
                 break;
-            case (Invoiced, RepairFileKind.Proof) when actor == ticket.LandlordId && ticket.AwardedInvitationId == job.Id:
+            case (Invoiced, RepairFileKind.Proof) when actor == (job.TenantPays ? ticket.TenantId : ticket.LandlordId) &&
+                ticket.AwardedInvitationId == job.Id:
                 Check(expected == job.InvoiceId && file.Total == job.Files.Single(f => f.Id == job.InvoiceId).Total,
                     "Confirma o valor e a versão da fatura.");
                 job.ProofId = file.Id;

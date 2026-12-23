@@ -13,6 +13,8 @@ public class LeasingDbContext : DbContext
     public DbSet<DocumentReceipt> DocumentReceipts => Set<DocumentReceipt>();
     public DbSet<DocumentRecord> Documents => Set<DocumentRecord>();
     public DbSet<Ticket> Tickets { get; set; }
+    public DbSet<LegalEntry> LegalEntries => Set<LegalEntry>();
+    public DbSet<LegalAttachment> LegalAttachments => Set<LegalAttachment>();
     public DbSet<LegalRequest> LegalRequests => Set<LegalRequest>();
     public DbSet<LegalAccess> LegalAccesses => Set<LegalAccess>();
     public DbSet<RepairPartner> RepairPartners => Set<RepairPartner>();
@@ -61,6 +63,19 @@ public class LeasingDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("leasing");
+        FinanceEntry.Configure(modelBuilder);
+        modelBuilder.Entity<LegalEntry>(b =>
+        {
+            b.HasOne<LegalRequest>().WithMany().HasForeignKey(e => e.RequestId);
+            b.Property(e => e.Content).HasConversion(v => EncryptionHelperV2.Encrypt(v), v => EncryptionHelperV2.Decrypt(v)!);
+            b.HasIndex(e => new { e.RequestId, e.CreatedAt });
+        });
+        modelBuilder.Entity<LegalAttachment>(b =>
+        {
+            b.HasOne<LegalEntry>().WithOne().HasForeignKey<LegalAttachment>(a => a.Id);
+            b.Property(a => a.Content).HasConversion(v => EncryptionHelperV2.Encrypt(v), v => EncryptionHelperV2.Decrypt(v)!);
+        });
+        modelBuilder.Entity<Payment>().Property(p => p.RepairOffset).HasPrecision(12, 2);
         modelBuilder.Entity<LegalRequest>(b =>
         {
             b.HasOne<Lease>().WithMany().HasForeignKey(x => x.LeaseId).OnDelete(DeleteBehavior.Restrict);
@@ -80,12 +95,17 @@ public class LeasingDbContext : DbContext
         modelBuilder.Entity<RepairInvitation>(b =>
         {
             b.Property(i => i.Stage).HasConversion<string>();
+            b.Property(i => i.RentCredit).HasPrecision(12, 2);
+            b.Property(i => i.Issue).HasConversion(v => EncryptionHelperV2.Encrypt(v), v => EncryptionHelperV2.Decrypt(v)!);
+            b.HasIndex(i => new { i.Stage, i.UpdatedAt });
             b.HasOne<Ticket>().WithMany().HasForeignKey(i => i.TicketId).OnDelete(DeleteBehavior.Restrict);
             b.HasOne<RepairPartner>().WithMany().HasForeignKey(i => i.PartnerId).OnDelete(DeleteBehavior.Restrict);
             b.HasIndex(i => new { i.TicketId, i.PartnerId }).IsUnique();
-            b.HasIndex(i => i.TicketId).IsUnique().HasFilter("\"AwardedAt\" IS NOT NULL");
+            b.HasIndex(i => i.TicketId).IsUnique().HasFilter("\"AwardedAt\" IS NOT NULL AND \"CancelledAt\" IS NULL");
             b.HasMany(i => i.Files).WithOne().HasForeignKey(f => f.InvitationId);
         });
+        modelBuilder.Entity<RepairEvent>().Property(e => e.Note)
+            .HasConversion(v => EncryptionHelperV2.Encrypt(v), v => EncryptionHelperV2.Decrypt(v)!);
         modelBuilder.Entity<RepairEvent>().HasOne<RepairInvitation>().WithMany().HasForeignKey(e => e.InvitationId);
         modelBuilder.Entity<RepairFile>(b =>
         {
@@ -265,6 +285,7 @@ public class LeasingDbContext : DbContext
             builder.Property(p => p.Status).HasConversion<string>().HasMaxLength(50);
             builder.Property(p => p.Currency).HasMaxLength(10);
             builder.Property(p => p.Amount).HasPrecision(18, 2);
+            builder.Property(p => p.ProcessorCost).HasPrecision(18, 2);
             builder.Property(p => p.PlatformFee).HasPrecision(18, 2);
             builder.Property(p => p.LandlordAmount).HasPrecision(18, 2);
             builder.Property(p => p.RentAmount).HasPrecision(18, 2);
